@@ -91,6 +91,7 @@ class PublishVersionTests(unittest.TestCase):
                     ]
                 },
             },
+            publish_order=("rusty-modbus-types", "rusty-modbus-client"),
         )
         self.metadata = {
             "packages": [
@@ -198,6 +199,27 @@ class PublishVersionTests(unittest.TestCase):
         self.data.fuzz_manifest["package"]["version"] = CANDIDATE
         self.assertIn(
             "fuzz/Cargo.toml: package version is '0.1.1'; expected '0.0.0'",
+            self.validate().errors,
+        )
+
+    def test_crate_published_before_its_dependency_is_rejected(self) -> None:
+        self.data.publish_order = ("rusty-modbus-client", "rusty-modbus-types")
+        self.assertEqual(
+            (
+                ".github/workflows/publish.yml: rusty-modbus-client is published "
+                "before its dependency rusty-modbus-types",
+            ),
+            self.validate().errors,
+        )
+
+    def test_publish_order_must_list_each_publishable_crate_once(self) -> None:
+        self.data.publish_order = ("rusty-modbus-types", "rusty-modbus-types", "other")
+        self.assertEqual(
+            (
+                ".github/workflows/publish.yml: other is not publishable",
+                ".github/workflows/publish.yml: rusty-modbus-client is not published",
+                ".github/workflows/publish.yml: rusty-modbus-types is listed twice",
+            ),
             self.validate().errors,
         )
 

@@ -103,7 +103,7 @@ Four GitHub Actions workflows model a `feature → dev → main` flow plus tag r
 
 All CI commands use `--locked` to enforce `Cargo.lock`. The toolchain is pinned to 1.100.1 in both `rust-toolchain.toml` and each workflow. `cargo-deny` enforces supply-chain policy (bans/licenses/sources, incl. a rustls-only TLS posture); `cargo-audit` enforces advisories. Local hooks (`scripts/install-hooks.sh`) mirror the cheap gate. Use `scripts/test-local.sh` for the local nextest + doctest test gate and `scripts/ci-pr.sh` for the full PR mirror.
 
-Crate publish order matters due to inter-crate dependencies: types → codec → frame → tcp → rtu → tls → pool → client → server → gateway → sim → facade.
+Crate publish order matters due to inter-crate dependencies: types → codec → frame → tcp → rtu → tls → client → pool → server → gateway → sim → facade. `scripts/check-publish-versions.py` compares the list in `publish.yml` with the real dependencies.
 
 ## Conventions
 
