@@ -4,8 +4,9 @@
 # (the comprehensive gate in release.yml). Nightly drift lives in nightly.yml,
 # and tag-triggered crates.io publishing lives in publish.yml.
 #
-# This gate compiles + lints + tests on Linux (the common case) and runs
-# cargo-deny only when dependency manifests change. The cross-platform matrix,
+# This gate compiles + lints + tests on Linux (the common case), builds the
+# no_std crates for bare-metal and wasm32 targets, and runs cargo-deny only when
+# dependency manifests change. The cross-platform matrix,
 # cargo-audit, and feature-combination checks run at the release gate to keep
 # everyday `dev` PRs fast. Install local hooks with `bash scripts/install-hooks.sh`.
 #
@@ -120,6 +121,17 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  bare-metal:
+    name: bare-metal build
+    if: github.event.pull_request.draft == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+      - run: scripts/ci-bare-metal.sh
 
   test:
     name: test

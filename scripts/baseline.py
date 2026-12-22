@@ -893,30 +893,7 @@ def correctness_plan(repo_root: Path) -> list[CommandSpec]:
             ("cargo", "check", "-p", "rusty-modbus", "--all-features", "--locked"),
             repo_root,
         ),
-        CommandSpec(
-            "types-no-std",
-            (
-                "cargo",
-                "check",
-                "-p",
-                "rusty-modbus-types",
-                "--no-default-features",
-                "--locked",
-            ),
-            repo_root,
-        ),
-        CommandSpec(
-            "codec-no-std",
-            (
-                "cargo",
-                "check",
-                "-p",
-                "rusty-modbus-codec",
-                "--no-default-features",
-                "--locked",
-            ),
-            repo_root,
-        ),
+        CommandSpec("bare-metal-build", ("scripts/ci-bare-metal.sh",), repo_root),
         CommandSpec(
             "publish-version-check",
             ("python3", "scripts/check-publish-versions.py"),
