@@ -107,12 +107,12 @@ where
     assert_equivalent(frame, &decoded);
 }
 
-pub fn validate_rtu_encoding<C>(frame: &Frame, maximum_adu: usize)
+pub fn validate_rtu_encoding<C>(mut encoder: C, frame: &Frame, maximum_adu: usize)
 where
-    C: Default + Encoder<Frame, Error = FrameError>,
+    C: Encoder<Frame, Error = FrameError>,
 {
     let mut encoded = BytesMut::with_capacity(maximum_adu);
-    C::default()
+    encoder
         .encode(frame.clone(), &mut encoded)
         .expect("a decoded RTU frame must re-encode");
     assert!(encoded.len() <= maximum_adu);

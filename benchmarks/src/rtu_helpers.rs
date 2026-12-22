@@ -6,7 +6,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
-use rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
+use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
 use rusty_modbus_rtu::{RtuOverTcpTransport, RtuTcpRecvStream, RtuTcpSink};
 use rusty_modbus_server::handler;
 use rusty_modbus_server::store::DataStore;
@@ -28,7 +28,8 @@ pub async fn make_rtu_tcp_server<S: DataStore + 'static>(
         while let Ok((tcp_stream, _)) = listener.accept().await {
             let conn_store = Arc::clone(&store);
             tokio::spawn(async move {
-                let framed = Framed::new(tcp_stream, RtuOverTcpCodec);
+                let codec = RtuOverTcpCodec::new(RtuOverTcpDirection::Request);
+                let framed = Framed::new(tcp_stream, codec);
                 let (mut sink, mut stream) = framed.split();
 
                 while let Some(Ok(frame)) = stream.next().await {

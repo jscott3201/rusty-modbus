@@ -63,15 +63,15 @@ pub enum FrameError {
         actual: u16,
     },
 
-    /// A strict RTU-over-TCP policy cannot derive a frame length for the function form.
-    #[error("indeterminate strict RTU-over-TCP length for function code {function_code:#04X}")]
+    /// No frame length can be derived for the function form over RTU-over-TCP.
+    #[error("indeterminate RTU-over-TCP length for function code {function_code:#04X}")]
     IndeterminateRtuOverTcpFrameLength {
         /// Function code whose request or response grammar is not length-derivable.
         function_code: u8,
     },
 
-    /// A declared strict RTU-over-TCP frame shape exceeds the RTU PDU bound.
-    #[error("invalid strict RTU-over-TCP PDU length: {length} (maximum {maximum})")]
+    /// A declared RTU-over-TCP frame shape exceeds the RTU PDU bound.
+    #[error("invalid RTU-over-TCP PDU length: {length} (maximum {maximum})")]
     InvalidRtuOverTcpFrameLength {
         /// PDU length implied by the frame's count fields.
         length: usize,

@@ -4,8 +4,8 @@
 
 use bytes::Bytes;
 use rusty_modbus_codec::{ResponsePdu, decode_response};
+use rusty_modbus_core::crc::verify_crc;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
-use rusty_modbus_rtu::RtuOverTcpFramingPolicy;
 use rusty_modbus_rtu::config::RtuConfig;
 use rusty_modbus_rtu::rtu_tcp::RtuOverTcpTransport;
 use rusty_modbus_tcp::config::TcpConfig;
@@ -16,7 +16,7 @@ use std::time::Duration;
 /// Start an RTU-over-TCP echo server on an ephemeral port.
 async fn start_rtu_tcp_echo_server() -> SocketAddr {
     use futures_util::{SinkExt, StreamExt};
-    use rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
+    use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
     use tokio::net::TcpListener;
     use tokio_util::codec::Framed;
 
@@ -25,7 +25,7 @@ async fn start_rtu_tcp_echo_server() -> SocketAddr {
 
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut framed = Framed::new(stream, RtuOverTcpCodec);
+        let mut framed = Framed::new(stream, RtuOverTcpCodec::new(RtuOverTcpDirection::Request));
         // Echo back up to 10 frames.
         for _ in 0..10 {
             match framed.next().await {
@@ -42,10 +42,10 @@ async fn start_rtu_tcp_echo_server() -> SocketAddr {
     addr
 }
 
-/// Start an RTU-over-TCP server that responds with a proper Modbus response.
-async fn start_rtu_tcp_modbus_server() -> SocketAddr {
+/// Start an RTU-over-TCP server that answers one request with this response PDU.
+async fn start_rtu_tcp_modbus_server(response_pdu: &'static [u8]) -> SocketAddr {
     use futures_util::{SinkExt, StreamExt};
-    use rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
+    use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
     use tokio::net::TcpListener;
     use tokio_util::codec::Framed;
 
@@ -54,16 +54,14 @@ async fn start_rtu_tcp_modbus_server() -> SocketAddr {
 
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut framed = Framed::new(stream, RtuOverTcpCodec);
+        let mut framed = Framed::new(stream, RtuOverTcpCodec::new(RtuOverTcpDirection::Request));
 
         if let Some(Ok(req_frame)) = framed.next().await {
-            // Build a ReadHoldingRegisters response: FC 0x03, byte_count=4, regs=[0xABCD, 0x1234]
-            let response_pdu = Bytes::from_static(&[0x03, 0x04, 0xAB, 0xCD, 0x12, 0x34]);
             let resp_frame = Frame {
                 header: FrameHeader::Rtu {
                     unit_id: req_frame.unit_id(),
                 },
-                pdu: response_pdu,
+                pdu: Bytes::from_static(response_pdu),
             };
             let _ = framed.send(resp_frame).await;
         }
@@ -89,8 +87,8 @@ async fn rtu_over_tcp_echo_roundtrip() {
 
     let (mut sink, mut stream) = RtuOverTcpTransport::connect(addr, config).await.unwrap();
 
-    // Send a ReadHoldingRegisters request.
-    let pdu = [0x03, 0x00, 0x00, 0x00, 0x01];
+    // Send a WriteSingleRegister request, whose response is an echo.
+    let pdu = [0x06, 0x00, 0x00, 0x00, 0x01];
     let frame = make_rtu_frame(0x01, &pdu);
     sink.send(frame).await.unwrap();
 
@@ -102,7 +100,8 @@ async fn rtu_over_tcp_echo_roundtrip() {
 
 #[tokio::test]
 async fn rtu_over_tcp_full_modbus_decode() {
-    let addr = start_rtu_tcp_modbus_server().await;
+    // FC 0x03, byte_count=4, regs=[0xABCD, 0x1234]
+    let addr = start_rtu_tcp_modbus_server(&[0x03, 0x04, 0xAB, 0xCD, 0x12, 0x34]).await;
     let config = TcpConfig {
         connect_timeout: Duration::from_secs(2),
         ..TcpConfig::default()
@@ -128,26 +127,24 @@ async fn rtu_over_tcp_full_modbus_decode() {
 }
 
 #[tokio::test]
-async fn rtu_over_tcp_strict_response_framing() {
-    let addr = start_rtu_tcp_modbus_server().await;
+async fn rtu_over_tcp_response_ends_where_its_byte_count_says() {
+    // The first register is the CRC of the three bytes before it, so the first five
+    // bytes of the response look like a frame.
+    const RESPONSE: &[u8] = &[0x03, 0x04, 0x21, 0x33, 0x12, 0x34];
+    assert!(verify_crc(&[0x01, 0x03, 0x04, 0x21, 0x33]));
+
+    let addr = start_rtu_tcp_modbus_server(RESPONSE).await;
     let config = TcpConfig {
         connect_timeout: Duration::from_secs(2),
         ..TcpConfig::default()
     };
-
-    let (mut sink, mut stream) = RtuOverTcpTransport::connect_with_framing_policy(
-        addr,
-        config,
-        RtuOverTcpFramingPolicy::FunctionAwareStrict,
-    )
-    .await
-    .unwrap();
+    let (mut sink, mut stream) = RtuOverTcpTransport::connect(addr, config).await.unwrap();
 
     sink.send(make_rtu_frame(0x01, &[0x03, 0, 0, 0, 2]))
         .await
         .unwrap();
     let response = stream.recv().await.unwrap();
-    assert_eq!(&response.pdu[..], &[0x03, 0x04, 0xAB, 0xCD, 0x12, 0x34]);
+    assert_eq!(&response.pdu[..], RESPONSE);
 }
 
 #[tokio::test]
@@ -180,10 +177,10 @@ async fn rtu_over_tcp_concurrent_send_recv() {
 
     let (mut sink, mut stream) = RtuOverTcpTransport::connect(addr, config).await.unwrap();
 
-    // Send 3 frames.
+    // Send 3 WriteSingleRegister requests, whose responses are echoes.
     let writer = tokio::spawn(async move {
         for i in 1..=3u8 {
-            let pdu = [0x03, 0x00, i, 0x00, 0x01];
+            let pdu = [0x06, 0x00, i, 0x00, 0x01];
             sink.send(make_rtu_frame(i, &pdu)).await.unwrap();
         }
     });

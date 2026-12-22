@@ -1543,6 +1543,10 @@ frame-boundary scan to update CRC state incrementally:
 | RTU/TCP full corrupt buffer decode | 410 ns | No-match path now scans once instead of rehashing every prefix. |
 | Old-style prefix rescan, full corrupt buffer | 42.4 us | Benchmark-only comparator for the previous scan strategy. |
 
+The scan was removed after 0.2.0. A frame's length now comes from its function code
+and counts, and its CRC is computed once. The group `rtu_tcp_decode_frame` measures
+that path.
+
 The server handler quick smoke was run with
 `scripts/bench-local.sh handler --quick --noplot` after adding direct
 `process_request` baselines. These rows include request decode, protocol

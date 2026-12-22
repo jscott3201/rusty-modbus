@@ -7,9 +7,7 @@ use bytes::{Bytes, BytesMut};
 use rusty_modbus_core::crc::{crc16, verify_crc};
 use rusty_modbus_frame::Frame;
 use rusty_modbus_frame::frame::FrameHeader;
-use rusty_modbus_frame::rtu_tcp::{
-    ConfiguredRtuOverTcpCodec, RtuOverTcpCodec, RtuOverTcpDirection, RtuOverTcpFramingPolicy,
-};
+use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
 use rusty_modbus_types::{MAX_PDU_SIZE, MAX_RTU_ADU_SIZE};
 use tokio_util::codec::{Decoder, Encoder};
 
@@ -20,10 +18,6 @@ fn make_rtu_frame(unit_id: u8, pdu: &[u8]) -> Vec<u8> {
     let crc = crc16(&buf);
     buf.extend_from_slice(&crc.to_le_bytes());
     buf
-}
-
-fn strict_rtu_tcp(direction: RtuOverTcpDirection) -> ConfiguredRtuOverTcpCodec {
-    RtuOverTcpCodec::with_policy(RtuOverTcpFramingPolicy::FunctionAwareStrict, direction)
 }
 
 // ── RTU Codec ──────────────────────────────────────────────────────
@@ -104,10 +98,10 @@ fn rtu_encode_decode_round_trip() {
 // ── RTU-over-TCP Codec ────────────────────────────────────────────
 
 #[test]
-fn rtu_tcp_decode_with_crc_scanning() {
+fn rtu_tcp_decode_single_frame() {
     let raw = make_rtu_frame(0x01, &[0x03, 0x02, 0x00, 0x64]);
     let mut buf = BytesMut::from(&raw[..]);
-    let mut codec = rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
+    let mut codec = RtuOverTcpCodec::new(RtuOverTcpDirection::Response);
 
     let frame = codec.decode(&mut buf).unwrap().unwrap();
     assert_eq!(frame.unit_id(), 0x01);
@@ -123,7 +117,7 @@ fn rtu_tcp_back_to_back_frames() {
     buf.extend_from_slice(&f1);
     buf.extend_from_slice(&f2);
 
-    let mut codec = rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
+    let mut codec = RtuOverTcpCodec::new(RtuOverTcpDirection::Response);
 
     let frame1 = codec.decode(&mut buf).unwrap().unwrap();
     assert_eq!(frame1.unit_id(), 0x01);
@@ -136,9 +130,9 @@ fn rtu_tcp_back_to_back_frames() {
 fn rtu_tcp_incremental_delivery() {
     let raw = make_rtu_frame(0x01, &[0x03, 0x02, 0xAB, 0xCD]);
     let mut buf = BytesMut::new();
-    let mut codec = rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
+    let mut codec = RtuOverTcpCodec::new(RtuOverTcpDirection::Response);
 
-    // Feed 4 bytes — not enough for a valid CRC match
+    // Feed 4 bytes — fewer than the byte count asks for
     buf.extend_from_slice(&raw[..4]);
     assert!(codec.decode(&mut buf).unwrap().is_none());
 
@@ -150,12 +144,12 @@ fn rtu_tcp_incremental_delivery() {
 
 #[test]
 fn rtu_tcp_overflow_detection() {
-    let mut buf = BytesMut::from(&vec![0xAA; 257][..]);
-    let mut codec = rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
-    assert!(matches!(
-        codec.decode(&mut buf),
-        Err(rusty_modbus_frame::FrameError::Truncated)
-    ));
+    // More bytes than any frame has: an exception with a wrong CRC, or a request
+    // for a function that does not exist.
+    for direction in [RtuOverTcpDirection::Request, RtuOverTcpDirection::Response] {
+        let mut buf = BytesMut::from(&[0xAA; 257][..]);
+        assert!(RtuOverTcpCodec::new(direction).decode(&mut buf).is_err());
+    }
 }
 
 #[test]
@@ -163,14 +157,14 @@ fn rtu_tcp_exception_response() {
     // Unit 1, FC83 (exception), code 0x02
     let raw = make_rtu_frame(0x01, &[0x83, 0x02]);
     let mut buf = BytesMut::from(&raw[..]);
-    let mut codec = rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
+    let mut codec = RtuOverTcpCodec::new(RtuOverTcpDirection::Response);
 
     let frame = codec.decode(&mut buf).unwrap().unwrap();
     assert_eq!(&frame.pdu[..], &[0x83, 0x02]);
 }
 
 #[test]
-fn rtu_tcp_strict_supported_length_grammars() {
+fn rtu_tcp_supported_length_grammars() {
     let forms: &[(RtuOverTcpDirection, &[u8])] = &[
         (RtuOverTcpDirection::Request, &[0x03, 0, 0, 0, 1]),
         (RtuOverTcpDirection::Response, &[0x03, 2, 0, 1]),
@@ -187,7 +181,7 @@ fn rtu_tcp_strict_supported_length_grammars() {
     for &(direction, pdu) in forms {
         let raw = make_rtu_frame(1, pdu);
         let mut source = BytesMut::from(&raw[..]);
-        let decoded = strict_rtu_tcp(direction)
+        let decoded = RtuOverTcpCodec::new(direction)
             .decode(&mut source)
             .unwrap()
             .unwrap();
@@ -197,12 +191,12 @@ fn rtu_tcp_strict_supported_length_grammars() {
 }
 
 #[test]
-fn rtu_tcp_strict_uses_derived_boundary_under_fragmentation_and_coalescing() {
+fn rtu_tcp_uses_derived_boundary_under_fragmentation_and_coalescing() {
     let first = frame_with_early_crc_prefix();
     let second = make_rtu_frame(2, &[0x07, 0xA5]);
     assert!((4..first.len()).any(|length| verify_crc(&first[..length])));
     let mut source = BytesMut::from(&first[..first.len() - 1]);
-    let mut codec = strict_rtu_tcp(RtuOverTcpDirection::Response);
+    let mut codec = RtuOverTcpCodec::new(RtuOverTcpDirection::Response);
 
     assert!(codec.decode(&mut source).unwrap().is_none());
     source.extend_from_slice(&first[first.len() - 1..]);
@@ -214,14 +208,14 @@ fn rtu_tcp_strict_uses_derived_boundary_under_fragmentation_and_coalescing() {
 }
 
 #[test]
-fn rtu_tcp_strict_bounds_and_terminal_errors() {
+fn rtu_tcp_bounds_and_terminal_errors() {
     let mut maximum_pdu = vec![0x14, 251];
     maximum_pdu.resize(MAX_PDU_SIZE, 0xA5);
     let maximum = make_rtu_frame(1, &maximum_pdu);
     assert_eq!(maximum.len(), MAX_RTU_ADU_SIZE);
     let mut source = BytesMut::from(&maximum[..]);
     assert!(
-        strict_rtu_tcp(RtuOverTcpDirection::Response)
+        RtuOverTcpCodec::new(RtuOverTcpDirection::Response)
             .decode(&mut source)
             .unwrap()
             .is_some()
@@ -229,14 +223,14 @@ fn rtu_tcp_strict_bounds_and_terminal_errors() {
 
     let mut overflow = BytesMut::from(&[1, 0x14, 252][..]);
     assert!(matches!(
-        strict_rtu_tcp(RtuOverTcpDirection::Response).decode(&mut overflow),
+        RtuOverTcpCodec::new(RtuOverTcpDirection::Response).decode(&mut overflow),
         Err(rusty_modbus_frame::FrameError::InvalidRtuOverTcpFrameLength { .. })
     ));
 
     let custom = make_rtu_frame(1, &[0x41, 0, 0]);
     let mut custom = BytesMut::from(&custom[..]);
     assert!(matches!(
-        strict_rtu_tcp(RtuOverTcpDirection::Request).decode(&mut custom),
+        RtuOverTcpCodec::new(RtuOverTcpDirection::Request).decode(&mut custom),
         Err(
             rusty_modbus_frame::FrameError::IndeterminateRtuOverTcpFrameLength {
                 function_code: 0x41
@@ -247,7 +241,7 @@ fn rtu_tcp_strict_bounds_and_terminal_errors() {
     // Every exception response has the same form, whatever the function was.
     let custom_exception = make_rtu_frame(1, &[0xE5, 2]);
     let mut custom_exception = BytesMut::from(&custom_exception[..]);
-    let decoded = strict_rtu_tcp(RtuOverTcpDirection::Response)
+    let decoded = RtuOverTcpCodec::new(RtuOverTcpDirection::Response)
         .decode(&mut custom_exception)
         .unwrap()
         .unwrap();
@@ -257,7 +251,7 @@ fn rtu_tcp_strict_bounds_and_terminal_errors() {
     let query = make_rtu_frame(1, &[0x08, 0, 0, 0, 1]);
     let mut query = BytesMut::from(&query[..]);
     assert!(matches!(
-        strict_rtu_tcp(RtuOverTcpDirection::Response).decode(&mut query),
+        RtuOverTcpCodec::new(RtuOverTcpDirection::Response).decode(&mut query),
         Err(
             rusty_modbus_frame::FrameError::IndeterminateRtuOverTcpFrameLength {
                 function_code: 0x08
@@ -270,17 +264,17 @@ fn rtu_tcp_strict_bounds_and_terminal_errors() {
     bad_crc[last] ^= 0x80;
     let mut bad_crc = BytesMut::from(&bad_crc[..]);
     assert!(matches!(
-        strict_rtu_tcp(RtuOverTcpDirection::Response).decode(&mut bad_crc),
+        RtuOverTcpCodec::new(RtuOverTcpDirection::Response).decode(&mut bad_crc),
         Err(rusty_modbus_frame::FrameError::CrcMismatch { .. })
     ));
 }
 
 #[test]
-fn rtu_tcp_strict_is_length_only_not_semantic_validation() {
+fn rtu_tcp_is_length_only_not_semantic_validation() {
     // FC03 response byte counts must normally be even; framing only uses the count.
     let raw = make_rtu_frame(1, &[0x03, 1, 0xAA]);
     let mut source = BytesMut::from(&raw[..]);
-    let decoded = strict_rtu_tcp(RtuOverTcpDirection::Response)
+    let decoded = RtuOverTcpCodec::new(RtuOverTcpDirection::Response)
         .decode(&mut source)
         .unwrap()
         .unwrap();

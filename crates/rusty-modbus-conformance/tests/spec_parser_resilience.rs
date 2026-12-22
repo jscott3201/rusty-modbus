@@ -11,7 +11,7 @@ use rusty_modbus_codec::{
 };
 use rusty_modbus_core::crc::{crc16, verify_crc};
 use rusty_modbus_frame::rtu::RtuCodec;
-use rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
+use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
 use rusty_modbus_frame::{Frame, FrameError, FrameHeader, MbapCodec};
 use rusty_modbus_types::{
     FunctionCode, MAX_PDU_SIZE, MAX_READ_REGISTERS, MAX_RTU_ADU_SIZE, MAX_TCP_ADU_SIZE,
@@ -133,20 +133,76 @@ fn build_rtu_adu(unit_id: u8, pdu: &[u8]) -> Vec<u8> {
     adu
 }
 
-fn has_only_terminal_crc(adu: &[u8]) -> bool {
-    verify_crc(adu) && (4..adu.len()).all(|candidate_len| !verify_crc(&adu[..candidate_len]))
-}
+const DIRECTIONS: [RtuOverTcpDirection; 2] =
+    [RtuOverTcpDirection::Request, RtuOverTcpDirection::Response];
 
-fn build_unambiguous_rtu_adu(unit_id: u8, pdu: &[u8]) -> Vec<u8> {
-    for salt in 0..=u8::MAX {
-        let mut adjusted = pdu.to_vec();
-        adjusted[0] = adjusted[0].wrapping_add(salt);
-        let adu = build_rtu_adu(unit_id, &adjusted);
-        if has_only_terminal_crc(&adu) {
-            return adu;
-        }
+/// How a PDU starts, and its whole length if that is fixed. Otherwise the next byte
+/// is the number of bytes after it.
+type PduShape = (&'static [u8], Option<usize>);
+
+const REQUEST_SHAPES: &[PduShape] = &[
+    (&[0x01], Some(5)),
+    (&[0x02], Some(5)),
+    (&[0x03], Some(5)),
+    (&[0x04], Some(5)),
+    (&[0x05], Some(5)),
+    (&[0x06], Some(5)),
+    (&[0x07], Some(1)),
+    (&[0x08, 0, 1], Some(5)),
+    (&[0x0B], Some(1)),
+    (&[0x0C], Some(1)),
+    (&[0x0F, 0, 0, 0, 8], None),
+    (&[0x10, 0, 0, 0, 1], None),
+    (&[0x11], Some(1)),
+    (&[0x14], None),
+    (&[0x15], None),
+    (&[0x16], Some(7)),
+    (&[0x17, 0, 0, 0, 1, 0, 2, 0, 1], None),
+    (&[0x18], Some(3)),
+    (&[0x2B, 0x0E], Some(4)),
+];
+
+const RESPONSE_SHAPES: &[PduShape] = &[
+    (&[0x01], None),
+    (&[0x02], None),
+    (&[0x03], None),
+    (&[0x04], None),
+    (&[0x05], Some(5)),
+    (&[0x06], Some(5)),
+    (&[0x07], Some(2)),
+    (&[0x08, 0, 1], Some(5)),
+    (&[0x0B], Some(5)),
+    (&[0x0C], None),
+    (&[0x0F], Some(5)),
+    (&[0x10], Some(5)),
+    (&[0x11], None),
+    (&[0x14], None),
+    (&[0x15], None),
+    (&[0x16], Some(7)),
+    (&[0x17], None),
+    (&[0x18, 0], None),
+    (&[0x2B, 0x0E, 1, 1, 0, 0, 1, 0], None),
+    (&[0x83], Some(2)),
+    (&[0xE5], Some(2)),
+];
+
+/// A PDU that tells its own length, filled up with `data`.
+fn self_delimiting_pdu(direction: RtuOverTcpDirection, selector: usize, data: &[u8]) -> Vec<u8> {
+    let shapes = match direction {
+        RtuOverTcpDirection::Request => REQUEST_SHAPES,
+        RtuOverTcpDirection::Response => RESPONSE_SHAPES,
+    };
+    let (start, length) = shapes[selector % shapes.len()];
+    let mut pdu = start.to_vec();
+    if let Some(length) = length {
+        pdu.extend_from_slice(data);
+        pdu.resize(length, 0);
+    } else {
+        let count = data.len().min(MAX_PDU_SIZE - start.len() - 1);
+        pdu.push(u8::try_from(count).expect("a bounded count fits u8"));
+        pdu.extend_from_slice(&data[..count]);
     }
-    unreachable!("a one-byte salt should avoid an earlier CRC-valid prefix")
+    pdu
 }
 
 fn crc_miss_buffer(length: usize) -> Vec<u8> {
@@ -383,8 +439,9 @@ proptest! {
 
     #[test]
     fn rtu_over_tcp_frames_are_invariant_across_bounded_chunk_schedules(
+        direction in prop::sample::select(&DIRECTIONS[..]),
         cases in collection::vec(
-            (any::<u8>(), collection::vec(any::<u8>(), 1..=MAX_PDU_SIZE)),
+            (any::<u8>(), any::<usize>(), collection::vec(any::<u8>(), 0..=MAX_PDU_SIZE)),
             1..=3,
         ),
         generated_schedule in collection::vec(1usize..=MAX_RTU_ADU_SIZE, 1..=32),
@@ -392,41 +449,34 @@ proptest! {
         let mut stream = Vec::new();
         let mut frame_lengths = Vec::new();
         let mut expected = Vec::new();
-        for (unit_id, pdu) in &cases {
-            let adu = build_unambiguous_rtu_adu(*unit_id, pdu);
+        for (unit_id, selector, data) in &cases {
+            let pdu = self_delimiting_pdu(direction, *selector, data);
+            let adu = build_rtu_adu(*unit_id, &pdu);
             frame_lengths.push(adu.len());
-            expected.push(ObservedFrame {
-                header: ObservedHeader::Rtu { unit_id: adu[0] },
-                pdu: adu[1..adu.len() - 2].to_vec(),
-            });
             stream.extend_from_slice(&adu);
+            expected.push(ObservedFrame {
+                header: ObservedHeader::Rtu { unit_id: *unit_id },
+                pdu,
+            });
         }
-
-        let (unchunked, pending) = decode_with_schedule(
-            RtuOverTcpCodec,
-            &stream,
-            &[stream.len()],
-            MAX_RTU_ADU_SIZE,
-        ).map_err(property_failure)?;
-        prop_assert_eq!(pending, 0);
-        prop_assert_eq!(&unchunked, &expected);
 
         let one_byte = [1];
         let minimum_boundary = [3, 1, 1, 19, MAX_RTU_ADU_SIZE];
         for schedule in [
+            &[stream.len()],
             one_byte.as_slice(),
             minimum_boundary.as_slice(),
             frame_lengths.as_slice(),
             generated_schedule.as_slice(),
         ] {
             let (observed, pending) = decode_with_schedule(
-                RtuOverTcpCodec,
+                RtuOverTcpCodec::new(direction),
                 &stream,
                 schedule,
                 MAX_RTU_ADU_SIZE,
             ).map_err(property_failure)?;
             prop_assert_eq!(pending, 0);
-            prop_assert_eq!(&observed, &unchunked);
+            prop_assert_eq!(&observed, &expected);
         }
     }
 
@@ -651,32 +701,29 @@ fn rtu_short_oversized_and_bad_crc_vectors_are_bounded() {
 }
 
 #[test]
-fn rtu_over_tcp_first_valid_crc_prefix_contract_is_preserved() {
-    let mut ambiguous = build_rtu_adu(1, &[0x03]);
-    ambiguous.push(0xA5);
-    ambiguous.extend_from_slice(&crc16(&ambiguous).to_le_bytes());
-    assert!(verify_crc(&ambiguous[..4]));
-    assert!(verify_crc(&ambiguous));
+fn rtu_over_tcp_crc_valid_prefix_is_not_a_boundary() {
+    // The first register is the CRC of the three bytes before it.
+    let response = build_rtu_adu(1, &[0x03, 4, 0x21, 0x33, 0x12, 0x34]);
+    assert!(verify_crc(&response[..5]));
 
-    let mut source = BytesMut::from(ambiguous.as_slice());
-    let frame = RtuOverTcpCodec
+    let mut source = BytesMut::from(response.as_slice());
+    let frame = RtuOverTcpCodec::new(RtuOverTcpDirection::Response)
         .decode(&mut source)
         .unwrap()
-        .expect("the first CRC-valid prefix is emitted");
+        .expect("the whole response is there");
     assert_eq!(frame.unit_id(), 1);
-    assert_eq!(frame.pdu.as_ref(), &[0x03]);
-    assert_eq!(source.as_ref(), &ambiguous[4..]);
+    assert_eq!(frame.pdu.as_ref(), &response[1..7]);
+    assert!(source.is_empty());
 }
 
 #[test]
 fn rtu_over_tcp_exact_maximum_crc_miss_is_terminal() {
     let exact_maximum = crc_miss_buffer(MAX_RTU_ADU_SIZE);
-    let mut source = BytesMut::from(exact_maximum.as_slice());
-    assert!(matches!(
-        RtuOverTcpCodec.decode(&mut source),
-        Err(FrameError::Truncated)
-    ));
-    assert_eq!(source.len(), MAX_RTU_ADU_SIZE);
+    for direction in DIRECTIONS {
+        let mut source = BytesMut::from(exact_maximum.as_slice());
+        assert!(RtuOverTcpCodec::new(direction).decode(&mut source).is_err());
+        assert_eq!(source.len(), MAX_RTU_ADU_SIZE);
+    }
 }
 
 #[test]
@@ -696,7 +743,7 @@ fn maximum_valid_mbap_and_rtu_adus_round_trip() {
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].pdu, maximum_pdu);
 
-    let rtu = build_unambiguous_rtu_adu(247, &maximum_pdu);
+    let rtu = build_rtu_adu(247, &maximum_pdu);
     assert_eq!(rtu.len(), MAX_RTU_ADU_SIZE);
     let mut physical_source = BytesMut::from(rtu.as_slice());
     let physical = RtuCodec.decode(&mut physical_source).unwrap().unwrap();
@@ -704,8 +751,11 @@ fn maximum_valid_mbap_and_rtu_adus_round_trip() {
     assert_eq!(physical.pdu.as_ref(), maximum_pdu.as_slice());
     assert!(physical_source.is_empty());
 
+    let maximum_pdu = self_delimiting_pdu(RtuOverTcpDirection::Response, 0, &maximum_pdu);
+    assert_eq!(maximum_pdu.len(), MAX_PDU_SIZE);
+    let rtu = build_rtu_adu(247, &maximum_pdu);
     let (frames, pending) = decode_with_schedule(
-        RtuOverTcpCodec,
+        RtuOverTcpCodec::new(RtuOverTcpDirection::Response),
         &rtu,
         &[1, 3, MAX_RTU_ADU_SIZE],
         MAX_RTU_ADU_SIZE,
