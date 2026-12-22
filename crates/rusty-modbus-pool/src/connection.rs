@@ -72,7 +72,8 @@ impl LeaseInvalidationReason {
             rusty_modbus_tcp::TransportError::Io(_)
             | rusty_modbus_tcp::TransportError::Disconnected => Some(Self::Transport),
             rusty_modbus_tcp::TransportError::Timeout => Some(Self::Timeout),
-            rusty_modbus_tcp::TransportError::Frame(_) => Some(Self::Protocol),
+            rusty_modbus_tcp::TransportError::Frame(_)
+            | rusty_modbus_tcp::TransportError::FrameDropped(_) => Some(Self::Protocol),
             rusty_modbus_tcp::TransportError::AccessDenied
             | rusty_modbus_tcp::TransportError::TlsHandshake(_)
             | rusty_modbus_tcp::TransportError::AuthorizationDenied { .. } => None,

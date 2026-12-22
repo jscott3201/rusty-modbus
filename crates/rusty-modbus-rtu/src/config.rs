@@ -1,4 +1,4 @@
-//! RTU serial transport configuration.
+//! RTU serial port configuration.
 
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -6,19 +6,6 @@ use std::time::Duration;
 use rusty_modbus_core::rtu::{CharacterBits, MAX_CALCULATED_BAUD, Timing, character_time};
 
 use crate::error::RtuConfigError;
-
-/// Number of data bits per character.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DataBits {
-    /// Five data bits.
-    Five,
-    /// Six data bits.
-    Six,
-    /// Seven data bits.
-    Seven,
-    /// Eight data bits.
-    Eight,
-}
 
 /// Parity checking mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,66 +27,35 @@ pub enum StopBits {
     Two,
 }
 
-/// Character formats accepted by the strict physical RTU profile.
+/// The character formats of an RTU line. Each has eight data bits.
 ///
-/// Every variant occupies 11 bits on the wire: one start bit, eight data bits,
-/// and either one parity plus one stop bit or two stop bits without parity.
+/// The serial guide asks for 11 bits per character, which 8N1 does not have. Many
+/// devices use it all the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RtuSerialFormat {
-    /// Eight data bits, even parity, and one stop bit (8E1).
+    /// Even parity and one stop bit (8E1), 11 bits. The default of the serial guide.
     EightEvenOne,
-    /// Eight data bits, odd parity, and one stop bit (8O1).
+    /// Odd parity and one stop bit (8O1), 11 bits.
     EightOddOne,
-    /// Eight data bits, no parity, and two stop bits (8N2).
+    /// No parity and two stop bits (8N2), 11 bits.
     EightNoneTwo,
+    /// No parity and one stop bit (8N1), 10 bits.
+    EightNoneOne,
 }
 
-/// Compatibility configuration for an RTU serial port.
+/// Configuration of a serial port for Modbus RTU.
 ///
-/// This type preserves the original 9600/8N1 default and permits arbitrary raw
-/// character settings. Use [`StrictRtuConfig`] when the configuration must be
-/// limited to Modbus character formats and a nonzero baud rate.
-#[derive(Debug, Clone)]
-pub struct RtuConfig {
-    /// Baud rate in bits per second. Default: 9600.
-    pub baud_rate: u32,
-    /// Number of data bits per character. Default: `Eight`.
-    pub data_bits: DataBits,
-    /// Parity mode. Default: `None`.
-    pub parity: Parity,
-    /// Number of stop bits. Default: `One` (spec recommends `Two` when parity is `None`).
-    pub stop_bits: StopBits,
-    /// Maximum time to wait for a response. Default: 1 second.
-    pub response_timeout: Duration,
-}
-
-impl Default for RtuConfig {
-    fn default() -> Self {
-        Self {
-            baud_rate: 9600,
-            data_bits: DataBits::Eight,
-            parity: Parity::None,
-            stop_bits: StopBits::One,
-            response_timeout: Duration::from_secs(1),
-        }
-    }
-}
-
-/// Validated configuration for a physical Modbus RTU serial line.
-///
-/// Unlike [`RtuConfig`], this type cannot contain a zero baud rate or a
-/// character format outside 8E1, 8O1, and 8N2. Use
-/// [`SerialTransport::open_strict`](crate::serial::SerialTransport::open_strict)
-/// to apply these settings to a serial port.
+/// The baud rate and the character format have no default, because they must be those
+/// of the devices on the line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StrictRtuConfig {
+pub struct RtuConfig {
     baud_rate: NonZeroU32,
     serial_format: RtuSerialFormat,
     response_timeout: Duration,
 }
 
-impl StrictRtuConfig {
-    /// Construct a strict RTU configuration.
+impl RtuConfig {
+    /// Construct an RTU configuration.
     ///
     /// # Errors
     ///
@@ -123,7 +79,7 @@ impl StrictRtuConfig {
         self.baud_rate.get()
     }
 
-    /// Return the validated serial character format.
+    /// Return the character format.
     #[must_use]
     pub const fn serial_format(&self) -> RtuSerialFormat {
         self.serial_format
@@ -142,51 +98,16 @@ impl StrictRtuConfig {
     }
 }
 
-impl Default for StrictRtuConfig {
-    fn default() -> Self {
-        Self {
-            baud_rate: NonZeroU32::new(19_200).expect("19,200 is nonzero"),
-            serial_format: RtuSerialFormat::EightEvenOne,
-            response_timeout: Duration::from_secs(1),
-        }
-    }
-}
-
-impl TryFrom<&RtuConfig> for StrictRtuConfig {
-    type Error = RtuConfigError;
-
-    fn try_from(config: &RtuConfig) -> Result<Self, Self::Error> {
-        if config.baud_rate == 0 {
-            return Err(RtuConfigError::ZeroBaudRate);
-        }
-
-        let serial_format = match (config.data_bits, config.parity, config.stop_bits) {
-            (DataBits::Eight, Parity::Even, StopBits::One) => RtuSerialFormat::EightEvenOne,
-            (DataBits::Eight, Parity::Odd, StopBits::One) => RtuSerialFormat::EightOddOne,
-            (DataBits::Eight, Parity::None, StopBits::Two) => RtuSerialFormat::EightNoneTwo,
-            (data_bits, parity, stop_bits) => {
-                return Err(RtuConfigError::InvalidSerialFormat {
-                    data_bits,
-                    parity,
-                    stop_bits,
-                });
-            }
-        };
-
-        Self::new(config.baud_rate, serial_format, config.response_timeout)
-    }
-}
-
 /// Rule used to derive the resolved RTU t1.5 and t3.5 timers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RtuTimingMode {
-    /// Timers are calculated from 1.5 and 3.5 11-bit character times.
+    /// Timers are calculated from 1.5 and 3.5 character times.
     CharacterCalculated,
     /// Timers use the recommended fixed values for baud rates above 19,200.
     FixedHighSpeedRecommendation,
 }
 
-/// Concrete settings and timers derived from a [`StrictRtuConfig`].
+/// Concrete settings and timers derived from an [`RtuConfig`].
 ///
 /// Nanosecond timing values are rounded toward longer intervals. The t1.5 and
 /// t3.5 values are calculated independently from the baud rate, so rounding the
@@ -195,7 +116,6 @@ pub enum RtuTimingMode {
 pub struct ResolvedRtuConfig {
     baud_rate: u32,
     serial_format: RtuSerialFormat,
-    data_bits: DataBits,
     parity: Parity,
     stop_bits: StopBits,
     response_timeout: Duration,
@@ -211,16 +131,10 @@ impl ResolvedRtuConfig {
         self.baud_rate
     }
 
-    /// Return the strict serial format from which these settings were resolved.
+    /// Return the character format.
     #[must_use]
     pub const fn serial_format(&self) -> RtuSerialFormat {
         self.serial_format
-    }
-
-    /// Return the concrete data-bit setting for the serial driver.
-    #[must_use]
-    pub const fn data_bits(&self) -> DataBits {
-        self.data_bits
     }
 
     /// Return the concrete parity setting for the serial driver.
@@ -241,7 +155,8 @@ impl ResolvedRtuConfig {
         self.response_timeout
     }
 
-    /// Return one 11-bit character time, rounded up to whole nanoseconds.
+    /// Return the time of one character with its real length of 10 or 11 bits, rounded
+    /// up to whole nanoseconds.
     #[must_use]
     pub const fn character_time(&self) -> Duration {
         self.character_time
@@ -272,13 +187,14 @@ impl ResolvedRtuConfig {
     }
 }
 
-impl From<&StrictRtuConfig> for ResolvedRtuConfig {
-    fn from(config: &StrictRtuConfig) -> Self {
+impl From<&RtuConfig> for ResolvedRtuConfig {
+    fn from(config: &RtuConfig) -> Self {
         let baud_rate = config.baud_rate();
-        let (data_bits, parity, stop_bits) = match config.serial_format() {
-            RtuSerialFormat::EightEvenOne => (DataBits::Eight, Parity::Even, StopBits::One),
-            RtuSerialFormat::EightOddOne => (DataBits::Eight, Parity::Odd, StopBits::One),
-            RtuSerialFormat::EightNoneTwo => (DataBits::Eight, Parity::None, StopBits::Two),
+        let (parity, stop_bits, character_bits) = match config.serial_format() {
+            RtuSerialFormat::EightEvenOne => (Parity::Even, StopBits::One, CharacterBits::Eleven),
+            RtuSerialFormat::EightOddOne => (Parity::Odd, StopBits::One, CharacterBits::Eleven),
+            RtuSerialFormat::EightNoneTwo => (Parity::None, StopBits::Two, CharacterBits::Eleven),
+            RtuSerialFormat::EightNoneOne => (Parity::None, StopBits::One, CharacterBits::Ten),
         };
         let timing_mode = if baud_rate <= MAX_CALCULATED_BAUD {
             RtuTimingMode::CharacterCalculated
@@ -289,61 +205,19 @@ impl From<&StrictRtuConfig> for ResolvedRtuConfig {
         Self {
             baud_rate,
             serial_format: config.serial_format(),
-            data_bits,
             parity,
             stop_bits,
             response_timeout: config.response_timeout(),
-            character_time: character_time(config.baud_rate, CHARACTER_BITS).into(),
-            timing: Timing::for_line(config.baud_rate, CHARACTER_BITS),
+            character_time: character_time(config.baud_rate, character_bits).into(),
+            timing: Timing::for_line(config.baud_rate, character_bits),
             timing_mode,
         }
     }
 }
 
-impl From<StrictRtuConfig> for ResolvedRtuConfig {
-    fn from(config: StrictRtuConfig) -> Self {
+impl From<RtuConfig> for ResolvedRtuConfig {
+    fn from(config: RtuConfig) -> Self {
         Self::from(&config)
-    }
-}
-
-/// Every strict format has 11 bits. The compatibility timing path assumes 11 bits
-/// regardless of its raw fields.
-const CHARACTER_BITS: CharacterBits = CharacterBits::Eleven;
-
-impl RtuConfig {
-    /// Compute the inter-frame delay (silent interval) per the Modbus RTU spec.
-    ///
-    /// At baud rates of 19200 or below the delay is 3.5 character times,
-    /// where one character time is `11 bits / baud_rate` seconds. At baud
-    /// rates above 19200 the legacy path uses a fixed 1.75 ms delay.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `baud_rate` is zero. [`StrictRtuConfig`] rejects zero during
-    /// construction.
-    #[must_use]
-    pub fn interframe_delay(&self) -> Duration {
-        self.timing().t3_5().into()
-    }
-
-    /// Compute the inter-character timeout per the Modbus RTU spec.
-    ///
-    /// At baud rates of 19200 or below the timeout is 1.5 character times,
-    /// where one character time is `11 bits / baud_rate` seconds. At baud
-    /// rates above 19200 the legacy path uses a fixed 750 us timeout.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `baud_rate` is zero. [`StrictRtuConfig`] rejects zero during
-    /// construction.
-    #[must_use]
-    pub fn intercharacter_timeout(&self) -> Duration {
-        self.timing().t1_5().into()
-    }
-
-    fn timing(&self) -> Timing {
-        let baud_rate = NonZeroU32::new(self.baud_rate).expect("the baud rate must not be zero");
-        Timing::for_line(baud_rate, CHARACTER_BITS)
     }
 }
 
@@ -351,302 +225,108 @@ impl RtuConfig {
 mod tests {
     use super::*;
 
-    #[test]
-    fn default_config() {
-        let cfg = RtuConfig::default();
-        assert_eq!(cfg.baud_rate, 9600);
-        assert_eq!(cfg.data_bits, DataBits::Eight);
-        assert_eq!(cfg.parity, Parity::None);
-        assert_eq!(cfg.stop_bits, StopBits::One);
-        assert_eq!(cfg.response_timeout, Duration::from_secs(1));
+    const TIMEOUT: Duration = Duration::from_secs(1);
+
+    fn resolve(baud_rate: u32, format: RtuSerialFormat) -> ResolvedRtuConfig {
+        RtuConfig::new(baud_rate, format, TIMEOUT)
+            .unwrap()
+            .resolve()
+    }
+
+    /// The character time, t1.5 and t3.5 in nanoseconds.
+    fn times(config: &ResolvedRtuConfig) -> [u128; 3] {
+        [config.character_time(), config.t1_5(), config.t3_5()].map(|time| time.as_nanos())
     }
 
     #[test]
-    fn legacy_default_timing_is_unchanged() {
-        let cfg = RtuConfig::default();
+    fn a_configuration_keeps_its_values() {
+        let config = RtuConfig::new(38_400, RtuSerialFormat::EightOddOne, 2 * TIMEOUT).unwrap();
+        assert_eq!(config.baud_rate(), 38_400);
+        assert_eq!(config.serial_format(), RtuSerialFormat::EightOddOne);
+        assert_eq!(config.response_timeout(), 2 * TIMEOUT);
 
+        let resolved = config.resolve();
+        assert_eq!(resolved.baud_rate(), 38_400);
+        assert_eq!(resolved.serial_format(), RtuSerialFormat::EightOddOne);
+        assert_eq!(resolved.response_timeout(), 2 * TIMEOUT);
+    }
+
+    #[test]
+    fn a_zero_baud_rate_is_refused() {
         assert_eq!(
-            cfg.intercharacter_timeout(),
-            Duration::from_nanos(1_718_750)
+            RtuConfig::new(0, RtuSerialFormat::EightEvenOne, TIMEOUT),
+            Err(RtuConfigError::ZeroBaudRate)
         );
-        assert_eq!(cfg.interframe_delay(), Duration::from_nanos(4_010_417));
     }
 
     #[test]
-    fn interframe_delay_9600() {
-        let cfg = RtuConfig::default();
-        let delay = cfg.interframe_delay();
-        // 3.5 * 11 / 9600 ≈ 4010 µs
-        let actual_us = delay.as_micros();
-        assert!((4000..=4020).contains(&actual_us));
-    }
-
-    #[test]
-    fn interframe_delay_19200() {
-        let cfg = RtuConfig {
-            baud_rate: 19200,
-            ..Default::default()
-        };
-        let delay = cfg.interframe_delay();
-        // 3.5 * 11 / 19200 ≈ 2.005 ms — still calculated
-        assert!((1900..2100).contains(&delay.as_micros()));
-    }
-
-    #[test]
-    fn interframe_delay_above_19200_is_fixed() {
-        let cfg = RtuConfig {
-            baud_rate: 115_200,
-            ..Default::default()
-        };
-        assert_eq!(cfg.interframe_delay(), Duration::from_micros(1750));
-    }
-
-    #[test]
-    fn intercharacter_timeout_9600() {
-        let cfg = RtuConfig::default();
-        let timeout = cfg.intercharacter_timeout();
-        // 1.5 * 11 / 9600 ≈ 1719 µs
-        let actual_us = timeout.as_micros();
-        assert!((1700..=1730).contains(&actual_us));
-    }
-
-    #[test]
-    fn intercharacter_timeout_19200() {
-        let cfg = RtuConfig {
-            baud_rate: 19200,
-            ..Default::default()
-        };
-        let timeout = cfg.intercharacter_timeout();
-        // 1.5 * 11 / 19200 ≈ 859 µs — still calculated
-        assert!((840..=880).contains(&timeout.as_micros()));
-    }
-
-    #[test]
-    fn intercharacter_timeout_above_19200_is_fixed() {
-        let cfg = RtuConfig {
-            baud_rate: 115_200,
-            ..Default::default()
-        };
-        assert_eq!(cfg.intercharacter_timeout(), Duration::from_micros(750));
-    }
-
-    #[test]
-    fn strict_default_uses_serial_spec_defaults() {
-        let cfg = StrictRtuConfig::default();
-
-        assert_eq!(cfg.baud_rate(), 19_200);
-        assert_eq!(cfg.serial_format(), RtuSerialFormat::EightEvenOne);
-        assert_eq!(cfg.response_timeout(), Duration::from_secs(1));
-    }
-
-    #[test]
-    fn strict_constructor_accepts_every_strict_format() {
-        for format in [
-            RtuSerialFormat::EightEvenOne,
-            RtuSerialFormat::EightOddOne,
-            RtuSerialFormat::EightNoneTwo,
+    fn timers_follow_the_real_character_length() {
+        let bits_11 = [1_145_834, 1_718_750, 4_010_417];
+        let bits_10 = [1_041_667, 1_562_500, 3_645_834];
+        for (format, parity, stop_bits, expected) in [
+            (
+                RtuSerialFormat::EightEvenOne,
+                Parity::Even,
+                StopBits::One,
+                bits_11,
+            ),
+            (
+                RtuSerialFormat::EightOddOne,
+                Parity::Odd,
+                StopBits::One,
+                bits_11,
+            ),
+            (
+                RtuSerialFormat::EightNoneTwo,
+                Parity::None,
+                StopBits::Two,
+                bits_11,
+            ),
+            (
+                RtuSerialFormat::EightNoneOne,
+                Parity::None,
+                StopBits::One,
+                bits_10,
+            ),
         ] {
-            let cfg = StrictRtuConfig::new(9_600, format, Duration::from_millis(250)).unwrap();
-            assert_eq!(cfg.baud_rate(), 9_600);
-            assert_eq!(cfg.serial_format(), format);
-            assert_eq!(cfg.response_timeout(), Duration::from_millis(250));
-        }
-    }
-
-    #[test]
-    fn strict_constructor_rejects_zero_baud() {
-        assert_eq!(
-            StrictRtuConfig::new(0, RtuSerialFormat::EightEvenOne, Duration::from_secs(1)),
-            Err(RtuConfigError::ZeroBaudRate)
-        );
-    }
-
-    #[test]
-    fn raw_conversion_accepts_only_the_three_strict_formats() {
-        let accepted = [
-            (Parity::Even, StopBits::One, RtuSerialFormat::EightEvenOne),
-            (Parity::Odd, StopBits::One, RtuSerialFormat::EightOddOne),
-            (Parity::None, StopBits::Two, RtuSerialFormat::EightNoneTwo),
-        ];
-
-        for (parity, stop_bits, expected) in accepted {
-            let raw = RtuConfig {
-                baud_rate: 38_400,
-                data_bits: DataBits::Eight,
-                parity,
-                stop_bits,
-                response_timeout: Duration::from_millis(300),
-            };
-            let strict = StrictRtuConfig::try_from(&raw).unwrap();
-            assert_eq!(strict.serial_format(), expected);
-            assert_eq!(strict.baud_rate(), raw.baud_rate);
-            assert_eq!(strict.response_timeout(), raw.response_timeout);
-        }
-    }
-
-    #[test]
-    fn raw_conversion_rejects_every_other_character_combination() {
-        let data_bits = [
-            DataBits::Five,
-            DataBits::Six,
-            DataBits::Seven,
-            DataBits::Eight,
-        ];
-        let parities = [Parity::None, Parity::Even, Parity::Odd];
-        let stop_bits = [StopBits::One, StopBits::Two];
-
-        for data_bits in data_bits {
-            for parity in parities {
-                for stop_bits in stop_bits {
-                    let is_valid = matches!(
-                        (data_bits, parity, stop_bits),
-                        (DataBits::Eight, Parity::Even | Parity::Odd, StopBits::One)
-                            | (DataBits::Eight, Parity::None, StopBits::Two)
-                    );
-                    if is_valid {
-                        continue;
-                    }
-                    let raw = RtuConfig {
-                        baud_rate: 9_600,
-                        data_bits,
-                        parity,
-                        stop_bits,
-                        response_timeout: Duration::from_secs(1),
-                    };
-
-                    assert_eq!(
-                        StrictRtuConfig::try_from(&raw),
-                        Err(RtuConfigError::InvalidSerialFormat {
-                            data_bits,
-                            parity,
-                            stop_bits,
-                        })
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn raw_conversion_rejects_zero_before_character_format() {
-        let raw = RtuConfig {
-            baud_rate: 0,
-            data_bits: DataBits::Five,
-            parity: Parity::None,
-            stop_bits: StopBits::One,
-            response_timeout: Duration::from_secs(1),
-        };
-
-        assert_eq!(
-            StrictRtuConfig::try_from(&raw),
-            Err(RtuConfigError::ZeroBaudRate)
-        );
-    }
-
-    #[test]
-    fn strict_formats_resolve_to_concrete_eleven_bit_settings() {
-        let cases = [
-            (RtuSerialFormat::EightEvenOne, Parity::Even, StopBits::One),
-            (RtuSerialFormat::EightOddOne, Parity::Odd, StopBits::One),
-            (RtuSerialFormat::EightNoneTwo, Parity::None, StopBits::Two),
-        ];
-
-        for (format, parity, stop_bits) in cases {
-            let resolved = StrictRtuConfig::new(9_600, format, Duration::from_secs(2))
-                .unwrap()
-                .resolve();
-            assert_eq!(resolved.serial_format(), format);
-            assert_eq!(resolved.data_bits(), DataBits::Eight);
+            let resolved = resolve(9_600, format);
             assert_eq!(resolved.parity(), parity);
             assert_eq!(resolved.stop_bits(), stop_bits);
-            assert_eq!(resolved.response_timeout(), Duration::from_secs(2));
+            assert_eq!(times(&resolved), expected, "{format:?}");
+            assert_eq!(resolved.timing_mode(), RtuTimingMode::CharacterCalculated);
         }
     }
 
     #[test]
-    fn strict_timing_vectors_are_exact_at_9600_and_19200() {
-        let at_9600 =
-            StrictRtuConfig::new(9_600, RtuSerialFormat::EightEvenOne, Duration::from_secs(1))
-                .unwrap()
-                .resolve();
-        assert_eq!(at_9600.character_time(), Duration::from_nanos(1_145_834));
-        assert_eq!(at_9600.t1_5(), Duration::from_nanos(1_718_750));
-        assert_eq!(at_9600.t3_5(), Duration::from_nanos(4_010_417));
-        assert_eq!(at_9600.timing_mode(), RtuTimingMode::CharacterCalculated);
-
-        let at_19200 = StrictRtuConfig::default().resolve();
-        assert_eq!(at_19200.character_time(), Duration::from_nanos(572_917));
-        assert_eq!(at_19200.t1_5(), Duration::from_nanos(859_375));
-        assert_eq!(at_19200.t3_5(), Duration::from_nanos(2_005_209));
-        assert_eq!(at_19200.timing_mode(), RtuTimingMode::CharacterCalculated);
-    }
-
-    #[test]
-    fn strict_irregular_baud_rounds_each_interval_independently_upward() {
-        let resolved =
-            StrictRtuConfig::new(12_345, RtuSerialFormat::EightOddOne, Duration::from_secs(1))
-                .unwrap()
-                .resolve();
-
-        assert_eq!(resolved.character_time(), Duration::from_nanos(891_050));
-        assert_eq!(resolved.t1_5(), Duration::from_nanos(1_336_574));
-        assert_eq!(resolved.t3_5(), Duration::from_nanos(3_118_672));
+    fn each_timer_is_rounded_up_on_its_own() {
+        let resolved = resolve(12_345, RtuSerialFormat::EightOddOne);
+        assert_eq!(times(&resolved), [891_050, 1_336_574, 3_118_672]);
         assert_ne!(resolved.t1_5(), resolved.character_time().mul_f64(1.5));
         assert_ne!(resolved.t3_5(), resolved.character_time().mul_f64(3.5));
     }
 
     #[test]
-    fn strict_high_speed_boundary_uses_recommended_fixed_timers() {
-        let resolved = StrictRtuConfig::new(
-            19_201,
-            RtuSerialFormat::EightNoneTwo,
-            Duration::from_secs(1),
-        )
-        .unwrap()
-        .resolve();
+    fn timers_are_fixed_above_19200() {
+        let slow = resolve(19_200, RtuSerialFormat::EightNoneTwo);
+        assert_eq!(times(&slow), [572_917, 859_375, 2_005_209]);
+        assert_eq!(slow.timing_mode(), RtuTimingMode::CharacterCalculated);
 
-        assert_eq!(resolved.character_time(), Duration::from_nanos(572_887));
-        assert_eq!(resolved.t1_5(), Duration::from_micros(750));
-        assert_eq!(resolved.t3_5(), Duration::from_micros(1_750));
-        assert_eq!(
-            resolved.timing_mode(),
-            RtuTimingMode::FixedHighSpeedRecommendation
-        );
-    }
-
-    #[test]
-    fn strict_maximum_baud_does_not_wrap_or_panic() {
-        let resolved = StrictRtuConfig::new(
-            u32::MAX,
-            RtuSerialFormat::EightEvenOne,
-            Duration::from_secs(1),
-        )
-        .unwrap()
-        .resolve();
-
-        assert_eq!(resolved.baud_rate(), u32::MAX);
-        assert_eq!(resolved.character_time(), Duration::from_nanos(3));
-        assert_eq!(resolved.t1_5(), Duration::from_micros(750));
-        assert_eq!(resolved.t3_5(), Duration::from_micros(1_750));
+        for (baud_rate, character_time) in [(19_201, 572_887), (u32::MAX, 3)] {
+            let fast = resolve(baud_rate, RtuSerialFormat::EightNoneTwo);
+            assert_eq!(times(&fast), [character_time, 750_000, 1_750_000]);
+            assert_eq!(
+                fast.timing_mode(),
+                RtuTimingMode::FixedHighSpeedRecommendation
+            );
+        }
     }
 
     #[test]
     fn resolved_timing_is_what_the_getters_return() {
-        let resolved = StrictRtuConfig::default().resolve();
+        let resolved = resolve(19_200, RtuSerialFormat::EightEvenOne);
         let timing = resolved.timing();
 
         assert_eq!(Duration::from(timing.t1_5()), resolved.t1_5());
         assert_eq!(Duration::from(timing.t3_5()), resolved.t3_5());
-        assert_eq!(resolved.t3_5(), Duration::from_nanos(2_005_209));
-    }
-
-    #[test]
-    #[should_panic(expected = "the baud rate must not be zero")]
-    fn legacy_timing_panics_at_zero_baud() {
-        let cfg = RtuConfig {
-            baud_rate: 0,
-            ..Default::default()
-        };
-        let _ = cfg.interframe_delay();
     }
 }

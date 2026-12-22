@@ -1872,6 +1872,7 @@ dependencies = [
  "rusty-modbus-types",
  "tempfile",
  "tokio",
+ "tokio-serial",
  "tokio-util",
  "zerocopy",
 ]
@@ -1950,6 +1951,7 @@ version = "0.2.0"
 dependencies = [
  "bytes",
  "futures-util",
+ "parking_lot 0.13.0",
  "rusty-modbus-codec",
  "rusty-modbus-core",
  "rusty-modbus-frame",

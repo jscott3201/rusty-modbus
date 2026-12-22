@@ -24,6 +24,8 @@ pub trait TransportStream: Send {
     /// Receive the next complete frame from the remote peer.
     ///
     /// Returns `Err(TransportError::Disconnected)` when the connection is closed.
+    /// After [`TransportError::Timeout`] and [`TransportError::FrameDropped`] the
+    /// transport still works. Any other error ends it.
     fn recv(&mut self) -> impl Future<Output = Result<Frame, TransportError>> + Send;
 }
 

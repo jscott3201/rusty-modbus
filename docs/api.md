@@ -132,26 +132,47 @@ authorization policy. See [ADR 0010](adr/0010-identity-only-tls-server.md).
 
 ## Physical RTU configuration
 
-`rusty_modbus_rtu::RtuConfig` and `SerialTransport::open` are the compatibility
-path. Their public fields and 9600/8N1 default are unchanged, and their timers
-assume 11 bits per character whatever the fields say. Code that requires a Modbus serial character format uses
-`StrictRtuConfig` with `SerialTransport::open_strict` instead. The strict type
-accepts 8E1, 8O1, and 8N2 and cannot contain a zero baud rate.
+`SerialTransport::open` takes a path and an `RtuConfig`, and returns the two halves of a
+transport for `ModbusClient::from_rtu_transport`. `RtuConfig::new` needs a baud rate, a
+character format and a response timeout, and refuses a baud rate of zero. Nothing has a
+default. The formats are 8E1, 8O1, 8N2 and 8N1. 8N1 is not in the serial guide, but many
+devices use it. `SerialTransport::from_stream` takes a byte stream that is already open
+instead of a path.
 
-`StrictRtuConfig::resolve` returns a `ResolvedRtuConfig` with the concrete data,
-parity, and stop-bit settings; response timeout; character time; t1.5; t3.5;
-and timing mode. Character-calculated values use independent integer
-nanosecond ceiling calculations through 19,200 bit/s. Higher rates use the
-recommended fixed 750 microsecond t1.5 and 1.750 millisecond t3.5 values. The
-strict serial halves expose the same resolved snapshot that supplied the port
-settings and transmit delay. `ResolvedRtuConfig::timing` returns t1.5 and t3.5 as
-the timed assembler takes them.
+`RtuConfig::resolve` returns a `ResolvedRtuConfig` with the parity and stop bits, the
+response timeout, the character time, t1.5, t3.5 and the timing mode. Through 19,200
+bit/s the timers are computed from the real character length, 10 bits for 8N1 and 11 for
+the others, and each is rounded up to whole nanoseconds. Above that they are fixed at 750
+microseconds and 1.75 milliseconds. Both halves return the snapshot that the port was
+opened with. `ResolvedRtuConfig::timing` returns t1.5 and t3.5 as the timed assembler
+takes them.
 
-Strict physical sends accept Unit Identifiers 0 through 247 as destinations,
-preserving address zero for broadcast. Strict receives accept responder sources
-1 through 247. This is address-class validation only: expected-peer correlation,
-broadcast operation policy, and physical RTU responder support are not part of
-this API.
+A serial client sends to units 0 to 247 only. An answer from any other unit than the one
+asked is dropped, and that includes 0 and 248 to 255. There is no physical RTU responder.
+
+## RTU requests and answers
+
+The serial and RTU-over-TCP clients work alike, on one request at a time. The request is
+pending from the moment its sending starts. The end of its answer comes from the function
+code, the counts and the request, and the CRC is checked once at that length, so an answer
+can arrive in any number of pieces.
+
+| Event | Serial | RTU-over-TCP |
+|---|---|---|
+| A request whose answer has no known length | `TransportError::Frame`; nothing is sent | The same |
+| An answer from another unit | Dropped; the wait goes on | The same |
+| A wrong CRC, or no valid length | `TransportError::FrameDropped`; the client goes on | `TransportError::Frame`; the connection closes |
+| Bytes with no request pending | Dropped | The connection closes |
+
+`send_with_answer_length` on `SerialSink` and `RtuTcpSink` takes a `LengthRule` for a
+custom function or an FC 0x2B type other than 0x0E. `ModbusClient` has no call for these.
+
+On serial a request goes out after t3.5 of silence since the last byte sent or received.
+Waiting for silence and sending together can take the response timeout and t3.5, and then
+give `TransportError::Timeout`.
+
+The client does not yet wait for a quiet line after a timeout or a bad frame. A late
+answer that starts after the next request was sent is taken for the answer to it.
 
 ## Protocol core
 
@@ -172,6 +193,8 @@ for a frame with its unit and function. The request gives the length of the answ
 FC 0x08 sub-function 0x0000, which repeats it. For a custom function, or an FC 0x2B
 type other than 0x0E, the caller states a `LengthRule`: a fixed size, or the position
 of an 8-bit or 16-bit count. Without the request these answers have no length.
+`PendingRequest::check_answer_length` tells before sending whether the answer will have
+one, and `expects_answer` whether one is due.
 
 `Assembler` takes each byte with its arrival time. A silence of more than t1.5 and
 less than t3.5, or a 257th byte, discards the frame and ignores input until the line
@@ -337,8 +360,7 @@ The current capability and evidence inventory includes validation for:
 
 RTU-over-TCP is a separately labeled project extension, not Modbus/TCP or
 physical RTU. `RtuOverTcpCodec::new` takes the direction of the incoming frames,
-and `RtuOverTcpTransport::connect` reads responses. The codec derives one boundary
-from the function code and counts, and CRC-checks only there.
+derives one boundary from the function code and counts, and CRC-checks only there.
 
 It covers FC 0x01-0x07, 0x0B, 0x0C, 0x0F-0x11, 0x14-0x18, the FC 0x08
 sub-functions with one data word, FC 0x2B / MEI 0x0E, and every exception
@@ -347,8 +369,9 @@ response. The lengths are those of `request_length` and `response_length` in
 
 It rejects FC 0x08 Return Query Data, Force Listen Only Mode, unknown diagnostic
 sub-functions, custom/reserved functions, exception-marked requests, and non-0x0E
-MEI forms rather than guessing. The codec does not know the pending request yet,
-which would give the length of some of these. Framing uses only length fields;
+MEI forms rather than guessing. It does not know the pending request, which gives the
+length of some of these. `rusty_modbus_frame::rtu::decode_response` takes the request,
+and `RtuOverTcpTransport::connect` uses that. Framing uses only length fields;
 length-correct semantic errors remain for typed decode and validation. Any
 framing error is terminal for that connection, and malformed input at the
 256-byte ADU bound errors without waiting for byte 257. See

@@ -14,6 +14,14 @@ pub enum TransportError {
     #[error("frame error: {0}")]
     Frame(#[from] FrameError),
 
+    /// A received frame was bad, and the bytes held have been dropped. The transport
+    /// still works, so only the request that waits for an answer has failed.
+    ///
+    /// A client on a serial port gives this for a frame with a wrong CRC, or with no
+    /// valid length.
+    #[error("bad frame dropped: {0}")]
+    FrameDropped(#[source] FrameError),
+
     /// Operation timed out.
     #[error("operation timed out")]
     Timeout,

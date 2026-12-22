@@ -15,7 +15,7 @@ rusty-modbus-tcp = { path = "../rusty-modbus-tcp" }
 bytes = "1"
 futures-util = "0.3"
 zerocopy = { version = "0.8", features = ["derive"] }
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 rusty-modbus-tls = { path = "../rusty-modbus-tls" }
 rusty-modbus-rtu = { path = "../rusty-modbus-rtu" }
@@ -27,3 +27,6 @@ rusty-modbus-sim = { path = "../rusty-modbus-sim" }
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }
 rcgen = "0.14"
 tempfile = "3"
+
+[target.'cfg(unix)'.dev-dependencies]
+tokio-serial = "5"

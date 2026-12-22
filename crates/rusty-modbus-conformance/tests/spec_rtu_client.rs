@@ -10,12 +10,14 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use rusty_modbus_client::{ClientConfig, ModbusClient};
+use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient};
+use rusty_modbus_core::crc::crc16;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
 use rusty_modbus_rtu::RtuOverTcpTransport;
 use rusty_modbus_tcp::config::TcpConfig;
 use rusty_modbus_types::UnitId;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::codec::Framed;
 
@@ -161,4 +163,50 @@ async fn rtu_client_ignores_other_unit_before_matching_response() {
         .await
         .unwrap();
     assert_eq!(registers, vec![0x002A]);
+}
+
+fn adu(unit_id: u8, pdu: &[u8]) -> Vec<u8> {
+    let mut adu = [&[unit_id], pdu].concat();
+    let crc = crc16(&adu);
+    adu.extend_from_slice(&crc.to_le_bytes());
+    adu
+}
+
+#[tokio::test]
+async fn a_bad_frame_closes_rtu_over_tcp() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let device = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 8];
+        stream.read_exact(&mut request).await.unwrap();
+        let mut bad = adu(1, &[0x03, 2, 0, 1]);
+        bad[6] ^= 1;
+        stream.write_all(&bad).await.unwrap();
+        // Nothing more comes from the client.
+        stream.read(&mut request).await.unwrap()
+    });
+
+    let (sink, stream) = RtuOverTcpTransport::connect(addr, TcpConfig::default())
+        .await
+        .unwrap();
+    let mut config = ClientConfig {
+        timeout: Duration::from_secs(2),
+        ..ClientConfig::default()
+    };
+    config.retry.max_retries = 0;
+    let client = ModbusClient::from_rtu_transport(sink, stream, config);
+
+    let error = client
+        .read_holding_registers(UnitId(1), 0, 1)
+        .await
+        .unwrap_err();
+    assert!(!client.is_connected(), "after {error}");
+    let error = client
+        .read_holding_registers(UnitId(1), 0, 1)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ClientError::NotConnected), "{error:?}");
+    drop(client);
+    assert_eq!(device.await.unwrap(), 0);
 }

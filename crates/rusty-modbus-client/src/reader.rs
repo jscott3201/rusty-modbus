@@ -20,8 +20,8 @@ use crate::transaction::{CompletionOutcome, TransactionManager};
 ///
 /// Reads frames from the transport stream, looks up the transaction ID,
 /// and completes the pending transaction. Sets `connected` to `false`
-/// when the transport closes or an error occurs. Runs until the transport
-/// closes or the shutdown signal is received.
+/// when the transport closes or an error ends it. Runs until then, or until
+/// the shutdown signal is received.
 pub(crate) fn spawn_reader<R: TransportStream + Send + 'static>(
     mut stream: R,
     txn_mgr: Arc<TransactionManager>,
@@ -89,6 +89,13 @@ pub(crate) fn spawn_reader<R: TransportStream + Send + 'static>(
                             // NOTE: `is_connected()` therefore stays true on an
                             // idle — or silently half-open — socket until that
                             // keepalive-driven error arrives.
+                        }
+                        Err(rusty_modbus_tcp::TransportError::FrameDropped(error)) => {
+                            // Only the request that waits for this answer fails.
+                            warn!(error = %error, "transport dropped a bad response frame");
+                            txn_mgr.fail_oldest(
+                                rusty_modbus_tcp::TransportError::FrameDropped(error),
+                            );
                         }
                         Err(rusty_modbus_tcp::TransportError::Disconnected) => {
                             debug!("Modbus reader observed transport disconnect");

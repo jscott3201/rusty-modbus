@@ -10,6 +10,7 @@ use bytes::Bytes;
 use parking_lot::Mutex;
 use rusty_modbus_codec::DecodeError;
 use rusty_modbus_frame::OwnedResponsePdu;
+use rusty_modbus_tcp::TransportError;
 use rusty_modbus_types::{FunctionCode, TransactionId, UnitId};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
@@ -240,15 +241,7 @@ impl TransactionManager {
         response_unit_id: UnitId,
         pdu: Bytes,
     ) -> CompletionOutcome {
-        let mut oldest: Option<(usize, Instant)> = None;
-        for (idx, slot) in self.slots.iter().enumerate() {
-            if let Some(p) = slot.lock().as_ref()
-                && oldest.is_none_or(|(_, t)| p.sent_at < t)
-            {
-                oldest = Some((idx, p.sent_at));
-            }
-        }
-        let Some((idx, _)) = oldest else {
+        let Some(idx) = self.oldest_slot() else {
             self.reuse_safety
                 .retire(SessionRetirementReason::UnknownOrDuplicateResponse);
             return CompletionOutcome::UnknownOrDuplicate;
@@ -281,6 +274,33 @@ impl TransactionManager {
         drop(slot);
         self.deadline_changed.notify_one();
         deliver_response(&self.reuse_safety, pending, response_unit_id, pdu)
+    }
+
+    /// Fail the oldest outstanding transaction, whose answer was a bad frame.
+    ///
+    /// The transport has dropped the frame and goes on, so nothing else fails.
+    pub fn fail_oldest(&self, error: TransportError) {
+        self.reuse_safety
+            .retire(SessionRetirementReason::MalformedResponse);
+        let pending = self
+            .oldest_slot()
+            .and_then(|idx| self.slots[idx].lock().take());
+        if let Some(pending) = pending {
+            self.deadline_changed.notify_one();
+            let _ = pending.sender.send(Err(ClientError::Transport(error)));
+        }
+    }
+
+    fn oldest_slot(&self) -> Option<usize> {
+        let mut oldest: Option<(usize, Instant)> = None;
+        for (idx, slot) in self.slots.iter().enumerate() {
+            if let Some(p) = slot.lock().as_ref()
+                && oldest.is_none_or(|(_, t)| p.sent_at < t)
+            {
+                oldest = Some((idx, p.sent_at));
+            }
+        }
+        oldest.map(|(idx, _)| idx)
     }
 
     /// Remove one exact pending transaction after a local send failure.
@@ -442,6 +462,8 @@ fn deliver_response(
 
 #[cfg(test)]
 mod tests {
+    use rusty_modbus_frame::FrameError;
+
     use super::*;
 
     type ResponseReceiver = oneshot::Receiver<Result<OwnedResponsePdu, ClientError>>;
@@ -1097,6 +1119,34 @@ mod tests {
             manager.complete_oldest_response(UnitId(1), holding_register_response(0x002A)),
             CompletionOutcome::UnknownOrDuplicate
         );
+        assert_eq!(manager.pending_count(), 0);
+    }
+
+    #[test]
+    fn a_dropped_frame_fails_only_the_oldest_request() {
+        let bad_frame = || {
+            TransportError::FrameDropped(FrameError::CrcMismatch {
+                expected: 1,
+                actual: 2,
+            })
+        };
+        let manager = TransactionManager::new();
+        let (_, mut first) = register_pending(&manager, 1, FunctionCode::ReadHoldingRegisters);
+        // The clock may not have moved between the two.
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let (_, mut second) = register_pending(&manager, 1, FunctionCode::ReadHoldingRegisters);
+
+        manager.fail_oldest(bad_frame());
+        assert!(matches!(
+            first.try_recv().unwrap(),
+            Err(ClientError::Transport(TransportError::FrameDropped(_)))
+        ));
+        assert!(second.try_recv().is_err());
+        assert_eq!(manager.pending_count(), 1);
+
+        manager.fail_oldest(bad_frame());
+        assert!(matches!(second.try_recv(), Ok(Err(_))));
+        manager.fail_oldest(bad_frame());
         assert_eq!(manager.pending_count(), 0);
     }
 

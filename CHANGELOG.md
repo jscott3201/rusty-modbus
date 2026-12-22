@@ -26,8 +26,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `rusty_modbus_core::rtu::response_length` finds the length of a response, and
   takes the pending request for the responses that have no length of their own: FC
   0x08 sub-function 0x0000, custom functions, and FC 0x2B types other than 0x0E.
+  `PendingRequest::check_answer_length` tells before sending whether it will.
 - `rusty_modbus_core::rtu::Timing` also computes t1.5 and t3.5 for characters of 10
   bits, such as 8N1.
+- `SerialSink::send_with_answer_length` and `RtuTcpSink::send_with_answer_length` send a
+  request and state the length of its answer with a `LengthRule`. Custom functions, and
+  FC 0x2B types other than 0x0E, need this.
+- `SerialTransport::from_stream` runs a serial client on a byte stream that is already
+  open, such as a pipe in a test.
+- `rusty_modbus_frame::rtu::decode_response` takes one response off a buffer, with the
+  pending request.
 
 ### Changed
 
@@ -43,17 +51,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `RouteEntry::with_rtu_over_tcp_framing_policy` are gone.
   `RtuOverTcpCodec::new` takes the direction of the incoming frames, and the codec
   has no `Default`.
-- **Breaking:** over RTU-over-TCP, and through the gateway, a frame whose length the
-  function code does not give now fails with
-  `FrameError::IndeterminateRtuOverTcpFrameLength`, as it did in the strict mode:
+- **Breaking:** an RTU client sends no request whose answer has no known length, unless
+  the caller states it. The error is `FrameError::IndeterminateRtuFrameLength`. These are:
   - custom, reserved and unknown functions, such as 0x09;
-  - FC 0x08 sub-functions other than 0x0001 to 0x0003, 0x000A to 0x0012 and 0x0014,
-    so also 0x0000, Return Query Data;
+  - FC 0x08 sub-functions other than 0x0000 to 0x0004, 0x000A to 0x0012 and 0x0014;
   - FC 0x2B types other than 0x0E.
 
-  This is so for the responses that a client reads, and for the requests that a server
-  built on `RtuOverTcpCodec` reads. The reader does not know the pending request yet.
-  A later change will pass it in, which gives some of these responses a length.
+  This also applies to the gateway, which has no setting for such a length yet. It
+  answers these requests with Gateway Path Unavailable and does not forward them.
+- **Breaking:** `RtuOverTcpCodec` refuses the same frames, in both directions, as it did in
+  the strict mode. It does not know the pending request, so it also refuses FC 0x08
+  sub-functions 0x0000, Return Query Data, and 0x0004. A server built on it cannot take
+  these requests.
 - **Breaking:** `crc16` moved from `rusty_modbus_frame::crc` to
   `rusty_modbus_core::crc`. `verify_crc` is gone. `rusty_modbus_core::rtu::check_frame`
   checks the CRC and the size of a frame.
@@ -63,10 +72,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `on_deadline(now)` replaces the deadline tokens, frames are borrowed, and the
   counters are `u32` values that `take_counters` resets. Its timing comes from
   `ResolvedRtuConfig::timing`. `candidate_len()` and `timing()` are gone.
+- **Breaking:** `SerialTransport::open` takes a validated configuration, and is the only
+  way to open a port. `RtuConfig::new` needs the baud rate, the character format and the
+  response timeout. None has a default: 9600 baud with 8N1 is no longer assumed. The
+  formats are 8E1, 8O1, 8N2 and 8N1. `StrictRtuConfig` is now `RtuConfig`. The old
+  `RtuConfig`, `open_strict`, `DataBits`, `ResolvedRtuConfig::data_bits` and
+  `RtuConfigError::InvalidSerialFormat` are gone. `resolved_config()` on the two halves
+  returns the configuration without an `Option`.
+- **Breaking:** the timers for 8N1 follow its 10 bits per character. The old `RtuConfig`
+  counted 11.
+- **Breaking:** the RTU halves, serial and RTU-over-TCP, work on one request at a time.
+  Sending a request gives up the one before it, and the read half returns only answers
+  to the pending request. The connection closes when both halves are dropped.
+- **Breaking:** `TransportError` has a new variant, `FrameDropped`: the frame was bad,
+  but the transport still works.
+- **Breaking:** `FrameError::IndeterminateRtuOverTcpFrameLength` and
+  `FrameError::InvalidRtuOverTcpFrameLength` are now `IndeterminateRtuFrameLength` and
+  `InvalidRtuFrameLength`, because serial clients return them too.
 - An RTU-over-TCP response with the exception bit set is always read as 5 bytes, also
   when its function is a custom one. The strict mode refused those.
-- `RtuConfig::interframe_delay` and `RtuConfig::intercharacter_timeout` round up to
-  whole nanoseconds, so they can be 1 nanosecond longer than before.
+- An RTU-over-TCP connection also closes when bytes arrive with no request pending, or
+  when a request was sent only in part.
+- The gateway waits until its timeout when another unit answers. It used to report
+  Gateway Target Device Failed To Respond at once.
+
+### Fixed
+
+- A serial client finds the end of an answer by its expected length. An answer that
+  arrived in pieces used to end the client.
+- A bad frame on serial, with a wrong CRC or without a valid length, fails only its
+  request, with `TransportError::FrameDropped`. It used to end the client.
+- A serial client passes over answers from units 0 and 248 to 255, as from any other unit
+  that it did not ask. They used to end the client.
+- A serial client drops bytes that arrive when no request is pending, and waits until the
+  line has been silent for t3.5 since the last byte sent or received. It used to count
+  only from the last byte sent.
 
 ### Removed
 

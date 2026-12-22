@@ -226,8 +226,10 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
     /// single outstanding request. Use [`from_transport`](Self::from_transport)
     /// for Modbus/TCP, which supports full 16-slot pipelining.
     ///
-    /// This fixes RTU request/response correlation. Serial-line framing timing
-    /// (t3.5/t1.5) is a separate concern handled by the serial transport.
+    /// The transport finds the end of each response and keeps the silence before each
+    /// request. When it reports [`TransportError::FrameDropped`], the outstanding
+    /// request fails with that error and the client goes on. Any other error, except a
+    /// timeout, ends the client.
     pub fn from_rtu_transport<R: TransportStream + Send + 'static>(
         sink: S,
         stream: R,
@@ -239,7 +241,7 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
 
     /// Whether the client is currently connected.
     ///
-    /// Reflects graceful close (peer FIN) and transport errors surfaced by the
+    /// Reflects graceful close (peer FIN) and errors that end the transport, seen by the
     /// background reader — it is **not** an active liveness probe. A benign idle
     /// read timeout does not flip this to `false`, so a silently half-open
     /// socket (e.g. a peer crash without RST) may report connected until TCP
