@@ -338,9 +338,9 @@ input at the 256-byte ADU bound errors without waiting for byte 257.
 ## Register values
 
 `rusty-modbus-registers`, or `rusty_modbus::registers` with the facade feature
-`registers`, turns registers into typed values and back. It has no allocator, no
-I/O and no dependency on the client. The names and rules are in
-[ADR 0011](adr/0011-register-data-names.md).
+`registers`, turns registers into typed values and back, and groups many points into
+few read requests. It has no allocator, no I/O and no dependency on the client. The
+names and rules of a point are in [ADR 0011](adr/0011-register-data-names.md).
 
 - `Point::new` checks a `PointFields` and is the only way to make a `Point`, in
   code or through the `serde` feature. A broken rule is a `PointError` that names
@@ -354,6 +354,20 @@ I/O and no dependency on the client. The names and rules are in
   its own `EncodeError`, and leaves the output unchanged.
 - `Point::count` and `Point::scale_register_count` are the numbers of registers to
   read.
+- `group_reads` joins the things to read into as few requests as `ReadLimits` allows.
+  It takes a slice of pairs, a `Span` and anything of the caller's such as an index,
+  and sorts it in place. Each `ReadRequest` has the `Span` to ask for and the part of
+  the slice that it covers. A limit of 0 or above the protocol's, and a thing longer
+  than the largest request, are a `GroupError` before any request is given. A `Span` has
+  no unit id, so group each device on its own.
+- `Point::span` and `Point::scale_register_span` say what to read for a point.
+  `Span::new` is for anything else.
+- `Span::part` cuts the registers or bits of one thing out of the answer to a request.
+  It gives `None` for an answer of the wrong length or a thing that is not in it.
+
+`ReadLimits::new` takes the largest gap, which has no default because some devices
+refuse a request that touches an address they do not have. `max_registers` and
+`max_bits` are the protocol's 125 and 2000 unless set.
 
 An integer type without `scale` gives an exact `Value::Integer`. Floats and scaled
 numbers give a `Value::Float`.

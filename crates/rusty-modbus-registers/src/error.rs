@@ -1,4 +1,6 @@
-//! Errors for descriptions, reads and writes.
+//! Errors for descriptions, reads, writes and grouping.
+
+use crate::group::Span;
 
 /// Why the description of a point was refused.
 ///
@@ -188,5 +190,37 @@ impl core::fmt::Display for EncodeError {
 }
 
 impl core::error::Error for EncodeError {}
+
+/// Why things to read were not grouped into requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GroupError {
+    /// This field of `ReadLimits` is 0, or above what the protocol allows.
+    OutOfRange(&'static str),
+    /// One thing is longer than the largest request, and a value is never split.
+    TooLong {
+        /// The first such thing in the caller's order.
+        span: Span,
+        /// Registers or bits in the largest request.
+        maximum: u16,
+    },
+}
+
+impl core::fmt::Display for GroupError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::OutOfRange(field) => write!(f, "`{field}` is out of range"),
+            Self::TooLong { span, maximum } => write!(
+                f,
+                "too long for one request: {} from address {} in {:?} (maximum {maximum})",
+                span.count(),
+                span.address().0,
+                span.table()
+            ),
+        }
+    }
+}
+
+impl core::error::Error for GroupError {}
 
 const WRONG_TABLE: &str = "a bit table holds a bit, and a register table holds registers";

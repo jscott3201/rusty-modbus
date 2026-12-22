@@ -397,7 +397,7 @@ fn check_fields_apply(fields: &PointFields) -> Result<(), PointError> {
     Ok(())
 }
 
-fn is_bit_table(table: DataTable) -> bool {
+pub(crate) fn is_bit_table(table: DataTable) -> bool {
     matches!(table, DataTable::Coil | DataTable::DiscreteInput)
 }
 
