@@ -112,7 +112,7 @@ impl ServerConfig {
 }
 
 /// Immutable server counter snapshot.
-#[pyclass(frozen, skip_from_py_object, module = "rusty_modbus")]
+#[pyclass(frozen, module = "rusty_modbus")]
 #[derive(Debug, Clone, Copy)]
 pub struct ServerMetrics {
     #[pyo3(get)]

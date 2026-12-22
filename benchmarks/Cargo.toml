@@ -17,13 +17,13 @@ rusty-modbus-server = { path = "../crates/rusty-modbus-server" }
 rusty-modbus-sim = { path = "../crates/rusty-modbus-sim" }
 rusty-modbus-pool = { path = "../crates/rusty-modbus-pool", features = ["client"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "net"] }
-criterion = { version = "0.5", features = ["async_tokio"] }
+criterion = { version = "0.8", features = ["async_tokio"] }
 bytes = "1"
 hdrhistogram = "7"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sysinfo = "0.38"
+sysinfo = "0.40"
 rcgen = "0.14"
 tempfile = "3"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }

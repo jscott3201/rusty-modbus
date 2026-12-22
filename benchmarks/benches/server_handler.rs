@@ -1,8 +1,9 @@
 //! Server request-dispatch microbenchmarks.
 
+use std::hint::black_box;
 use std::sync::Arc;
 
-use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use rusty_modbus_server::handler::process_request;
 use rusty_modbus_server::{
     CommEventLogMeta, DataStore, DeviceIdentification, InMemoryStore, StoreConfig,

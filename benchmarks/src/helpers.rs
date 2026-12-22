@@ -66,7 +66,7 @@ pub async fn make_tcp_client(addr: SocketAddr) -> ModbusClient {
 pub fn current_rss_bytes() -> u64 {
     use sysinfo::{Pid, ProcessesToUpdate, System};
     let pid = Pid::from(std::process::id() as usize);
-    let mut sys = System::new();
+    let mut sys = System::new().expect("system info");
     sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
     sys.process(pid).map(|p| p.memory()).unwrap_or(0)
 }

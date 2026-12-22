@@ -84,6 +84,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `InMemoryStore` holds one write guard across each compound operation, including
   the FC 0x17 post-write read.
 
+### Security
+
+- Upgraded every dependency in the workspace, Python and fuzz lockfiles. This
+  clears nine advisories in the workspace lockfile: RUSTSEC-2026-0285,
+  RUSTSEC-2026-0346, RUSTSEC-2026-0348 and RUSTSEC-2026-0349 (`rustls`),
+  RUSTSEC-2026-0382 (`rustls-webpki`), RUSTSEC-2026-0381 (`webpki-roots`), and
+  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 (`serde_json`).
+- Replaced the unmaintained `rustls-pemfile` (RUSTSEC-2025-0134) with the PEM
+  reader in `rustls-pki-types`, and removed the advisory exception from
+  `deny.toml` and CI. Accepted certificate and key files are unchanged, and so
+  are the errors for a file that holds none.
+
 ## [0.1.1]
 
 ### Added

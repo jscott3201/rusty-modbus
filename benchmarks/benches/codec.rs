@@ -1,7 +1,9 @@
 //! Codec encode/decode, frame decode, and CRC-16 micro-benchmarks.
 
+use std::hint::black_box;
+
 use bytes::{Bytes, BytesMut};
-use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use rusty_modbus_codec::request::{
     Encode, ReadHoldingRegistersRequest, WriteMultipleCoilsRequest, WriteMultipleRegistersRequest,
 };

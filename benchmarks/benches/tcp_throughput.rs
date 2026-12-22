@@ -1,6 +1,8 @@
 //! TCP transport throughput benchmarks — batched operations.
 
-use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
+use std::hint::black_box;
+
+use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use rusty_modbus_benchmarks::helpers::{make_tcp_client, make_tcp_server};
 use rusty_modbus_client::ModbusClient;
