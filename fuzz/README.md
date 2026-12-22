@@ -4,7 +4,7 @@ This directory is an isolated Cargo workspace for bounded parser and event targe
 Its lockfile and target directory are separate from the repository workspace;
 `rusty-modbus-codec` remains a no-default-features dependency. The `frame`
 feature selects codec targets that use `rusty-modbus-frame`; the `assembler`
-feature selects the RTU timing target without enabling physical serial support.
+feature selects the RTU timing target, which needs `rusty-modbus-core` only.
 
 ## Toolchain
 
@@ -31,9 +31,9 @@ metadata, and every retained corpus hash before a run.
 |---|---|---|
 | `pdu_decode` | `decode_pdu_ref`, `decode_request`, `decode_response` | Calls all public dispatchers on at most 254 bytes. Empty, malformed, unknown, and oversized inputs are expected errors. File Record and Device Identification are reached through retained inputs. |
 | `mbap_stream` | `MbapCodec::decode` | Appends bounded chunks, drops each decoded frame, and requires every emitted frame to reduce the retained buffer. A decoder error ends that input. Decoded frames are encoded and decoded once for consistency. |
-| `rtu_assembler` | `RtuFrameAssembler` byte and deadline events | Runs at most 512 four-byte events with explicit timestamps. It covers exact t1.5/t3.5 boundaries, quarantine, stale and early deadlines, timestamp errors, overflow, whole-candidate CRC, and fixed ADU bounds. Emitted ADUs must contain 4 through 256 bytes and pass CRC validation. |
+| `rtu_assembler` | `Assembler` byte and deadline calls | Runs at most 512 four-byte events with explicit timestamps. It covers exact t1.5/t3.5 boundaries, quarantine, old and early timers, earlier timestamps, saturation, whole-candidate CRC, and fixed ADU bounds. Each frame must be the bytes passed in since the last boundary, with a valid CRC, and the counters must match the events. |
 | `rtu_frame` | `RtuCodec::decode` | Treats at most 257 bytes as one complete candidate ADU. It checks CRC/frame behavior only; it does not model serial reads, t1.5, or t3.5. |
-| `rtu_tcp_stream` | `RtuOverTcpCodec::decode` | Uses the incremental bounds from `mbap_stream` for compatibility framing plus strict request and response framing. Compatibility preserves first-valid-CRC-prefix selection; both policies make a terminal error decision for malformed input at the 256-byte bound. |
+| `rtu_tcp_stream` | `RtuOverTcpCodec::decode` | Uses the incremental bounds from `mbap_stream` for request and response framing. It also runs `request_length` and `response_length` on every prefix, with and without a pending request: a known length must not change, and 256 bytes must always give a length or an error. |
 
 The two stream targets interpret their input prefix as a chunk schedule. The
 first byte selects one through sixteen schedule bytes. Each schedule byte maps
@@ -44,8 +44,8 @@ next append, and after `Err` it discards the decoder.
 The assembler target uses a ten-byte header for validated nanosecond timing and
 an initial epoch, followed by four-byte operations. Timestamp modes select exact
 boundaries, nearby values, regressions, and values near `u64::MAX`; deadline
-operations choose the active token or a retained stale token. The harness keeps
-only one stale token and caps processing at 512 events.
+operations aim at the active deadline or at one that has moved since. The harness
+keeps only one old deadline and caps processing at 512 events.
 
 These harnesses bound input copies, decoder calls per append, retained buffers,
 and encoded round-trip buffers. They do not retain decoded frame sequences.

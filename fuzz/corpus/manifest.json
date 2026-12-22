@@ -130,8 +130,8 @@
         "RTU-004"
       ],
       "class": "boundary",
-      "source": "Exact t3.5 byte boundary followed by the obsolete prior deadline token.",
-      "contract": "The byte closes the valid candidate, starts another, and makes the old callback harmlessly stale.",
+      "source": "Exact t3.5 byte boundary followed by a timer set for the prior deadline.",
+      "contract": "The byte closes the valid candidate and starts another, which the old timer does not end.",
       "sha256": "b3aea1b750585bbca87be0a0165b3e7388ca02a094509440219839d6c5104f9e"
     },
     {
@@ -208,7 +208,7 @@
       ],
       "class": "valid",
       "source": "Two CRC-unambiguous RTU examples concatenated for the extension stream.",
-      "contract": "Coalesced data emits both current first-valid-CRC frames with bounded calls.",
+      "contract": "Coalesced data emits both response frames with bounded calls.",
       "sha256": "2c21f0b5936c775fd33ebaf845ba30cded12d039f2e20e6a8c8a65ff0131570a"
     },
     {
@@ -219,7 +219,7 @@
       ],
       "class": "valid",
       "source": "CRC-unambiguous FC03 response split across varying append widths.",
-      "contract": "Fragmentation does not change the decoded frame for an unambiguous CRC boundary.",
+      "contract": "Fragmentation does not change the decoded response frame.",
       "sha256": "60c10cffb976cba564ff51d87081b35cceafd6927ad759fd07011d26717f4281"
     },
     {
@@ -240,8 +240,8 @@
         "EXT-003"
       ],
       "class": "regression",
-      "source": "Exact first-valid-CRC-prefix regression from spec_parser_resilience.rs.",
-      "contract": "Compatibility framing emits the four-byte valid prefix; strict request and response decoders do not fall back to compatibility scanning.",
+      "source": "Seven bytes whose first four have a valid CRC, from the removed CRC-scanning mode.",
+      "contract": "The valid prefix is not taken for a frame: the length rules ask for more bytes in both directions.",
       "sha256": "1cdbe3982ced4b41f3dc1ec5c7b4abb5fc6c985a831b8ae0141e12643e163f98"
     },
     {

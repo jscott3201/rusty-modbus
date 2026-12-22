@@ -589,11 +589,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-modbus-core"
+version = "0.2.0"
+dependencies = [
+ "rusty-modbus-types",
+ "zerocopy",
+]
+
+[[package]]
 name = "rusty-modbus-frame"
 version = "0.2.0"
 dependencies = [
  "bytes",
  "rusty-modbus-codec",
+ "rusty-modbus-core",
  "rusty-modbus-types",
  "thiserror",
  "tokio-util",

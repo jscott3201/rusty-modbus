@@ -149,7 +149,7 @@
           "path": "crates/rusty-modbus-types/src/constants.rs"
         },
         {
-          "path": "crates/rusty-modbus-frame/src/mbap.rs"
+          "path": "crates/rusty-modbus-core/src/mbap.rs"
         }
       ],
       "test_ids": [
@@ -1625,6 +1625,9 @@
       "owner": "maintainers",
       "implementation_refs": [
         {
+          "path": "crates/rusty-modbus-core/src/mbap.rs"
+        },
+        {
           "path": "crates/rusty-modbus-frame/src/mbap.rs"
         },
         {
@@ -1675,6 +1678,9 @@
       },
       "owner": "maintainers",
       "implementation_refs": [
+        {
+          "path": "crates/rusty-modbus-core/src/mbap.rs"
+        },
         {
           "path": "crates/rusty-modbus-frame/src/mbap.rs"
         },
@@ -1727,6 +1733,9 @@
       "owner": "maintainers",
       "implementation_refs": [
         {
+          "path": "crates/rusty-modbus-core/src/mbap.rs"
+        },
+        {
           "path": "crates/rusty-modbus-frame/src/mbap.rs"
         },
         {
@@ -1778,6 +1787,9 @@
       "owner": "maintainers",
       "implementation_refs": [
         {
+          "path": "crates/rusty-modbus-core/src/mbap.rs"
+        },
+        {
           "path": "crates/rusty-modbus-frame/src/mbap.rs"
         },
         {
@@ -1827,6 +1839,9 @@
       },
       "owner": "maintainers",
       "implementation_refs": [
+        {
+          "path": "crates/rusty-modbus-core/src/mbap.rs"
+        },
         {
           "path": "crates/rusty-modbus-frame/src/mbap.rs"
         },
@@ -2352,10 +2367,13 @@
       "owner": "maintainers",
       "implementation_refs": [
         {
+          "path": "crates/rusty-modbus-core/src/rtu/frame.rs"
+        },
+        {
           "path": "crates/rusty-modbus-frame/src/rtu.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/assembler.rs"
+          "path": "crates/rusty-modbus-core/src/rtu/assembler.rs"
         },
         {
           "path": "crates/rusty-modbus-rtu/src/config.rs"
@@ -2403,10 +2421,16 @@
       "owner": "maintainers",
       "implementation_refs": [
         {
+          "path": "crates/rusty-modbus-core/src/crc.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/frame.rs"
+        },
+        {
           "path": "crates/rusty-modbus-frame/src/rtu.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/assembler.rs"
+          "path": "crates/rusty-modbus-core/src/rtu/assembler.rs"
         },
         {
           "path": "crates/rusty-modbus-rtu/src/config.rs"
@@ -2456,7 +2480,10 @@
           "path": "crates/rusty-modbus-frame/src/rtu.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/assembler.rs"
+          "path": "crates/rusty-modbus-core/src/rtu/assembler.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/timing.rs"
         },
         {
           "path": "crates/rusty-modbus-rtu/src/config.rs"
@@ -2511,7 +2538,10 @@
           "path": "crates/rusty-modbus-frame/src/rtu.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/assembler.rs"
+          "path": "crates/rusty-modbus-core/src/rtu/assembler.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/timing.rs"
         },
         {
           "path": "crates/rusty-modbus-rtu/src/config.rs"
@@ -2565,6 +2595,9 @@
           "path": "crates/rusty-modbus-frame/src/rtu.rs"
         },
         {
+          "path": "crates/rusty-modbus-core/src/rtu/timing.rs"
+        },
+        {
           "path": "crates/rusty-modbus-rtu/src/config.rs"
         },
         {
@@ -2608,6 +2641,9 @@
       "implementation_refs": [
         {
           "path": "crates/rusty-modbus-frame/src/rtu.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/timing.rs"
         },
         {
           "path": "crates/rusty-modbus-rtu/src/config.rs"
@@ -2712,7 +2748,7 @@
           "path": "crates/rusty-modbus-frame/src/rtu.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/assembler.rs"
+          "path": "crates/rusty-modbus-core/src/rtu/assembler.rs"
         },
         {
           "path": "crates/rusty-modbus-rtu/src/config.rs"
@@ -2891,6 +2927,9 @@
         },
         {
           "path": "docs/adr/0004-rtu-over-tcp-framing-policy.md"
+        },
+        {
+          "path": "docs/adr/0012-protocol-cores-and-rtu-frame-end.md"
         }
       ],
       "test_ids": [
@@ -2917,6 +2956,9 @@
       },
       "owner": "maintainers",
       "implementation_refs": [
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/length.rs"
+        },
         {
           "path": "crates/rusty-modbus-frame/src/rtu_tcp.rs"
         },
@@ -2951,6 +2993,9 @@
       "owner": "maintainers",
       "implementation_refs": [
         {
+          "path": "crates/rusty-modbus-core/src/rtu/length.rs"
+        },
+        {
           "path": "crates/rusty-modbus-frame/src/rtu_tcp.rs"
         },
         {
@@ -2965,9 +3010,8 @@
       "assessments": [
         {
           "profile": "rtu-over-tcp-extension",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "The default compatibility policy intentionally accepts the first valid CRC prefix. The opt-in direction-aware strict policy prevents shorter-prefix selection for its supported standard forms."
+          "disposition": "supported",
+          "evidence": "implemented"
         }
       ]
     },
@@ -2983,6 +3027,9 @@
       },
       "owner": "maintainers",
       "implementation_refs": [
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/length.rs"
+        },
         {
           "path": "crates/rusty-modbus-frame/src/rtu_tcp.rs"
         },
@@ -3565,13 +3612,25 @@
           "path": "crates/rusty-modbus-codec/src/decode.rs"
         },
         {
+          "path": "crates/rusty-modbus-core/src/mbap.rs"
+        },
+        {
           "path": "crates/rusty-modbus-frame/src/mbap.rs"
         },
         {
           "path": "crates/rusty-modbus-frame/src/rtu.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/assembler.rs"
+          "path": "crates/rusty-modbus-frame/src/rtu_tcp.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/frame.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/length.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/assembler.rs"
         },
         {
           "path": "fuzz/fuzz_targets/pdu_decode.rs"
@@ -3677,7 +3736,7 @@
           "path": "crates/rusty-modbus-frame/src/rtu.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/assembler.rs"
+          "path": "crates/rusty-modbus-core/src/rtu/assembler.rs"
         },
         {
           "path": "crates/rusty-modbus-rtu/src/serial.rs"
@@ -4594,6 +4653,7 @@
         "client-readme",
         "types-readme",
         "codec-readme",
+        "core-readme",
         "frame-readme",
         "pool-readme"
       ]
@@ -4618,6 +4678,7 @@
         "server-readme",
         "types-readme",
         "codec-readme",
+        "core-readme",
         "frame-readme",
         "sim-readme"
       ]
@@ -4642,6 +4703,7 @@
         "client-readme",
         "types-readme",
         "codec-readme",
+        "core-readme",
         "frame-readme"
       ]
     },
@@ -4684,6 +4746,7 @@
         "rtu-readme",
         "types-readme",
         "codec-readme",
+        "core-readme",
         "frame-readme",
         "pool-readme"
       ]
@@ -4712,6 +4775,7 @@
         "tcp-readme",
         "types-readme",
         "codec-readme",
+        "core-readme",
         "frame-readme"
       ]
     },
@@ -4754,6 +4818,7 @@
         "client-readme",
         "types-readme",
         "codec-readme",
+        "core-readme",
         "frame-readme"
       ]
     }
@@ -4826,6 +4891,18 @@
         "gateway",
         "modbus-security",
         "simulator",
+        "rtu-over-tcp-extension"
+      ]
+    },
+    {
+      "id": "core-readme",
+      "path": "crates/rusty-modbus-core/README.md",
+      "profiles": [
+        "tcp-client",
+        "tcp-server",
+        "physical-rtu-client",
+        "gateway",
+        "modbus-security",
         "rtu-over-tcp-extension"
       ]
     },
@@ -5202,7 +5279,7 @@
       "priority": "P2",
       "confidence": "Verified source finding / extension risk",
       "status": "closed",
-      "status_reason": "Closed by an explicit bounded RTU-over-TCP extension contract: compatibility framing retains first-valid-CRC-prefix behavior but errors on an exact-256-byte miss, while opt-in direction-aware strict framing derives one boundary for supported standard forms and rejects unsupported or malformed shapes without fallback. Unit, conformance, and bounded fuzz evidence are internal only; compatibility retains its documented ambiguity and no interoperability, certification, Modbus/TCP, or physical RTU claim is made.",
+      "status_reason": "Closed by removing the framing mode that took the first valid CRC prefix. The boundary now comes from the function code and counts, the CRC is checked once at that length, and a form with no derivable length, or a malformed one, is a terminal error with no fallback. Unit, conformance, and bounded fuzz evidence are internal only, and no interoperability, certification, Modbus/TCP, or physical RTU claim is made.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-104"
@@ -5286,7 +5363,7 @@
       "requirement_ids": [
         "CONF-003"
       ],
-      "status_reason": "Closed for the parser and frame-assembly foundation by fixed-seed properties, five pinned cargo-fuzz targets, a retained manifest corpus, deterministic replay, and bounded scheduling. RTU-over-TCP now has explicit compatibility and strict boundary policies under the same bounded stream target; physical timestamp-source integration remains outside this evidence."
+      "status_reason": "Closed for the parser and frame-assembly foundation by fixed-seed properties, five pinned cargo-fuzz targets, a retained manifest corpus, deterministic replay, and bounded scheduling. The RTU-over-TCP target runs the length rules in both directions, with and without a pending request; physical timestamp-source integration remains outside this evidence."
     },
     {
       "id": "F-025",

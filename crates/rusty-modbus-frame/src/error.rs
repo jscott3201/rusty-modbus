@@ -1,6 +1,11 @@
 //! Frame-layer error types.
 
+use std::io;
+
 use rusty_modbus_codec::DecodeError;
+use rusty_modbus_core::mbap::{self, HeaderError};
+use rusty_modbus_core::rtu::{AduError, LengthError};
+use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN};
 
 /// Errors that can occur during frame-level decode/encode.
 #[derive(Debug, thiserror::Error)]
@@ -58,15 +63,15 @@ pub enum FrameError {
         actual: u16,
     },
 
-    /// A strict RTU-over-TCP policy cannot derive a frame length for the function form.
-    #[error("indeterminate strict RTU-over-TCP length for function code {function_code:#04X}")]
+    /// No frame length can be derived for the function form over RTU-over-TCP.
+    #[error("indeterminate RTU-over-TCP length for function code {function_code:#04X}")]
     IndeterminateRtuOverTcpFrameLength {
         /// Function code whose request or response grammar is not length-derivable.
         function_code: u8,
     },
 
-    /// A declared strict RTU-over-TCP frame shape exceeds the RTU PDU bound.
-    #[error("invalid strict RTU-over-TCP PDU length: {length} (maximum {maximum})")]
+    /// A declared RTU-over-TCP frame shape exceeds the RTU PDU bound.
+    #[error("invalid RTU-over-TCP PDU length: {length} (maximum {maximum})")]
     InvalidRtuOverTcpFrameLength {
         /// PDU length implied by the frame's count fields.
         length: usize,
@@ -80,9 +85,77 @@ pub enum FrameError {
 
     /// Underlying I/O error.
     #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
 
     /// PDU decode error.
     #[error("decode error: {0}")]
     Decode(#[from] DecodeError),
+}
+
+/// Minimum MBAP length field: Unit Identifier (1) + function code (1).
+const MIN_MBAP_LENGTH: u16 = 2;
+
+impl From<HeaderError> for FrameError {
+    fn from(error: HeaderError) -> Self {
+        match error {
+            HeaderError::InvalidProtocolId(id) => Self::InvalidProtocolId(id),
+            HeaderError::LengthTooShort(declared) => Self::InvalidLength {
+                declared,
+                minimum: MIN_MBAP_LENGTH,
+            },
+            HeaderError::LengthTooLong(declared) => Self::LengthOverflow(declared),
+            other => unlisted(other),
+        }
+    }
+}
+
+impl From<mbap::EncodeError> for FrameError {
+    fn from(error: mbap::EncodeError) -> Self {
+        match error {
+            // The Unit Identifier alone counts as 1.
+            mbap::EncodeError::EmptyPdu => Self::InvalidLength {
+                declared: 1,
+                minimum: MIN_MBAP_LENGTH,
+            },
+            mbap::EncodeError::PduTooLong { length } => {
+                Self::LengthOverflow(u16::try_from(length).unwrap_or(u16::MAX))
+            }
+            other => unlisted(other),
+        }
+    }
+}
+
+impl From<AduError> for FrameError {
+    fn from(error: AduError) -> Self {
+        match error {
+            AduError::TooShort { .. } => Self::Truncated,
+            AduError::TooLong { length } => Self::PduLengthOverflow {
+                length: length.saturating_sub(1 + RTU_CRC_LEN),
+                maximum: MAX_PDU_SIZE,
+            },
+            AduError::CrcMismatch { expected, actual } => Self::CrcMismatch { expected, actual },
+            other => unlisted(other),
+        }
+    }
+}
+
+impl From<LengthError> for FrameError {
+    fn from(error: LengthError) -> Self {
+        match error {
+            LengthError::Unknown { function_code } => {
+                Self::IndeterminateRtuOverTcpFrameLength { function_code }
+            }
+            LengthError::TooLong { length } => Self::InvalidRtuOverTcpFrameLength {
+                length,
+                maximum: MAX_PDU_SIZE,
+            },
+            other => unlisted(other),
+        }
+    }
+}
+
+/// Keep an error for which [`FrameError`] has no variant. The core's error enums
+/// are non-exhaustive, and the codecs cannot cause those that end up here.
+fn unlisted(error: impl std::error::Error + Send + Sync + 'static) -> FrameError {
+    FrameError::Io(io::Error::new(io::ErrorKind::InvalidData, error))
 }

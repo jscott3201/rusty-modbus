@@ -1765,6 +1765,7 @@ dependencies = [
  "bytes",
  "rusty-modbus-client",
  "rusty-modbus-codec",
+ "rusty-modbus-core",
  "rusty-modbus-frame",
  "rusty-modbus-gateway",
  "rusty-modbus-pool",
@@ -1789,6 +1790,7 @@ dependencies = [
  "rcgen",
  "rusty-modbus-client",
  "rusty-modbus-codec",
+ "rusty-modbus-core",
  "rusty-modbus-frame",
  "rusty-modbus-pool",
  "rusty-modbus-rtu",
@@ -1858,6 +1860,7 @@ dependencies = [
  "rcgen",
  "rusty-modbus-client",
  "rusty-modbus-codec",
+ "rusty-modbus-core",
  "rusty-modbus-frame",
  "rusty-modbus-gateway",
  "rusty-modbus-pool",
@@ -1874,11 +1877,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-modbus-core"
+version = "0.2.0"
+dependencies = [
+ "rusty-modbus-types",
+ "zerocopy",
+]
+
+[[package]]
 name = "rusty-modbus-frame"
 version = "0.2.0"
 dependencies = [
  "bytes",
  "rusty-modbus-codec",
+ "rusty-modbus-core",
  "rusty-modbus-types",
  "thiserror",
  "tokio-util",
@@ -1939,6 +1951,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "rusty-modbus-codec",
+ "rusty-modbus-core",
  "rusty-modbus-frame",
  "rusty-modbus-tcp",
  "rusty-modbus-types",

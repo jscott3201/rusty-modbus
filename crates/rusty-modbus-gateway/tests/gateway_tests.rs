@@ -8,8 +8,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient};
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
-use rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
-use rusty_modbus_gateway::{GatewayConfig, ModbusGateway, RouteEntry, RtuOverTcpFramingPolicy};
+use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
+use rusty_modbus_gateway::{GatewayConfig, ModbusGateway, RouteEntry};
 use rusty_modbus_types::{ExceptionCode, UnitId};
 
 use futures_util::{SinkExt, StreamExt};
@@ -25,7 +25,8 @@ async fn start_rtu_device(registers: Vec<u16>) -> SocketAddr {
         while let Ok((stream, _)) = listener.accept().await {
             let regs = registers.clone();
             tokio::spawn(async move {
-                let mut framed: Framed<_, RtuOverTcpCodec> = Framed::new(stream, RtuOverTcpCodec);
+                let mut framed =
+                    Framed::new(stream, RtuOverTcpCodec::new(RtuOverTcpDirection::Request));
                 while let Some(Ok(frame)) = framed.next().await {
                     let fc = frame.pdu[0];
                     let unit_id = frame.unit_id();
@@ -93,13 +94,13 @@ async fn gateway_routes_request_to_backend() {
 }
 
 #[tokio::test]
-async fn gateway_propagates_strict_backend_framing_policy() {
-    let device_addr = start_rtu_device(vec![0xCAFE]).await;
-    let route = RouteEntry::new(1..=10, device_addr)
-        .with_rtu_over_tcp_framing_policy(RtuOverTcpFramingPolicy::FunctionAwareStrict);
+async fn gateway_relays_a_response_whole_when_its_start_looks_like_a_frame() {
+    // The first register is the CRC of the three bytes before it on the RTU side.
+    let registers = vec![0x2133, 0x1234];
+    let device_addr = start_rtu_device(registers.clone()).await;
     let gateway = ModbusGateway::start(GatewayConfig {
         tcp_listen: "127.0.0.1:0".parse().unwrap(),
-        routes: vec![route],
+        routes: vec![RouteEntry::new(1..=10, device_addr)],
         serial_timeout: Duration::from_secs(2),
         ..GatewayConfig::default()
     })
@@ -109,12 +110,12 @@ async fn gateway_propagates_strict_backend_framing_policy() {
         .await
         .unwrap();
 
-    let registers = client
-        .read_holding_registers(UnitId(1), 0, 1)
+    let received = client
+        .read_holding_registers(UnitId(1), 0, 2)
         .await
         .unwrap();
 
-    assert_eq!(registers, vec![0xCAFE]);
+    assert_eq!(received, registers);
 }
 
 #[tokio::test]
@@ -152,7 +153,8 @@ async fn gateway_returns_timeout_for_unresponsive_device() {
         // Accept but never send any response.
         while let Ok((stream, _)) = listener.accept().await {
             tokio::spawn(async move {
-                let mut framed = Framed::new(stream, RtuOverTcpCodec);
+                let mut framed =
+                    Framed::new(stream, RtuOverTcpCodec::new(RtuOverTcpDirection::Request));
                 // Read one frame then drop (simulate unresponsive device).
                 let _ = framed.next().await;
                 tokio::time::sleep(Duration::from_secs(10)).await;
@@ -233,7 +235,8 @@ async fn start_misbehaving_rtu_device(resp_unit: u8, resp_fc: u8) -> SocketAddr 
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             tokio::spawn(async move {
-                let mut framed: Framed<_, RtuOverTcpCodec> = Framed::new(stream, RtuOverTcpCodec);
+                let mut framed =
+                    Framed::new(stream, RtuOverTcpCodec::new(RtuOverTcpDirection::Request));
                 while let Some(Ok(_frame)) = framed.next().await {
                     let resp = Frame {
                         header: FrameHeader::Rtu { unit_id: resp_unit },

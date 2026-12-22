@@ -2,11 +2,11 @@
 #![forbid(unsafe_code)]
 
 use libfuzzer_sys::fuzz_target;
-use rusty_modbus_frame::verify_crc;
-use rusty_modbus_rtu::{
-    AssemblerDeadline, AssemblerError, AssemblerOutcome, AssemblerState, RtuFrameAssembler,
-    RtuTimestamp, RtuTiming,
+use rusty_modbus_core::rtu::assembler::{
+    Assembler, AssemblerState, Counters, DiscardReason, Outcome, Recovery,
 };
+use rusty_modbus_core::rtu::{AduError, Timing, check_frame};
+use rusty_modbus_core::time::{Duration, Instant};
 use rusty_modbus_types::MAX_RTU_ADU_SIZE;
 
 const HEADER_SIZE: usize = 10;
@@ -33,11 +33,11 @@ fn byte_timestamp(mode: u8, auxiliary: u8, latest: u64, t1_5: u64, t3_5: u64) ->
     }
 }
 
-fn deadline_timestamp(mode: u8, auxiliary: u8, deadline: AssemblerDeadline, latest: u64) -> u64 {
+fn deadline_timestamp(mode: u8, auxiliary: u8, deadline: u64, latest: u64) -> u64 {
     match mode % 7 {
-        0 => deadline.due_at().as_nanos().saturating_sub(1),
-        1 => deadline.due_at().as_nanos(),
-        2 => deadline.due_at().as_nanos().saturating_add(1),
+        0 => deadline.saturating_sub(1),
+        1 => deadline,
+        2 => deadline.saturating_add(1),
         3 => latest.saturating_sub(u64::from(auxiliary) + 1),
         4 => latest,
         5 => u64::MAX - u64::from(auxiliary),
@@ -46,41 +46,119 @@ fn deadline_timestamp(mode: u8, auxiliary: u8, deadline: AssemblerDeadline, late
     }
 }
 
-fn inspect_outcome(outcome: &AssemblerOutcome, valid_frames: &mut u64) {
-    if let AssemblerOutcome::FrameReady(frame) = outcome {
-        assert!((4..=MAX_RTU_ADU_SIZE).contains(&frame.len()));
-        assert_eq!(frame.len(), frame.as_bytes().len());
-        assert!(verify_crc(frame.as_bytes()));
-        *valid_frames += 1;
-    }
+/// The rules of ADR 0002 and ADR 0012 on their own times and bytes. It must never ask
+/// the assembler for its state, or a fault there would be a fault here as well.
+struct Model {
+    t1_5: u64,
+    t3_5: u64,
+    state: AssemblerState,
+    /// The latest time that counted. A deadline call with nothing due does not.
+    last_time: u64,
+    last_byte: u64,
+    candidate: Vec<u8>,
+    /// The candidate that ended last.
+    closed: Vec<u8>,
+    counters: Counters,
 }
 
-fn assert_state_bounds(assembler: &RtuFrameAssembler) {
-    match assembler.state() {
-        AssemblerState::Idle => {
-            assert_eq!(assembler.candidate_len(), 0);
-            assert_eq!(assembler.next_deadline(), None);
-        }
-        AssemblerState::Collecting => {
-            assert!((1..=MAX_RTU_ADU_SIZE).contains(&assembler.candidate_len()));
-            assert!(assembler.next_deadline().is_some());
-        }
-        AssemblerState::Quarantined => {
-            assert_eq!(assembler.candidate_len(), 0);
-            assert!(assembler.next_deadline().is_some());
+impl Model {
+    fn new(t1_5: u64, t3_5: u64) -> Self {
+        Self {
+            t1_5,
+            t3_5,
+            state: AssemblerState::Idle,
+            last_time: 0,
+            last_byte: 0,
+            candidate: Vec::new(),
+            closed: Vec::new(),
+            counters: Counters::default(),
         }
     }
-}
 
-fn assert_transactional_error(
-    result: &Result<AssemblerOutcome, AssemblerError>,
-    before: (AssemblerState, usize, Option<AssemblerDeadline>),
-    assembler: &RtuFrameAssembler,
-) {
-    if result.is_err() || matches!(result, Ok(AssemblerOutcome::StaleDeadline)) {
-        assert_eq!(assembler.state(), before.0);
-        assert_eq!(assembler.candidate_len(), before.1);
-        assert_eq!(assembler.next_deadline(), before.2);
+    fn next_deadline(&self) -> Option<u64> {
+        (self.state != AssemblerState::Idle).then(|| add(self.last_byte, self.t3_5))
+    }
+
+    fn on_byte(&mut self, now: u64, byte: u8) -> Outcome<'_> {
+        self.counters.bytes_observed += 1;
+        self.counters.timestamp_regressions += u32::from(now < self.last_time);
+        self.last_time = self.last_time.max(now);
+        let silence = self.last_time - self.last_byte;
+        self.last_byte = self.last_time;
+
+        match self.state {
+            AssemblerState::Idle => {
+                self.start(byte);
+                Outcome::Progress
+            }
+            AssemblerState::Collecting if silence >= self.t3_5 => {
+                self.closed = std::mem::take(&mut self.candidate);
+                self.start(byte);
+                self.judge_closed()
+            }
+            AssemblerState::Collecting if silence > self.t1_5 => {
+                self.counters.inter_character_discards += 1;
+                self.discard(DiscardReason::InterCharacterGap)
+            }
+            AssemblerState::Collecting if self.candidate.len() == MAX_RTU_ADU_SIZE => {
+                self.counters.overlength_discards += 1;
+                self.discard(DiscardReason::Overlength)
+            }
+            AssemblerState::Collecting => {
+                self.candidate.push(byte);
+                Outcome::Progress
+            }
+            AssemblerState::Quarantined if silence >= self.t3_5 => {
+                self.counters.quarantine_recoveries += 1;
+                self.start(byte);
+                Outcome::Recovered(Recovery::CandidateStarted)
+            }
+            AssemblerState::Quarantined => Outcome::Progress,
+        }
+    }
+
+    fn on_deadline(&mut self, now: u64) -> Outcome<'_> {
+        let now = now.max(self.last_time);
+        if self.next_deadline().is_none_or(|deadline| now < deadline) {
+            self.counters.early_deadlines += 1;
+            return Outcome::Progress;
+        }
+        self.last_time = now;
+
+        if std::mem::replace(&mut self.state, AssemblerState::Idle) == AssemblerState::Quarantined {
+            self.counters.quarantine_recoveries += 1;
+            return Outcome::Recovered(Recovery::Idle);
+        }
+        self.closed = std::mem::take(&mut self.candidate);
+        self.judge_closed()
+    }
+
+    fn start(&mut self, byte: u8) {
+        self.state = AssemblerState::Collecting;
+        self.candidate = vec![byte];
+    }
+
+    fn discard(&mut self, reason: DiscardReason) -> Outcome<'_> {
+        self.state = AssemblerState::Quarantined;
+        self.candidate.clear();
+        Outcome::Discarded(reason)
+    }
+
+    fn judge_closed(&mut self) -> Outcome<'_> {
+        match check_frame(&self.closed) {
+            Ok(frame) => {
+                self.counters.valid_frames += 1;
+                Outcome::Frame(frame)
+            }
+            Err(AduError::CrcMismatch { .. }) => {
+                self.counters.crc_mismatch_discards += 1;
+                Outcome::Discarded(DiscardReason::CrcMismatch)
+            }
+            Err(_) => {
+                self.counters.too_short_discards += 1;
+                Outcome::Discarded(DiscardReason::TooShort)
+            }
+        }
     }
 }
 
@@ -91,63 +169,49 @@ fuzz_target!(|input: &[u8]| {
 
     let t1_5 = u64::from(input[0]) + 1;
     let t3_5 = t1_5 + u64::from(input[1]) + 1;
-    let initial = u64::from_le_bytes(input[2..HEADER_SIZE].try_into().unwrap());
-    let timing = RtuTiming::new(
-        std::time::Duration::from_nanos(t1_5),
-        std::time::Duration::from_nanos(t3_5),
-    )
-    .unwrap();
-    let mut assembler = RtuFrameAssembler::new(timing);
-    let mut latest = initial;
-    let mut stale_deadline = None;
-    let mut valid_frames = 0;
-    let mut bytes_observed = 0;
+    let start = u64::from_le_bytes(input[2..HEADER_SIZE].try_into().unwrap());
+    let timing = Timing::new(Duration::from_nanos(t1_5), Duration::from_nanos(t3_5)).unwrap();
+    let mut assembler = Assembler::new(timing);
+    let mut model = Model::new(t1_5, t3_5);
+    let mut old_deadline = None;
 
     for event in input[HEADER_SIZE..]
         .chunks_exact(EVENT_SIZE)
         .take(MAX_EVENTS)
     {
-        let before = (
-            assembler.state(),
-            assembler.candidate_len(),
-            assembler.next_deadline(),
-        );
+        let latest = model.last_time.max(start);
+        let deadline = model.next_deadline();
         let operation = event[0] % 3;
         if operation == 0 {
-            let timestamp = byte_timestamp(event[1], event[3], latest, t1_5, t3_5);
-            bytes_observed += 1;
-            let result = assembler.observe_byte(RtuTimestamp::from_nanos(timestamp), event[2]);
-            assert_transactional_error(&result, before, &assembler);
-            if let Ok(outcome) = &result {
-                inspect_outcome(outcome, &mut valid_frames);
-                latest = timestamp;
-            }
+            let now = byte_timestamp(event[1], event[3], latest, t1_5, t3_5);
+            assert_eq!(
+                assembler.on_byte(Instant::from_nanos(now), event[2]),
+                model.on_byte(now, event[2])
+            );
         } else {
+            // Operation 2 is a timer that was set before the deadline moved.
             let selected = if operation == 1 {
-                assembler.next_deadline()
+                deadline
             } else {
-                stale_deadline.or_else(|| assembler.next_deadline())
+                old_deadline.or(deadline)
             };
-            if let Some(deadline) = selected {
-                let timestamp = deadline_timestamp(event[1], event[3], deadline, latest);
-                let result =
-                    assembler.observe_deadline(deadline, RtuTimestamp::from_nanos(timestamp));
-                assert_transactional_error(&result, before, &assembler);
-                if let Ok(outcome) = &result {
-                    inspect_outcome(outcome, &mut valid_frames);
-                    if !matches!(outcome, AssemblerOutcome::StaleDeadline) {
-                        latest = timestamp;
-                    }
-                }
-            }
+            let now = deadline_timestamp(event[1], event[3], selected.unwrap_or(latest), latest);
+            assert_eq!(
+                assembler.on_deadline(Instant::from_nanos(now)),
+                model.on_deadline(now)
+            );
         }
 
-        let after_deadline = assembler.next_deadline();
-        if before.2.is_some() && before.2 != after_deadline {
-            stale_deadline = before.2;
+        if deadline.is_some() && deadline != model.next_deadline() {
+            old_deadline = deadline;
         }
-        assert_state_bounds(&assembler);
-        assert_eq!(assembler.diagnostics().valid_frames, valid_frames);
-        assert_eq!(assembler.diagnostics().bytes_observed, bytes_observed);
+        assert_eq!(assembler.state(), model.state);
+        assert_eq!(
+            assembler.next_deadline().map(Instant::as_nanos),
+            model.next_deadline()
+        );
     }
+
+    assert_eq!(assembler.take_counters(), model.counters);
+    assert_eq!(assembler.take_counters(), Counters::default());
 });

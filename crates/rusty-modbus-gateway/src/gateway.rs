@@ -4,7 +4,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use rusty_modbus_frame::frame::FrameHeader;
-use rusty_modbus_rtu::RtuOverTcpFramingPolicy;
 use rusty_modbus_rtu::rtu_tcp::RtuOverTcpTransport;
 use rusty_modbus_tcp::TcpConfig;
 use rusty_modbus_tcp::config::TcpServerConfig;
@@ -163,7 +162,6 @@ async fn handle_tcp_connection(
             continue;
         };
         let backend_addr = route.backend_addr;
-        let framing_policy = route.rtu_over_tcp_framing_policy;
 
         // Connect to backend RTU-over-TCP device.
         let tcp_config = TcpConfig {
@@ -179,7 +177,6 @@ async fn handle_tcp_connection(
         let resp_frame = forward_to_backend(
             backend_addr,
             tcp_config,
-            framing_policy,
             rtu_frame,
             serial_timeout,
             txn_id,
@@ -193,11 +190,9 @@ async fn handle_tcp_connection(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn forward_to_backend(
     backend_addr: SocketAddr,
     tcp_config: TcpConfig,
-    framing_policy: RtuOverTcpFramingPolicy,
     rtu_frame: rusty_modbus_frame::Frame,
     serial_timeout: std::time::Duration,
     txn_id: TransactionId,
@@ -205,8 +200,7 @@ async fn forward_to_backend(
     fc: u8,
 ) -> rusty_modbus_frame::Frame {
     let Ok((mut rtu_sink, mut rtu_stream)) =
-        RtuOverTcpTransport::connect_with_framing_policy(backend_addr, tcp_config, framing_policy)
-            .await
+        RtuOverTcpTransport::connect(backend_addr, tcp_config).await
     else {
         return translator::make_exception_frame(
             txn_id,

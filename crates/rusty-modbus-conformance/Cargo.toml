@@ -9,6 +9,7 @@ publish = false
 [dev-dependencies]
 rusty-modbus-types = { path = "../rusty-modbus-types" }
 rusty-modbus-codec = { path = "../rusty-modbus-codec" }
+rusty-modbus-core = { path = "../rusty-modbus-core" }
 rusty-modbus-frame = { path = "../rusty-modbus-frame", features = ["rtu"] }
 rusty-modbus-tcp = { path = "../rusty-modbus-tcp" }
 bytes = "1"

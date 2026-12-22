@@ -19,12 +19,54 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in the answer.
 - Added a `serde` feature to the facade. It turns on `serde` for `types` and, if
   enabled, for `registers`, and is not part of `full`.
+- Added the `rusty-modbus-core` crate, which the facade re-exports as
+  `rusty_modbus::protocol`. It holds the MBAP and RTU framing, CRC-16, the RTU timers
+  and the timed RTU assembler as `no_std` code that does no I/O and never allocates.
+  The Tokio codecs are built on it.
+- `rusty_modbus_core::rtu::response_length` finds the length of a response, and
+  takes the pending request for the responses that have no length of their own: FC
+  0x08 sub-function 0x0000, custom functions, and FC 0x2B types other than 0x0E.
+- `rusty_modbus_core::rtu::Timing` also computes t1.5 and t3.5 for characters of 10
+  bits, such as 8N1.
 
 ### Changed
 
 - **Breaking:** the `serde` names of `DataTable` are now `coil`, `discrete_input`,
   `input_register` and `holding_register`, to match the saved form of a point. The
   old spellings, such as `HoldingRegister`, are no longer read.
+- **Breaking:** the RTU-over-TCP mode that took the first length with a matching CRC
+  is removed. It could cut a response short when its first bytes looked like a
+  frame. The length now always comes from the function code and counts.
+  `RtuOverTcpFramingPolicy`, `ConfiguredRtuOverTcpCodec`,
+  `RtuOverTcpCodec::with_policy`, `RtuOverTcpTransport::connect_with_framing_policy`,
+  `RouteEntry::rtu_over_tcp_framing_policy` and
+  `RouteEntry::with_rtu_over_tcp_framing_policy` are gone.
+  `RtuOverTcpCodec::new` takes the direction of the incoming frames, and the codec
+  has no `Default`.
+- **Breaking:** over RTU-over-TCP, and through the gateway, a frame whose length the
+  function code does not give now fails with
+  `FrameError::IndeterminateRtuOverTcpFrameLength`, as it did in the strict mode:
+  - custom functions;
+  - FC 0x08 sub-functions other than 0x0001 to 0x0003, 0x000A to 0x0012 and 0x0014,
+    so also 0x0000, Return Query Data;
+  - FC 0x2B types other than 0x0E.
+
+  This is so for the responses that a client reads, and for the requests that a server
+  built on `RtuOverTcpCodec` reads. The reader does not know the pending request yet.
+  A later change will pass it in, which gives some of these responses a length.
+- **Breaking:** `crc16` moved from `rusty_modbus_frame::crc` to
+  `rusty_modbus_core::crc`. `verify_crc` is gone. `rusty_modbus_core::rtu::check_frame`
+  checks the CRC and the size of a frame.
+- **Breaking:** the RTU assembler moved from `rusty_modbus_rtu` to
+  `rusty_modbus_core::rtu::assembler`, and its names lost their prefixes. Its calls
+  return no error: a time earlier than the last one counts as the last.
+  `on_deadline(now)` replaces the deadline tokens, frames are borrowed, and the
+  counters are `u32` values that `take_counters` resets. Its timing comes from
+  `ResolvedRtuConfig::timing`.
+- An RTU-over-TCP response with the exception bit set is always read as 5 bytes, also
+  when its function is a custom one. The strict mode refused those.
+- `RtuConfig::interframe_delay` and `RtuConfig::intercharacter_timeout` round up to
+  whole nanoseconds, so they can be 1 nanosecond longer than before.
 
 ### Removed
 

@@ -12,7 +12,7 @@ use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use rusty_modbus_client::{ClientConfig, ModbusClient};
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
-use rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
+use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
 use rusty_modbus_rtu::RtuOverTcpTransport;
 use rusty_modbus_tcp::config::TcpConfig;
 use rusty_modbus_types::UnitId;
@@ -29,7 +29,8 @@ async fn start_rtu_tcp_device(registers: Vec<u16>) -> SocketAddr {
         while let Ok((stream, _)) = listener.accept().await {
             let regs = registers.clone();
             tokio::spawn(async move {
-                let mut framed: Framed<_, RtuOverTcpCodec> = Framed::new(stream, RtuOverTcpCodec);
+                let mut framed =
+                    Framed::new(stream, RtuOverTcpCodec::new(RtuOverTcpDirection::Request));
                 while let Some(Ok(frame)) = framed.next().await {
                     let unit_id = frame.unit_id();
                     let fc = frame.pdu[0];
@@ -64,7 +65,7 @@ async fn start_rtu_tcp_device_with_foreign_response() -> SocketAddr {
 
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut framed: Framed<_, RtuOverTcpCodec> = Framed::new(stream, RtuOverTcpCodec);
+        let mut framed = Framed::new(stream, RtuOverTcpCodec::new(RtuOverTcpDirection::Request));
         let request = framed.next().await.unwrap().unwrap();
         let unit_id = request.unit_id();
 

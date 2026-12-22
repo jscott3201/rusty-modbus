@@ -10,9 +10,7 @@ use std::time::Duration;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use rusty_modbus_frame::frame::Frame;
-use rusty_modbus_frame::rtu_tcp::{
-    ConfiguredRtuOverTcpCodec, RtuOverTcpCodec, RtuOverTcpDirection, RtuOverTcpFramingPolicy,
-};
+use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
 use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
 use rusty_modbus_tcp::{TcpConfig, TransportError};
 use tokio::net::TcpStream;
@@ -21,8 +19,8 @@ use tokio_util::codec::Framed;
 
 use crate::error::RtuError;
 
-type InnerSink = SplitSink<Framed<TcpStream, ConfiguredRtuOverTcpCodec>, Frame>;
-type InnerStream = SplitStream<Framed<TcpStream, ConfiguredRtuOverTcpCodec>>;
+type InnerSink = SplitSink<Framed<TcpStream, RtuOverTcpCodec>, Frame>;
+type InnerStream = SplitStream<Framed<TcpStream, RtuOverTcpCodec>>;
 
 /// RTU-over-TCP transport factory.
 ///
@@ -33,6 +31,11 @@ pub struct RtuOverTcpTransport;
 impl RtuOverTcpTransport {
     /// Connect to a remote RTU-over-TCP endpoint and return split halves.
     ///
+    /// Incoming frames are read as responses. A decoder error is terminal for the
+    /// receive stream; the transport does not discard bytes or attempt to
+    /// resynchronize the connection. See [`rusty_modbus_frame::rtu_tcp`] for the
+    /// responses that have no length and end the stream in this way.
+    ///
     /// # Errors
     ///
     /// Returns [`RtuError::Timeout`] if the connection cannot be established
@@ -41,29 +44,6 @@ impl RtuOverTcpTransport {
         addr: SocketAddr,
         config: TcpConfig,
     ) -> Result<(RtuTcpSink, RtuTcpRecvStream), RtuError> {
-        Self::connect_with_framing_policy(
-            addr,
-            config,
-            RtuOverTcpFramingPolicy::CrcScanCompatibility,
-        )
-        .await
-    }
-
-    /// Connect with an explicit incoming RTU-over-TCP framing policy.
-    ///
-    /// Incoming frames are configured as [`RtuOverTcpDirection::Response`]. A
-    /// decoder error is terminal for the receive stream; the transport does not
-    /// discard bytes or attempt to resynchronize the connection.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RtuError::Timeout`] if the connection cannot be established
-    /// within `config.connect_timeout`, or [`RtuError::Io`] on socket errors.
-    pub async fn connect_with_framing_policy(
-        addr: SocketAddr,
-        config: TcpConfig,
-        policy: RtuOverTcpFramingPolicy,
-    ) -> Result<(RtuTcpSink, RtuTcpRecvStream), RtuError> {
         let stream = timeout(config.connect_timeout, TcpStream::connect(addr))
             .await
             .map_err(|_| RtuError::Timeout)?
@@ -71,7 +51,7 @@ impl RtuOverTcpTransport {
 
         configure_socket(&stream, &config)?;
 
-        let codec = RtuOverTcpCodec::with_policy(policy, RtuOverTcpDirection::Response);
+        let codec = RtuOverTcpCodec::new(RtuOverTcpDirection::Response);
         let framed = Framed::new(stream, codec);
         let (sink, recv_stream) = framed.split();
 

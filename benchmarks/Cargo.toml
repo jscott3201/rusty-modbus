@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 rusty-modbus-types = { path = "../crates/rusty-modbus-types" }
 rusty-modbus-codec = { path = "../crates/rusty-modbus-codec" }
+rusty-modbus-core = { path = "../crates/rusty-modbus-core" }
 rusty-modbus-frame = { path = "../crates/rusty-modbus-frame", features = ["rtu"] }
 rusty-modbus-tcp = { path = "../crates/rusty-modbus-tcp" }
 rusty-modbus-rtu = { path = "../crates/rusty-modbus-rtu" }

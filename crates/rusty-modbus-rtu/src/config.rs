@@ -3,6 +3,8 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use rusty_modbus_core::rtu::{CharacterBits, MAX_CALCULATED_BAUD, Timing, character_time};
+
 use crate::error::RtuConfigError;
 
 /// Number of data bits per character.
@@ -198,8 +200,7 @@ pub struct ResolvedRtuConfig {
     stop_bits: StopBits,
     response_timeout: Duration,
     character_time: Duration,
-    t1_5: Duration,
-    t3_5: Duration,
+    timing: Timing,
     timing_mode: RtuTimingMode,
 }
 
@@ -249,13 +250,19 @@ impl ResolvedRtuConfig {
     /// Return t1.5, rounded up to whole nanoseconds when character-calculated.
     #[must_use]
     pub const fn t1_5(&self) -> Duration {
-        self.t1_5
+        Duration::from_nanos(self.timing.t1_5().as_nanos())
     }
 
     /// Return t3.5, rounded up to whole nanoseconds when character-calculated.
     #[must_use]
     pub const fn t3_5(&self) -> Duration {
-        self.t3_5
+        Duration::from_nanos(self.timing.t3_5().as_nanos())
+    }
+
+    /// Return t1.5 and t3.5 as the timed assembler of the core takes them.
+    #[must_use]
+    pub const fn timing(&self) -> Timing {
+        self.timing
     }
 
     /// Return the rule used to select t1.5 and t3.5.
@@ -267,30 +274,16 @@ impl ResolvedRtuConfig {
 
 impl From<&StrictRtuConfig> for ResolvedRtuConfig {
     fn from(config: &StrictRtuConfig) -> Self {
-        const CHARACTER_NANOSECOND_NUMERATOR: u64 = 11_000_000_000;
-        const T1_5_NANOSECOND_NUMERATOR: u64 = 16_500_000_000;
-        const T3_5_NANOSECOND_NUMERATOR: u64 = 38_500_000_000;
-
         let baud_rate = config.baud_rate();
         let (data_bits, parity, stop_bits) = match config.serial_format() {
             RtuSerialFormat::EightEvenOne => (DataBits::Eight, Parity::Even, StopBits::One),
             RtuSerialFormat::EightOddOne => (DataBits::Eight, Parity::Odd, StopBits::One),
             RtuSerialFormat::EightNoneTwo => (DataBits::Eight, Parity::None, StopBits::Two),
         };
-        let character_time =
-            duration_from_ratio_ceiling(CHARACTER_NANOSECOND_NUMERATOR, config.baud_rate);
-        let (t1_5, t3_5, timing_mode) = if baud_rate <= CALCULATED_DELAY_MAX_BAUD {
-            (
-                duration_from_ratio_ceiling(T1_5_NANOSECOND_NUMERATOR, config.baud_rate),
-                duration_from_ratio_ceiling(T3_5_NANOSECOND_NUMERATOR, config.baud_rate),
-                RtuTimingMode::CharacterCalculated,
-            )
+        let timing_mode = if baud_rate <= MAX_CALCULATED_BAUD {
+            RtuTimingMode::CharacterCalculated
         } else {
-            (
-                FIXED_INTERCHARACTER_TIMEOUT,
-                FIXED_INTERFRAME_DELAY,
-                RtuTimingMode::FixedHighSpeedRecommendation,
-            )
+            RtuTimingMode::FixedHighSpeedRecommendation
         };
 
         Self {
@@ -300,9 +293,8 @@ impl From<&StrictRtuConfig> for ResolvedRtuConfig {
             parity,
             stop_bits,
             response_timeout: config.response_timeout(),
-            character_time,
-            t1_5,
-            t3_5,
+            character_time: character_time(config.baud_rate, CHARACTER_BITS).into(),
+            timing: Timing::for_line(config.baud_rate, CHARACTER_BITS),
             timing_mode,
         }
     }
@@ -314,22 +306,9 @@ impl From<StrictRtuConfig> for ResolvedRtuConfig {
     }
 }
 
-fn duration_from_ratio_ceiling(nanosecond_numerator: u64, baud_rate: NonZeroU32) -> Duration {
-    let nanoseconds = nanosecond_numerator.div_ceil(u64::from(baud_rate.get()));
-    Duration::from_nanos(nanoseconds)
-}
-
-/// The compatibility timing path assumes 11 bits regardless of its raw fields.
-const BITS_PER_CHARACTER: f64 = 11.0;
-
-/// Fixed inter-frame delay recommended for baud rates above 19200.
-const FIXED_INTERFRAME_DELAY: Duration = Duration::from_micros(1750);
-
-/// Fixed inter-character timeout recommended for baud rates above 19200.
-const FIXED_INTERCHARACTER_TIMEOUT: Duration = Duration::from_micros(750);
-
-/// Maximum baud rate that uses the calculated (character-time-based) inter-frame delay.
-const CALCULATED_DELAY_MAX_BAUD: u32 = 19200;
+/// Every strict format has 11 bits. The compatibility timing path assumes 11 bits
+/// regardless of its raw fields.
+const CHARACTER_BITS: CharacterBits = CharacterBits::Eleven;
 
 impl RtuConfig {
     /// Compute the inter-frame delay (silent interval) per the Modbus RTU spec.
@@ -344,12 +323,7 @@ impl RtuConfig {
     /// construction.
     #[must_use]
     pub fn interframe_delay(&self) -> Duration {
-        if self.baud_rate <= CALCULATED_DELAY_MAX_BAUD {
-            let char_time_secs = BITS_PER_CHARACTER / f64::from(self.baud_rate);
-            Duration::from_secs_f64(3.5 * char_time_secs)
-        } else {
-            FIXED_INTERFRAME_DELAY
-        }
+        self.timing().t3_5().into()
     }
 
     /// Compute the inter-character timeout per the Modbus RTU spec.
@@ -364,12 +338,12 @@ impl RtuConfig {
     /// construction.
     #[must_use]
     pub fn intercharacter_timeout(&self) -> Duration {
-        if self.baud_rate <= CALCULATED_DELAY_MAX_BAUD {
-            let char_time_secs = BITS_PER_CHARACTER / f64::from(self.baud_rate);
-            Duration::from_secs_f64(1.5 * char_time_secs)
-        } else {
-            FIXED_INTERCHARACTER_TIMEOUT
-        }
+        self.timing().t1_5().into()
+    }
+
+    fn timing(&self) -> Timing {
+        let baud_rate = NonZeroU32::new(self.baud_rate).expect("the baud rate must not be zero");
+        Timing::for_line(baud_rate, CHARACTER_BITS)
     }
 }
 
@@ -654,5 +628,25 @@ mod tests {
         assert_eq!(resolved.character_time(), Duration::from_nanos(3));
         assert_eq!(resolved.t1_5(), Duration::from_micros(750));
         assert_eq!(resolved.t3_5(), Duration::from_micros(1_750));
+    }
+
+    #[test]
+    fn resolved_timing_is_what_the_getters_return() {
+        let resolved = StrictRtuConfig::default().resolve();
+        let timing = resolved.timing();
+
+        assert_eq!(Duration::from(timing.t1_5()), resolved.t1_5());
+        assert_eq!(Duration::from(timing.t3_5()), resolved.t3_5());
+        assert_eq!(resolved.t3_5(), Duration::from_nanos(2_005_209));
+    }
+
+    #[test]
+    #[should_panic(expected = "the baud rate must not be zero")]
+    fn legacy_timing_panics_at_zero_baud() {
+        let cfg = RtuConfig {
+            baud_rate: 0,
+            ..Default::default()
+        };
+        let _ = cfg.interframe_delay();
     }
 }

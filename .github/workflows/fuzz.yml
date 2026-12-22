@@ -11,8 +11,8 @@ on:
       - 'scripts/test-fuzz.py'
       - 'deny.toml'
       - 'crates/rusty-modbus-codec/**'
+      - 'crates/rusty-modbus-core/**'
       - 'crates/rusty-modbus-frame/**'
-      - 'crates/rusty-modbus-rtu/**'
       - 'crates/rusty-modbus-types/**'
       - 'docs/conformance/**'
   schedule:

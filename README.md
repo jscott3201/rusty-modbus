@@ -47,7 +47,7 @@ state or imply Modbus Organization conformance testing or certification.
 - **Python bindings** — CPython 3.14/3.14t wheels with typed async/sync clients and server stores
 - **Conformance evidence** — 70 requirement rows and the live Rust conformance-test inventory in the [profile ledger](docs/conformance/ledger.md)
 - **Typed register values** — integers, floats, text and bits in every word and byte order, with scaling, plausible ranges and "not available" markers
-- **`no_std` foundation** — types, codec and registers crates work without allocator
+- **`no_std` foundation** — the types, codec, registers and core crates work without allocator
 - **Unsafe-code policy** — workspace library crates use `#![forbid(unsafe_code)]`
 - **Zero clippy warnings**, fast `dev` CI and broader release-gate CI
 
@@ -230,7 +230,8 @@ crates/
   rusty-modbus-types/       Enums, newtypes, constants (no_std, zerocopy)
   rusty-modbus-codec/       Sans-IO encode/decode (no_std)
   rusty-modbus-registers/   Typed values from registers and bits, and back (no_std)
-  rusty-modbus-frame/       Tokio codecs, CRC-16, owned Bytes types
+  rusty-modbus-core/        Framing, CRC-16 and RTU timing without I/O (no_std)
+  rusty-modbus-frame/       Tokio codecs, owned Bytes types
   rusty-modbus-tcp/         Transport traits + TCP implementation
   rusty-modbus-rtu/         Serial + RTU-over-TCP transport
   rusty-modbus-tls/         TLS 1.3 transport (rustls + ring)

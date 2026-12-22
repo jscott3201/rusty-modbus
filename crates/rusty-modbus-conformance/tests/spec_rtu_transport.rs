@@ -306,7 +306,7 @@ async fn rtu_over_tcp_round_trip() {
     use bytes::Bytes;
     use futures_util::{SinkExt, StreamExt};
     use rusty_modbus_frame::frame::{Frame, FrameHeader};
-    use rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
+    use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
     use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
     use tokio::net::TcpListener;
     use tokio_util::codec::Framed;
@@ -317,7 +317,7 @@ async fn rtu_over_tcp_round_trip() {
     // Server echoes one frame
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut framed = Framed::new(stream, RtuOverTcpCodec);
+        let mut framed = Framed::new(stream, RtuOverTcpCodec::new(RtuOverTcpDirection::Request));
         if let Some(Ok(frame)) = framed.next().await {
             let _ = framed.send(frame).await;
         }
@@ -329,16 +329,16 @@ async fn rtu_over_tcp_round_trip() {
             .await
             .unwrap();
 
-    // Send FC03 request as RTU frame
+    // Send FC06 request as RTU frame: its response is an echo
     let frame = Frame {
         header: FrameHeader::Rtu { unit_id: 0x01 },
-        pdu: Bytes::from_static(&[0x03, 0x00, 0x6B, 0x00, 0x03]),
+        pdu: Bytes::from_static(&[0x06, 0x00, 0x6B, 0x00, 0x03]),
     };
     sink.send(frame).await.unwrap();
 
     let resp = stream.recv().await.unwrap();
     assert_eq!(resp.unit_id(), 0x01);
-    assert_eq!(&resp.pdu[..], &[0x03, 0x00, 0x6B, 0x00, 0x03]);
+    assert_eq!(&resp.pdu[..], &[0x06, 0x00, 0x6B, 0x00, 0x03]);
 
     server.await.unwrap();
 }

@@ -22,19 +22,14 @@ driver settings, response timeout, character time, t1.5, t3.5, and whether the
 timers were character-calculated or use the fixed recommendation above 19,200
 bit/s.
 
-## Timestamp-driven frame assembly
+## Timed frame assembly
 
-`RtuFrameAssembler` is a runtime-independent receive core for callers that
-already have trustworthy monotonic timestamps for each byte. It retains one
-fixed 256-byte candidate, treats gaps above t1.5 and below t3.5 as corruption,
-uses tokenized t3.5 deadlines, and emits an inline owned ADU only after checking
-the complete candidate's length and CRC. Timing comes from `RtuTiming` or
-directly from `ResolvedRtuConfig`.
+The timed assembler is `rusty_modbus_core::rtu::assembler::Assembler`. It is for a
+host that sees when each byte arrives, such as firmware. `ResolvedRtuConfig::timing`
+gives the t1.5 and t3.5 that it takes.
 
-The core is not connected to `SerialTransport`, `tokio-serial`, or an async read
-adapter. Serial read-completion timestamps cannot recover byte timing hidden by
-an OS or USB buffer, so this API does not establish physical receive framing or
-read-chunk invariance. Timestamp-source and adapter integration remain open.
+It is not connected to `SerialTransport`. An operating system delivers bytes in
+groups, so the times of its reads say nothing about the silence on the line.
 
 Enable the crate's `serial` feature for physical ports. Through the
 `rusty-modbus` facade, use `rtu-serial`; the smaller `rtu` feature does not pull
@@ -42,17 +37,19 @@ in `tokio-serial`.
 
 ## RTU-over-TCP framing
 
-`RtuOverTcpTransport::connect` retains compatibility first-valid-CRC-prefix
-framing. Use `connect_with_framing_policy` with `FunctionAwareStrict` to derive
-one incoming response boundary for supported standard forms. Strict mode is
-direction-aware, length-only framing: PDU semantic validation remains in the
-codec/client layers. Decoder errors terminate the connection and do not trigger
-byte discard or resynchronization. The facade re-exports the policy, direction,
-and configured codec types through `rusty_modbus::rtu` when the `rtu`/`rtu-tcp`
-feature is enabled.
+`RtuOverTcpTransport::connect` finds the end of each response from its function code
+and counts, and checks the CRC once at that length. PDU semantic validation remains
+in the codec/client layers. Decoder errors terminate the connection and do not
+trigger byte discard or resynchronization.
+
+The reader finds no length for a response to a custom function, to an FC 0x2B type
+other than 0x0E, or to an FC 0x08 sub-function other than 0x0001 to 0x0003, 0x000A to
+0x0012 and 0x0014. That includes 0x0000, Return Query Data. Such a response ends the
+connection with a typed error.
 
 RTU-over-TCP remains a project extension, not Modbus/TCP or physical RTU. See
-[ADR 0004](../../docs/adr/0004-rtu-over-tcp-framing-policy.md).
+[ADR 0004](../../docs/adr/0004-rtu-over-tcp-framing-policy.md) and
+[ADR 0012](../../docs/adr/0012-protocol-cores-and-rtu-frame-end.md).
 
 The [physical RTU client](../../docs/conformance/ledger.md#profile-physical-rtu-client)
 retains listed receive-framing and legacy compatibility deviations. A first-party

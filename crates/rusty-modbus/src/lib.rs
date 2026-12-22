@@ -24,6 +24,8 @@
 
 // Always available — foundation crates.
 pub use rusty_modbus_codec as codec;
+// Not `core`: that name would hide the core library behind `use rusty_modbus::*`.
+pub use rusty_modbus_core as protocol;
 pub use rusty_modbus_frame as frame;
 pub use rusty_modbus_types as types;
 

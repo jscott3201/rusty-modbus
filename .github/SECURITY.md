@@ -25,7 +25,7 @@ You should receive an acknowledgment within 48 hours. We will work with you to u
 
 This policy covers:
 
-- The Rust crate workspace (`rusty-modbus-types`, `rusty-modbus-codec`, `rusty-modbus-registers`, `rusty-modbus-frame`, `rusty-modbus-tcp`, `rusty-modbus-rtu`, `rusty-modbus-tls`, `rusty-modbus-pool`, `rusty-modbus-client`, `rusty-modbus-server`, `rusty-modbus-gateway`)
+- The Rust crate workspace (`rusty-modbus-types`, `rusty-modbus-codec`, `rusty-modbus-registers`, `rusty-modbus-core`, `rusty-modbus-frame`, `rusty-modbus-tcp`, `rusty-modbus-rtu`, `rusty-modbus-tls`, `rusty-modbus-pool`, `rusty-modbus-client`, `rusty-modbus-server`, `rusty-modbus-gateway`)
 - The facade crate (`rusty-modbus`)
 - Modbus protocol handling (parsing, encoding, transport security)
 
