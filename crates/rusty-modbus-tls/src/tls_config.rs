@@ -122,7 +122,11 @@ fn load_certs(path: &std::path::Path) -> Result<Vec<CertificateDer<'static>>, Tl
     let certs: Vec<_> = CertificateDer::pem_reader_iter(file)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| {
-            TlsError::Certificate(format!("cannot parse cert file {}: {e}", path.display()))
+            TlsError::Certificate(format!(
+                "cannot parse cert file {}: {}",
+                path.display(),
+                pem_error_text(&e)
+            ))
         })?;
     if certs.is_empty() {
         return Err(TlsError::Certificate(format!(
@@ -144,8 +148,26 @@ fn load_private_key(path: &std::path::Path) -> Result<PrivateKeyDer<'static>, Tl
         PemError::NoItemsFound => {
             TlsError::Certificate(format!("no private key found in {}", path.display()))
         }
-        e => TlsError::Certificate(format!("cannot parse key file {}: {e}", path.display())),
+        e => TlsError::Certificate(format!(
+            "cannot parse key file {}: {}",
+            path.display(),
+            pem_error_text(&e)
+        )),
     })
+}
+
+/// Describe a PEM error with markers as text; its `Display` prints them as byte lists.
+fn pem_error_text(error: &PemError) -> String {
+    match error {
+        PemError::MissingSectionEnd { end_marker } => format!(
+            "section end {:?} missing",
+            String::from_utf8_lossy(end_marker)
+        ),
+        PemError::IllegalSectionStart { line } => {
+            format!("illegal section start: {:?}", String::from_utf8_lossy(line))
+        }
+        other => other.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -222,29 +244,13 @@ mod tests {
     fn builders_set_modbus_security_max_fragment_size() {
         let certs = generate_test_certs();
 
-        let client_config = build_client_config(&TlsClientConfig {
-            ca_cert: certs.ca_cert.path().to_path_buf(),
-            client_cert: certs.client_cert.path().to_path_buf(),
-            client_key: certs.client_key.path().to_path_buf(),
-            ..TlsClientConfig::default()
-        })
-        .unwrap();
         assert_eq!(
-            client_config.max_fragment_size,
+            client_config(&certs).max_fragment_size,
             Some(MODBUS_TLS_MAX_FRAGMENT_SIZE)
         );
 
-        let server_config = build_server_config(&TlsServerConfig {
-            server_cert: certs.server_cert.path().to_path_buf(),
-            server_key: certs.server_key.path().to_path_buf(),
-            ca_cert: certs.ca_cert.path().to_path_buf(),
-            require_client_cert: true,
-            max_connections: 64,
-            authz_callback: None,
-        })
-        .unwrap();
         assert_eq!(
-            server_config.max_fragment_size,
+            server_config(&certs).max_fragment_size,
             Some(MODBUS_TLS_MAX_FRAGMENT_SIZE)
         );
     }
@@ -320,15 +326,21 @@ mod tests {
     #[test]
     fn malformed_pem_is_a_parse_error_and_not_an_empty_file() {
         let cert = pem_file("-----BEGIN CERTIFICATE-----\nAAAA\n");
-        assert!(
-            certificate_error(load_certs(cert.path())).starts_with("cannot parse cert file "),
-            "an unterminated certificate section must fail"
+        assert_eq!(
+            certificate_error(load_certs(cert.path())),
+            format!(
+                "cannot parse cert file {}: section end \"CERTIFICATE\" missing",
+                cert.path().display()
+            )
         );
 
-        let key = pem_file("-----BEGIN PRIVATE KEY-----\nAAAA\n");
-        assert!(
-            certificate_error(load_private_key(key.path())).starts_with("cannot parse key file "),
-            "an unterminated key section must fail"
+        let key = pem_file("-----BEGIN PRIVATE KEY\nAAAA\n");
+        assert_eq!(
+            certificate_error(load_private_key(key.path())),
+            format!(
+                "cannot parse key file {}: illegal section start: \"-----BEGIN PRIVATE KEY\\n\"",
+                key.path().display()
+            )
         );
     }
 
@@ -344,5 +356,107 @@ mod tests {
         assert!(matches!(load("PRIVATE KEY"), PrivateKeyDer::Pkcs8(_)));
         assert!(matches!(load("RSA PRIVATE KEY"), PrivateKeyDer::Pkcs1(_)));
         assert!(matches!(load("EC PRIVATE KEY"), PrivateKeyDer::Sec1(_)));
+    }
+
+    fn client_config(certs: &TestCerts) -> ClientConfig {
+        build_client_config(&TlsClientConfig {
+            ca_cert: certs.ca_cert.path().to_path_buf(),
+            client_cert: certs.client_cert.path().to_path_buf(),
+            client_key: certs.client_key.path().to_path_buf(),
+            ..TlsClientConfig::default()
+        })
+        .unwrap()
+    }
+
+    fn server_config(certs: &TestCerts) -> ServerConfig {
+        build_server_config(&TlsServerConfig {
+            server_cert: certs.server_cert.path().to_path_buf(),
+            server_key: certs.server_key.path().to_path_buf(),
+            ca_cert: certs.ca_cert.path().to_path_buf(),
+            require_client_cert: true,
+            max_connections: 64,
+            authz_callback: None,
+        })
+        .unwrap()
+    }
+
+    fn provider_with_groups(
+        kx_groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+    ) -> Arc<CryptoProvider> {
+        Arc::new(CryptoProvider {
+            kx_groups,
+            ..(*crypto_provider()).clone()
+        })
+    }
+
+    /// Run a handshake in memory, failing if either side rejects it or it stalls.
+    fn handshake(client: ClientConfig, server: ServerConfig) {
+        let name = "127.0.0.1".try_into().unwrap();
+        let mut client = rustls::ClientConnection::new(Arc::new(client), name).unwrap();
+        let mut server = rustls::ServerConnection::new(Arc::new(server)).unwrap();
+        for _ in 0..8 {
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).unwrap();
+            }
+            let mut unread = wire.as_slice();
+            while !unread.is_empty() {
+                server.read_tls(&mut unread).unwrap();
+                server.process_new_packets().unwrap();
+            }
+
+            let mut wire = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut wire).unwrap();
+            }
+            let mut unread = wire.as_slice();
+            while !unread.is_empty() {
+                client.read_tls(&mut unread).unwrap();
+                client.process_new_packets().unwrap();
+            }
+        }
+        assert!(!client.is_handshaking() && !server.is_handshaking());
+    }
+
+    // rustls chooses which group to offer first and which one a server prefers, and it
+    // changes both between releases. Peers with another preference must still connect,
+    // which can take a second ClientHello.
+    #[test]
+    fn server_accepts_a_client_that_offers_x25519_first() {
+        use rustls::crypto::ring::kx_group::{SECP256R1, SECP384R1, X25519};
+
+        let certs = generate_test_certs();
+        let mut roots = RootCertStore::empty();
+        for cert in load_certs(certs.ca_cert.path()).unwrap() {
+            roots.add(cert).unwrap();
+        }
+        let provider = provider_with_groups(vec![X25519, SECP256R1, SECP384R1]);
+        let client = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_client_auth_cert(
+                load_certs(certs.client_cert.path()).unwrap(),
+                load_private_key(certs.client_key.path()).unwrap(),
+            )
+            .unwrap();
+        handshake(client, server_config(&certs));
+    }
+
+    #[test]
+    fn client_connects_to_a_server_that_supports_only_x25519() {
+        use rustls::crypto::ring::kx_group::X25519;
+
+        let certs = generate_test_certs();
+        let server = ServerConfig::builder_with_provider(provider_with_groups(vec![X25519]))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                load_certs(certs.server_cert.path()).unwrap(),
+                load_private_key(certs.server_key.path()).unwrap(),
+            )
+            .unwrap();
+        handshake(client_config(&certs), server);
     }
 }

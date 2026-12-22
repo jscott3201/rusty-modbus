@@ -45,6 +45,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   modes and faults, invalid direct TCP Unit Identifiers and listen addresses,
   noncanonical static bounds, zero or overflowing blocks, excess initial
   values, and same-table overlaps before runtime state is created.
+- TLS handshakes now prefer P-384 over X25519 for key exchange, which is the
+  default from `rustls` 0.23.48. Handshakes use more CPU time, and a peer that
+  offers X25519 first needs one more round trip. X25519 and P-256 are still
+  accepted, and established connections are unaffected.
 
 ### Fixed
 

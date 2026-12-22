@@ -111,4 +111,4 @@ Crate publish order matters due to inter-crate dependencies: types → codec →
 - Async tests use `#[tokio::test]`, not a custom runtime
 - Transport implementations must impl both `TransportSink` and `TransportStream` traits
 - Server backends impl the `DataStore` trait (8 async methods covering 4 Modbus data tables)
-- No advisory is ignored, in `deny.toml` or in the `cargo audit` calls in CI. `cargo audit` reports `unsafe-libyaml` (through the simulator's `serde_yaml_ng`) as an unmaintained-crate warning, which does not fail the check
+- No advisory is ignored, in `deny.toml` or in the `cargo audit` calls in CI. `cargo audit` reports `unsafe-libyaml` (through the simulator's `serde_yaml_ng`) as an unmaintained-crate warning, which does not fail it, but a full `cargo deny check` does fail on it
