@@ -2,6 +2,11 @@
 
 Modbus RTU transport — serial and RTU-over-TCP
 
+> [!WARNING]
+> **Not ready for live equipment.** After a timeout, a client can return the late
+> answer as the result of the next request. See the
+> [project README](https://github.com/jscott3201/rusty-modbus#readme).
+
 ## Physical serial configuration
 
 `RtuConfig` retains the original 9600/8N1 default, and
@@ -62,4 +67,5 @@ which has no physical-line or MBAP claim.
 
 ## License
 
-Licensed under the [MIT license](LICENSE). MSRV: Rust 1.100.
+Licensed under either the [MIT license](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option. MSRV: Rust 1.100.

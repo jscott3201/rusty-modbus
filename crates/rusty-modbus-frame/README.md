@@ -29,4 +29,5 @@ boundary.
 
 ## License
 
-Licensed under the [MIT license](LICENSE). MSRV: Rust 1.100.
+Licensed under either the [MIT license](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option. MSRV: Rust 1.100.

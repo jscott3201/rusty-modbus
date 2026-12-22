@@ -2,6 +2,10 @@
 
 Feature-gated facade for the workspace's Modbus components
 
+> [!WARNING]
+> **The RTU client and the gateway are not ready for live equipment.** See the
+> [project README](https://github.com/jscott3201/rusty-modbus#readme).
+
 Capability and limitation evidence is profile-scoped: [TCP client](../../docs/conformance/ledger.md#profile-tcp-client),
 [TCP server](../../docs/conformance/ledger.md#profile-tcp-server),
 [physical RTU client](../../docs/conformance/ledger.md#profile-physical-rtu-client),
@@ -29,4 +33,5 @@ metrics, shutdown limits and remaining profile gaps are in
 
 ## License
 
-Licensed under the [MIT license](LICENSE). MSRV: Rust 1.100.
+Licensed under either the [MIT license](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option. MSRV: Rust 1.100.
