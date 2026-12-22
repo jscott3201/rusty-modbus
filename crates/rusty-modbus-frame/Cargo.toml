@@ -6,15 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Modbus framing — MBAP/RTU codecs, CRC-16, owned Bytes types"
 readme = "README.md"
 
 [dependencies]
-rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.1.1" }
-rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.1.1" }
+rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0" }
+rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.2.0" }
 bytes = "1"
 tokio-util = { version = "0.7", features = ["codec"] }
 thiserror = "2"

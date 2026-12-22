@@ -64,7 +64,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.100.1"
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -136,7 +136,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.100.1"
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14t"
@@ -187,11 +187,11 @@ jobs:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.100.1"
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny,cargo-audit
       - name: cargo-deny python crate
         run: cargo deny --manifest-path crates/rusty-modbus-python/Cargo.toml --config deny.toml check bans licenses sources
       - name: cargo-audit python crate
-        run: cargo audit --file crates/rusty-modbus-python/Cargo.lock --ignore RUSTSEC-2025-0134
+        run: cargo audit --file crates/rusty-modbus-python/Cargo.lock

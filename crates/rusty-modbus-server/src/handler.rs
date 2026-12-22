@@ -79,13 +79,14 @@ pub async fn process_request<S: DataStore>(
         }
     };
 
-    dispatch_request(request, pdu, is_broadcast, store, device_id).await
+    dispatch_request(request, pdu, unit_id, is_broadcast, store, device_id).await
 }
 
 #[allow(clippy::too_many_lines)]
 async fn dispatch_request<S: DataStore>(
     request: RequestPdu<'_>,
     pdu: &[u8],
+    unit_id: UnitId,
     is_broadcast: bool,
     store: &S,
     device_id: &DeviceIdentification,
@@ -331,13 +332,34 @@ async fn dispatch_request<S: DataStore>(
                 Some(encode_exception(fc | 0x80, ExceptionCode::IllegalFunction))
             }
         }
-        RequestPdu::Custom(..) => {
+        RequestPdu::Custom(function_code, request_data) => {
             if is_broadcast {
                 return None;
             }
-            let fc = pdu.first().copied().unwrap_or(0);
-            Some(encode_exception(fc | 0x80, ExceptionCode::IllegalFunction))
+            Some(handle_custom_request(unit_id, function_code, request_data, store).await)
         }
+    }
+}
+
+async fn handle_custom_request<S: DataStore>(
+    unit_id: UnitId,
+    function_code: u8,
+    request_data: &[u8],
+    store: &S,
+) -> Vec<u8> {
+    let mut response = vec![0u8; MAX_PDU_SIZE];
+    response[0] = function_code;
+
+    match store
+        .handle_custom_function(unit_id, function_code, request_data, &mut response[1..])
+        .await
+    {
+        Ok(response_data_len) if response_data_len < MAX_PDU_SIZE => {
+            response.truncate(1 + response_data_len);
+            response
+        }
+        Ok(_) => encode_exception(function_code | 0x80, ExceptionCode::ServerDeviceFailure),
+        Err(ec) => encode_exception(function_code | 0x80, ec),
     }
 }
 
@@ -537,11 +559,9 @@ async fn handle_mask_write<S: DataStore>(
     store: &S,
 ) -> Result<(), ExceptionCode> {
     validate::validate_mask_write_address(address.0)?;
-
-    let mut buf = [0u16; 1];
-    store.read_holding_registers(address.0, 1, &mut buf).await?;
-    let result = (buf[0] & and_mask) | (or_mask & !and_mask);
-    store.write_register(address.0, result).await
+    store
+        .atomic_mask_write_register(address.0, and_mask, or_mask)
+        .await
 }
 
 async fn handle_read_write_multiple<S: DataStore>(
@@ -561,21 +581,6 @@ async fn handle_read_write_multiple<S: DataStore>(
         );
     }
 
-    // Write executes before read per spec §6.17.
-    if let Err(ec) = store
-        .write_registers_be(
-            req.write_address.0,
-            req.write_quantity.0,
-            req.write_register_values,
-        )
-        .await
-    {
-        return encode_exception(
-            FunctionCode::ReadWriteMultipleRegisters.exception_code(),
-            ec,
-        );
-    }
-
     let byte_count = match checked_response_u8(
         usize::from(req.read_quantity.0) * 2,
         FunctionCode::ReadWriteMultipleRegisters,
@@ -588,7 +593,14 @@ async fn handle_read_write_multiple<S: DataStore>(
     response[1] = byte_count;
 
     match store
-        .read_holding_registers_be(req.read_address.0, req.read_quantity.0, &mut response[2..])
+        .atomic_read_write_registers_be(
+            req.read_address.0,
+            req.read_quantity.0,
+            req.write_address.0,
+            req.write_quantity.0,
+            req.write_register_values,
+            &mut response[2..],
+        )
         .await
     {
         Ok(count) => {
@@ -625,7 +637,7 @@ async fn handle_read_file_record<S: DataStore>(
     let mut response = Vec::with_capacity(MAX_PDU_SIZE);
     response.push(FunctionCode::ReadFileRecord.code());
     response.push(0);
-    for chunk in subs.chunks_exact(7) {
+    for chunk in subs.as_chunks::<7>().0 {
         if chunk[0] != 6 {
             // Reference type must be 6 (Figure 24 groups this under 0x02).
             return encode_exception(
@@ -716,9 +728,8 @@ async fn apply_write_file_record<S: DataStore>(
     if !(0x09..=0xFB).contains(&req.byte_count) {
         return Err(ExceptionCode::IllegalDataValue);
     }
-    // Pass 1: validate framing and collect every sub-request *before* writing, so
-    // a malformed later sub-request rejects the whole request without committing
-    // the earlier ones (write is atomic with respect to framing errors).
+    // Validate every group before the first store call. This prevents a malformed
+    // later group from causing an earlier group to be submitted.
     let mut subs = req.sub_requests;
     let mut groups = [WriteFileRecordGroup {
         file: 0,

@@ -27,6 +27,7 @@ Benchmarks:
 cargo bench -p rusty-modbus-benchmarks --bench codec
 cargo bench -p rusty-modbus-benchmarks --bench tcp_latency
 cargo run -p rusty-modbus-benchmarks --bin stress-test -- --help
+python3 scripts/read-cost.py         # Instructions + allocations per register read (needs Docker)
 ```
 
 Python bindings (excluded from workspace — requires Python dev headers):
@@ -38,7 +39,7 @@ maturin develop                      # Build + install into venv
 pytest tests/ -v                     # Run Python tests (39 tests)
 ```
 
-MSRV: **Rust 1.95**, Edition 2024, Resolver 3. The toolchain is pinned in `rust-toolchain.toml`.
+MSRV: **Rust 1.100**, Edition 2024, Resolver 3. The toolchain is pinned in `rust-toolchain.toml`.
 
 ## Architecture
 
@@ -60,21 +61,22 @@ Layer 1: frame (Tokio codecs, CRC-16, owned Bytes types)
 Layer 0: codec (sans-IO, no_std) / types (newtypes, no_std)
 ```
 
-**Foundation crates (`types`, `codec`) are `no_std` with zero allocator requirement.** They operate on `&[u8]` slices (decode) and `&mut [u8]` buffers (encode). This is deliberate — do not add `std` or `alloc` dependencies to them.
+**Foundation crates (`types`, `codec`) are `no_std` with zero allocator requirement.** They operate on `&[u8]` slices (decode) and `&mut [u8]` buffers (encode). This is deliberate — do not add `std` or `alloc` dependencies to them. `scripts/ci-bare-metal.sh` builds them for Cortex-M0+, Cortex-M4F, RISC-V and wasm32; add every new `no_std` crate to its list.
 
 ### Key Design Patterns
 
 - **Sans-IO codec**: `rusty-modbus-codec` has no I/O or async dependencies. Encode/decode is pure data transformation. Transport-specific framing lives in `rusty-modbus-frame`.
 - **Transport traits use RPITIT** (native `impl Future` in traits, no `async_trait` crate): `TransportSink::send()` and `TransportStream::recv()` in `rusty-modbus-tcp`. These traits are **not object-safe** due to RPITIT — use generics, not `Box<dyn>`.
 - **Generic client**: `ModbusClient<S: TransportSink + Send + 'static = TcpSink>` supports any transport via the type parameter. `from_transport(sink, stream, config)` constructs from pre-connected halves (used for TLS). Default `TcpSink` keeps existing code backward-compatible.
-- **Pipelined client**: 16-slot transaction ring in `TransactionManager`, background reader task, 500ms timeout sweep. Semaphore controls max in-flight requests.
+- **Pipelined client**: 16-slot transaction ring in `TransactionManager`, background reader task, and nearest-deadline timeout scheduling. Semaphore controls max in-flight logical requests.
+- **Client lifecycle**: one admission authority seals the semaphore before drain, accounts for each admitted logical operation, and coordinates sticky cancellation plus reader/deadline task joins. `abort()` and final-owner `Drop` use the non-waiting cancellation path.
 - **Two-pool architecture** (per Modbus/TCP Guide §4.2.1): priority pool (configured devices, never evicted) + non-priority pool (LRU eviction).
 - **`OwnedResponsePdu`**: wraps `Bytes` for zero-copy response sharing through the transaction manager pipeline.
 - **`#![forbid(unsafe_code)]`** on all Rust crates (not the Python crate — PyO3 macros generate unsafe internally).
 
 ### Python Bindings (`crates/rusty-modbus-python/`)
 
-PyO3 0.29 + maturin crate providing `rusty_modbus` Python package. Excluded from workspace via `Cargo.toml` `exclude` (requires Python headers to build cdylib).
+PyO3 0.30 + maturin crate providing `rusty_modbus` Python package. Excluded from workspace via `Cargo.toml` `exclude` (requires Python headers to build cdylib).
 
 - **`ModbusClient`** — async client, methods return awaitables via `pyo3_async_runtimes::tokio::future_into_py`
 - **`SyncModbusClient`** — blocking wrapper owning its own `tokio::runtime::Runtime`
@@ -94,20 +96,21 @@ PyO3 0.29 + maturin crate providing `rusty_modbus` Python package. Excluded from
 
 Four GitHub Actions workflows model a `feature → dev → main` flow plus tag releases:
 
-- **`ci.yml`** (PRs → `dev`): fmt, clippy (`-D warnings`), nextest + doctests on Linux, and cargo-deny (only when dependency manifests change). The everyday fast gate.
-- **`release.yml`** (PRs → `main`): the comprehensive pre-release gate — fmt, clippy + nextest/doctests across Linux/macOS/Windows, feature-flag combination checks (facade no-default/full/all-features + no_std foundation), cargo-deny (`bans licenses sources`), and cargo-audit.
+- **`ci.yml`** (PRs → `dev`): fmt, clippy (`-D warnings`), nextest + doctests on Linux, `scripts/ci-bare-metal.sh`, and cargo-deny (only when dependency manifests change). The everyday fast gate.
+- **`release.yml`** (PRs → `main`): the comprehensive pre-release gate — fmt, clippy + nextest/doctests across Linux/macOS/Windows, feature-flag combination checks (facade no-default/full/all-features), `scripts/ci-bare-metal.sh`, cargo-deny (`bans licenses sources`), and cargo-audit.
 - **`nightly.yml`** (06:30 UTC daily + push to `main`): clippy + tests on macOS, and a cargo-audit advisory-db drift scan against the pinned `Cargo.lock`.
 - **`publish.yml`** (`v*` tags): validate tag matches version → publish crates sequentially → build CLI binaries for 5 targets → GitHub release.
 
-All CI commands use `--locked` to enforce `Cargo.lock`. The toolchain is pinned to 1.95.0 in both `rust-toolchain.toml` and each workflow. `cargo-deny` enforces supply-chain policy (bans/licenses/sources, incl. a rustls-only TLS posture); `cargo-audit` enforces advisories. Local hooks (`scripts/install-hooks.sh`) mirror the cheap gate. Use `scripts/test-local.sh` for the local nextest + doctest test gate and `scripts/ci-pr.sh` for the full PR mirror.
+All CI commands use `--locked` to enforce `Cargo.lock`. The toolchain is pinned to 1.100.1 in both `rust-toolchain.toml` and each workflow. `cargo-deny` enforces supply-chain policy (bans/licenses/sources, incl. a rustls-only TLS posture); `cargo-audit` enforces advisories. Local hooks (`scripts/install-hooks.sh`) mirror the cheap gate. Use `scripts/test-local.sh` for the local nextest + doctest test gate and `scripts/ci-pr.sh` for the full PR mirror.
 
 Crate publish order matters due to inter-crate dependencies: types → codec → frame → tcp → rtu → tls → pool → client → server → gateway → sim → facade.
 
 ## Conventions
 
 - All new Rust crates must have `#![forbid(unsafe_code)]` (exception: Python crate)
+- PRs that change the framing, client or server path report `scripts/read-cost.py` counts before and after (see `benchmarks.md`)
 - Zero clippy warnings enforced (`RUSTFLAGS: -Dwarnings` in CI)
 - Async tests use `#[tokio::test]`, not a custom runtime
 - Transport implementations must impl both `TransportSink` and `TransportStream` traits
 - Server backends impl the `DataStore` trait (8 async methods covering 4 Modbus data tables)
-- `deny.toml` advisory ignore: RUSTSEC-2025-0134 (rustls-pemfile unmaintained, migration pending); `cargo-audit` in CI mirrors this via `--ignore`
+- No advisory is ignored, in `deny.toml` or in the `cargo audit` calls in CI. `cargo audit` reports `unsafe-libyaml` (through the simulator's `serde_yaml_ng`) as an unmaintained-crate warning, which does not fail it, but a full `cargo deny check` does fail on it

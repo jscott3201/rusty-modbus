@@ -6,6 +6,132 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0]
+
+### Added
+
+- Added opt-in Rust `TlsModbusServer`: bounded sequential identity-only mTLS
+  serving, handshake limits/timeouts and owned shutdown. All trusted peers have
+  datastore access; disabled mTLS and authorization callbacks are rejected at
+  startup. This is not role authorization or full Security-profile completion.
+  Facade `server` + `tls` enables it without changing default features.
+- Added synchronous, idempotent `ModbusClient::abort()` for immediate
+  cancellation without a live Tokio runtime. The Python async and sync clients
+  expose the same method, and Python `ClientConfig` now exposes the Rust client
+  shutdown timeout as `shutdown_timeout_secs`.
+- Added immutable server metrics and `ShutdownOutcome::{Drained, Forced}`.
+  Python exposes the same counters through a read-only `ServerMetrics` class and
+  returns a typed `"drained" | "forced"` result from `ModbusServer.stop()`.
+- Added `modbus server --shutdown-timeout-secs`; the CLI reports the shutdown
+  outcome and connection, request, admission-rejection, and accept-error counters.
+- Added defaulted atomic FC 0x16/0x17 `DataStore` hooks and matching optional
+  Python store callbacks. Existing custom stores still compile and return Illegal
+  Function for these operations until they implement the new capability.
+- Added a bounded Rust `DataStore::handle_custom_function` hook for non-standard
+  function codes. Existing stores keep the Illegal Function default; the hook is
+  not exposed through Python, the CLI, or the simulator.
+- Added the `rusty-modbus-sim <CONFIG>` executable. It reports the actual bound
+  address and Unit Identifier on stdout, serves until SIGINT/SIGTERM on Unix or
+  Ctrl-C elsewhere, and waits for the existing bounded server stop path.
+- Added an explicit framing policy for RTU-over-TCP, `RtuOverTcpFramingPolicy`.
+  The default keeps the previous CRC scan. `FunctionAwareStrict` works out where
+  a frame ends from its function code.
+- Added pooled client sessions. `into_reusable_client` returns a connection to
+  the pool only after a clean shutdown with no request in doubt, and
+  `into_retiring_client` always closes it.
+  `ModbusClient::session_reuse_verdict()` reports the verdict.
+- Added `ConnectionPool::get_with_acquisition_timeout`, which waits a bounded
+  time for capacity. `get` still fails at once when the pool is full.
+- Added `PooledConnection::invalidate` and `LeaseInvalidationReason`, so a caller
+  can retire a connection it no longer trusts.
+- Added `ConnectionPool::metrics()` and `ConnectionPool::shutdown_and_wait()`.
+- Added two pool options for priority devices, both off by default:
+  `PoolConfig::priority_replenishment` keeps one idle connection ready, and
+  `PriorityDevice::probe` checks idle connections with an FC01 to FC04 read.
+
+### Changed
+
+- Added `ClientError::UnexpectedResponseUnitId { expected, got }`. Downstream
+  Rust code that exhaustively matches `ClientError` must handle this variant.
+- Added `ClientError::UnexpectedResponseLength`,
+  `ClientError::UnexpectedResponsePadding`, and
+  `DecodeError::InvalidRegisterDataLength` /
+  `EncodeError::InvalidRegisterDataLength`. Exhaustive Rust matches on these
+  error enums must handle the new variants.
+- Added `ClientError::UnexpectedFileRecordSubResponseCount` for FC14 responses
+  with the wrong number of groups. Exhaustive matches must handle it.
+- A raw pooled connection is now closed when it is dropped, instead of returning
+  to the pool. Use `into_reusable_client` to reuse connections.
+- `RouteEntry`, `PoolConfig` and `PriorityDevice` have new public fields, so code
+  that builds them field by field must set those too. `RouteEntry::new` builds a
+  route with the default framing policy.
+- Simulator YAML now rejects unknown or duplicate fields, unsupported update
+  modes and faults, invalid direct TCP Unit Identifiers and listen addresses,
+  noncanonical static bounds, zero or overflowing blocks, excess initial
+  values, and same-table overlaps before runtime state is created.
+- The licence is now `MIT OR Apache-2.0`. Earlier releases were MIT only.
+- The minimum supported Rust version is now 1.100.
+- TLS handshakes now prefer P-384 over X25519 for key exchange, which is the
+  default from `rustls` 0.23.48. Handshakes use more CPU time, and a peer that
+  offers X25519 first needs one more round trip. X25519 and P-256 are still
+  accepted, and established connections are unaffected.
+
+### Fixed
+
+- Typed writes are no longer replayed after ambiguous response or transport
+  timeouts. Replay-safe reads retain bounded timeout retries, and configured
+  Server Device Busy (`0x06`) responses remain retryable for reads and writes.
+- Acknowledge (`0x05`) is now a terminal typed exception even when manually
+  included in `retryable_exceptions`; it no longer triggers automatic replay.
+- Client attempt timeouts now use the nearest deadline in the fixed 16-slot
+  transaction ring instead of a periodic 500 ms sweep. One logical request holds
+  its admission permit across its bounded attempts and backoff. Its operation
+  envelope starts after admission; waiting for a permit is not timed.
+- Client responses now successfully complete a Modbus/TCP request only when the
+  transaction ID, Unit Identifier, and normal or exception function identity
+  match. RTU clients ignore responses for other units while retaining the active
+  request.
+- Typed FC01/02 reads now reject excess data and nonzero final-byte padding.
+  Typed FC03/04/17 reads reject excess register data instead of truncating it,
+  and their decoders reject odd register byte counts. Raw FC03 responses retain
+  their existing `Bytes` storage after validation rather than copying it.
+- Client shutdown now seals admission before drain, keeps response and deadline
+  processing active for admitted operations, and enforces one absolute shutdown
+  deadline for admitted sink waits, sends, response waits, retries, backoff, and
+  broadcasts. Admission waiters are rejected when the seal closes the
+  semaphore. Remaining work receives `ClientError::ShuttingDown`, and shutdown
+  joins the reader and deadline tasks before returning. Final-owner `Drop` uses
+  the non-waiting abort path.
+- Server configuration now rejects zero connection, transaction, and shutdown
+  limits before bind. Server shutdown drops the listener before drain, lets an
+  admitted sequential request finish, rejects the next frame, and aborts and
+  joins remaining connection tasks at one absolute deadline. Concurrent stop
+  callers share that deadline and outcome. Listener admission is atomic and
+  reports saturation, access-control rejection, and setup cleanup accurately.
+  `max_transactions` remains configuration-only pending per-connection
+  pipelining and runtime enforcement.
+- FC 0x16 and FC 0x17 now execute through one atomic store callback. The built-in
+  `InMemoryStore` holds one write guard across each compound operation, including
+  the FC 0x17 post-write read.
+- RTU clients no longer send a broadcast while another request is in flight.
+  Device Identification reads to Unit Identifier 0 are rejected before sending.
+- Cancelling a pool acquisition, or a failed connection attempt, no longer leaks
+  capacity. Pre-connected priority connections now count against their limit.
+- The pool closes an idle TCP connection that has unread data, was closed by the
+  peer or has a socket error, instead of handing it out.
+
+### Security
+
+- Upgraded every dependency in the workspace, Python and fuzz lockfiles. This
+  clears nine advisories in the workspace lockfile: RUSTSEC-2026-0285,
+  RUSTSEC-2026-0346, RUSTSEC-2026-0348 and RUSTSEC-2026-0349 (`rustls`),
+  RUSTSEC-2026-0382 (`rustls-webpki`), RUSTSEC-2026-0381 (`webpki-roots`), and
+  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 (`serde_json`).
+- Replaced the unmaintained `rustls-pemfile` (RUSTSEC-2025-0134) with the PEM
+  reader in `rustls-pki-types`, and removed the advisory exception from
+  `deny.toml` and CI. Accepted certificate and key files are unchanged, and so
+  are the errors for a file that holds none.
+
 ## [0.1.1]
 
 ### Added
@@ -96,6 +222,7 @@ stack for Rust.
 - `#![forbid(unsafe_code)]` on all Rust crates (except the PyO3 bindings, where
   the macros generate `unsafe` internally).
 
-[Unreleased]: https://github.com/jscott3201/rusty-modbus/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/jscott3201/rusty-modbus/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jscott3201/rusty-modbus/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/jscott3201/rusty-modbus/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jscott3201/rusty-modbus/releases/tag/v0.1.0

@@ -1,6 +1,6 @@
 """Tests for configuration classes."""
 import pytest
-from rusty_modbus import ClientConfig, RetryConfig, StoreConfig, TlsConfig
+from rusty_modbus import ClientConfig, RetryConfig, ServerConfig, StoreConfig, TlsConfig
 
 
 class TestClientConfig:
@@ -10,23 +10,39 @@ class TestClientConfig:
         assert cfg.timeout_secs == 5.0
         assert cfg.max_in_flight == 16
         assert cfg.retry is None
+        assert cfg.shutdown_timeout_secs == 10.0
 
     def test_custom_values(self):
         retry = RetryConfig(max_retries=5, retry_delay_ms=200)
-        cfg = ClientConfig(unit_id=1, timeout_secs=10.0, max_in_flight=8, retry=retry)
+        cfg = ClientConfig(
+            unit_id=1,
+            timeout_secs=10.0,
+            max_in_flight=8,
+            retry=retry,
+            shutdown_timeout_secs=2.5,
+        )
         assert cfg.unit_id == 1
         assert cfg.retry.max_retries == 5
+        assert cfg.shutdown_timeout_secs == 2.5
 
-    def test_invalid_timeout(self):
-        with pytest.raises(ValueError):
-            ClientConfig(timeout_secs=0.0)
+    @pytest.mark.parametrize("value", [0.0, -1.0, float("inf"), float("nan")])
+    def test_invalid_timeout(self, value):
+        with pytest.raises(ValueError, match="timeout_secs"):
+            ClientConfig(timeout_secs=value)
 
     def test_invalid_max_in_flight(self):
         with pytest.raises(ValueError):
             ClientConfig(max_in_flight=0)
 
+    @pytest.mark.parametrize("value", [0.0, -1.0, float("inf"), float("nan")])
+    def test_invalid_shutdown_timeout(self, value):
+        with pytest.raises(ValueError, match="shutdown_timeout_secs"):
+            ClientConfig(shutdown_timeout_secs=value)
+
     def test_repr(self):
-        assert "ClientConfig" in repr(ClientConfig())
+        text = repr(ClientConfig())
+        assert "ClientConfig" in text
+        assert "shutdown_timeout_secs=10" in text
 
     def test_frozen(self):
         cfg = ClientConfig()
@@ -48,3 +64,13 @@ class TestStoreConfig:
     def test_rejects_oversized_table(self):
         with pytest.raises(ValueError, match="holding_registers"):
             StoreConfig(holding_register_count=65_537)
+
+
+class TestServerConfig:
+    @pytest.mark.parametrize("value", [0.0, -1.0, float("inf"), float("nan"), 1e300])
+    def test_invalid_shutdown_timeout(self, value):
+        with pytest.raises(ValueError, match="shutdown_timeout_secs"):
+            ServerConfig(shutdown_timeout_secs=value)
+
+    def test_transaction_limit_above_client_ring_size_is_accepted(self):
+        assert ServerConfig(max_transactions=17).max_transactions == 17

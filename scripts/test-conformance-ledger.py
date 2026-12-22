@@ -212,6 +212,19 @@ class ConformanceLedgerTests(unittest.TestCase):
         self.assertEqual(findings["F-023"]["status"], "closed")
         self.assertEqual(findings["F-024"]["status"], "closed")
         self.assertEqual(findings["F-027"]["status"], "mitigated")
+        self.assertEqual(findings["F-006"]["status"], "closed")
+        self.assertEqual(findings["F-007"]["status"], "closed")
+        self.assertEqual(findings["F-008"]["status"], "closed")
+        self.assertEqual(findings["F-009"]["status"], "closed")
+        self.assertEqual(findings["F-010"]["status"], "closed")
+        self.assertEqual(findings["F-011"]["status"], "mitigated")
+
+        follow_ups = {item["id"]: item for item in self.canonical["follow_ups"]}
+        self.assertEqual(follow_ups["ISSUE-90"]["status"], "closed")
+        self.assertEqual(
+            follow_ups["ISSUE-90"]["title"],
+            "Document the Drop/shutdown contract on ModbusClient",
+        )
 
     def test_seeded_requirement_corrections_remain_distinct(self) -> None:
         requirements = {item["id"]: item for item in self.canonical["requirements"]}
@@ -226,17 +239,16 @@ class ConformanceLedgerTests(unittest.TestCase):
         )
 
         app_011 = requirements["APP-011"]
-        self.assertEqual(app_011["evidence_gap"]["follow_up"], "PR-202")
-        client_profiles = [
+        self.assertEqual(app_011["evidence_gap"]["follow_up"], "PR-402")
+        self.assertEqual(app_011["evidence_gap"]["profiles"], ["gateway"])
+        assessments = {item["profile"]: item for item in app_011["assessments"]}
+        for profile_id in (
             "tcp-client",
             "physical-rtu-client",
-            "gateway",
             "rtu-over-tcp-extension",
-        ]
-        self.assertEqual(app_011["evidence_gap"]["profiles"], client_profiles)
-        assessments = {item["profile"]: item for item in app_011["assessments"]}
-        for profile_id in client_profiles:
-            self.assertEqual(assessments[profile_id]["disposition"], "compatibility-deviation")
+        ):
+            self.assertEqual(assessments[profile_id]["disposition"], "supported")
+        self.assertEqual(assessments["gateway"]["disposition"], "compatibility-deviation")
 
         sec_004 = requirements["SEC-004"]
         self.assertEqual(sec_004["evidence_gap"]["follow_up"], "PR-501")
@@ -254,15 +266,12 @@ class ConformanceLedgerTests(unittest.TestCase):
     def test_gap_followups_match_review_work_packages(self) -> None:
         expected = {
             "APP-002": "PR-003",
-            "APP-011": "PR-202",
-            "APP-012": "PR-202",
-            "APP-013": "PR-202",
-            "APP-018": "PR-203",
-            "APP-019": "PR-303",
-            "TCP-006": "PR-201",
-            "TCP-007": "PR-201",
-            "TCP-010": "PR-301, PR-302",
-            "TCP-011": "PR-301",
+            "APP-011": "PR-402",
+            "APP-012": "PR-402",
+            "APP-013": "PR-402",
+            "TCP-006": "PR-201, PR-402",
+            "TCP-010": "PR-302",
+            "TCP-011": "PR-401, PR-701",
             "TCP-013": "PR-403",
             "RTU-001": "PR-101",
             "RTU-004": "PR-102, PR-103",
@@ -272,10 +281,6 @@ class ConformanceLedgerTests(unittest.TestCase):
             "RTU-009": "PR-103",
             "RTU-010": "PR-103",
             "RTU-012": "PR-702",
-            "EXT-001": "PR-104, PR-704",
-            "EXT-002": "PR-104",
-            "EXT-003": "PR-104",
-            "EXT-004": "PR-104",
             "SEC-004": "PR-501",
             "SEC-007": "PR-501, PR-502",
             "SEC-008": "PR-502",
@@ -283,7 +288,7 @@ class ConformanceLedgerTests(unittest.TestCase):
             "SEC-010": "PR-503",
             "CONF-001": "PR-001",
             "CONF-002": "PR-001, PR-703",
-            "CONF-003": "PR-102, PR-104",
+            "CONF-003": "PR-102",
             "CONF-004": "PR-102, PR-103, PR-702",
             "CONF-005": "PR-703",
             "CONF-006": "PR-002, PR-601",
@@ -296,6 +301,37 @@ class ConformanceLedgerTests(unittest.TestCase):
             if item["evidence_gap"]
         }
         self.assertEqual(actual, expected)
+
+    def test_client_transaction_reclaim_mapping_keeps_evidence_and_wire_limits_scoped(self) -> None:
+        requirement = next(item for item in self.canonical["requirements"] if item["id"] == "TCP-006")
+        self.assertEqual(requirement["test_ids"], ["spec_client_transaction_reclaim"])
+        mapped = next(item for item in self.canonical["tests"] if item["id"] == "spec_client_transaction_reclaim")
+        self.assertEqual(mapped["path"], "crates/rusty-modbus-conformance/tests/spec_client_transaction_reclaim.rs")
+        self.assertEqual(mapped["requirement_ids"], ["TCP-006"])
+        self.assertEqual(
+            {item["profile"]: item["evidence"] for item in requirement["assessments"]},
+            {"tcp-client": "implemented", "gateway": "implemented"},
+        )
+        gap = requirement["evidence_gap"]
+        self.assertEqual(gap["follow_up"], "PR-201, PR-402")
+        for limitation in ("Client-only", "network-wrap", "gateway", "identical reused 16-bit ID", "wire-ambiguous"):
+            self.assertIn(limitation, gap["detail"])
+
+    def test_identity_only_tls_foundation_does_not_close_role_or_pki_gaps(self) -> None:
+        requirements = {item["id"]: item for item in self.canonical["requirements"]}
+        test = next(item for item in self.canonical["tests"] if item["id"] == "spec_tls_server")
+        self.assertEqual(test["requirement_ids"], ["SEC-002", "SEC-004", "SEC-009"])
+        for identifier in test["requirement_ids"]:
+            self.assertIn("spec_tls_server", requirements[identifier]["test_ids"])
+        for identifier in ("SEC-004", "SEC-007", "SEC-008", "SEC-009", "SEC-010"):
+            assessment = requirements[identifier]["assessments"][0]
+            self.assertEqual(assessment["evidence"], "implemented")
+            self.assertEqual(assessment["disposition"], "compatibility-deviation")
+            self.assertIsNotNone(requirements[identifier]["evidence_gap"])
+        self.assertIn("identity-only", requirements["SEC-009"]["evidence_gap"]["detail"])
+        findings = {item["id"]: item for item in self.canonical["findings"]}
+        self.assertEqual(findings["F-014"]["status"], "open")
+        self.assertEqual(findings["F-015"]["status"], "open")
 
     def test_review_seed_and_conformance_spec_locator_are_checkout_safe(self) -> None:
         review_seed = self.canonical["baseline"]["review_seed"]
@@ -607,9 +643,12 @@ class ConformanceLedgerTests(unittest.TestCase):
         self.assert_invalid(broken_mapping, "has broken requirement 'APP-999'")
 
         closed = copy.deepcopy(self.canonical)
-        closed["follow_ups"][0]["status"] = "closed"
+        closed_follow_up = next(
+            item for item in closed["follow_ups"] if item["status"] == "open"
+        )
+        closed_follow_up["status"] = "closed"
         self.assert_invalid(closed, ".status_reason must be non-blank")
-        closed["follow_ups"][0]["status_reason"] = "Closed by the linked issue."
+        closed_follow_up["status_reason"] = "Closed by the linked issue."
         self.assertEqual(ledger.validate_ledger(closed, ROOT), [])
         self.assertIn("Closed by the linked issue.", ledger.render_markdown(closed))
 

@@ -6,21 +6,20 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Pipelined async Modbus client"
 readme = "README.md"
 
 [dependencies]
-rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.1.1" }
-rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.1.1" }
-rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.1.1" }
-rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.1.1" }
+rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0" }
+rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.2.0" }
+rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.2.0" }
+rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.2.0" }
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 bytes = "1"
 thiserror = "2"
-parking_lot = "0.12"
+parking_lot = "0.13"
 tracing = { version = "0.1.44", features = ["attributes"] }
 
 [features]
@@ -28,7 +27,7 @@ default = ["tcp"]
 tcp = []
 
 [dev-dependencies]
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 bytes = "1"
 rusty-modbus-types = { path = "../rusty-modbus-types" }
 zerocopy = "0.8"

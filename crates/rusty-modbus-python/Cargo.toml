@@ -2,13 +2,12 @@
 
 [package]
 name = "rusty-modbus-python"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
-rust-version = "1.95"
-license = "MIT"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
 authors = ["Justin Scott <jscott3201@gmail.com>"]
 repository = "https://github.com/jscott3201/rusty-modbus"
-homepage = "https://github.com/jscott3201/rusty-modbus"
 description = "Python bindings for the rusty-modbus client"
 publish = false
 
@@ -23,7 +22,7 @@ rusty-modbus-tcp = { path = "../rusty-modbus-tcp" }
 rusty-modbus-tls = { path = "../rusty-modbus-tls" }
 rusty-modbus-types = { path = "../rusty-modbus-types" }
 rusty-modbus-frame = { path = "../rusty-modbus-frame" }
-pyo3 = { version = "0.29.2", features = ["extension-module"] }
-pyo3-async-runtimes = { version = "0.29.0", features = ["tokio-runtime"] }
+pyo3 = { version = "0.30", features = ["extension-module"] }
+pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 bytes = "1"

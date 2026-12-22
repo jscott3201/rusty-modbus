@@ -1,5 +1,6 @@
 //! Data store abstraction for the four Modbus data tables, plus optional
-//! file-record, FIFO-queue, and serial-line-diagnostic capabilities.
+//! compound-register, file-record, FIFO-queue, serial-line-diagnostic, and
+//! custom-function capabilities.
 
 mod bits;
 pub mod memory;
@@ -8,7 +9,7 @@ use std::future::Future;
 
 use rusty_modbus_types::{
     DiagnosticSubFunction, ExceptionCode, MAX_FIFO_VALUES, MAX_PDU_SIZE, MAX_READ_COILS,
-    MAX_READ_DISCRETE_INPUTS, MAX_READ_REGISTERS, MAX_WRITE_COILS, MAX_WRITE_REGISTERS,
+    MAX_READ_DISCRETE_INPUTS, MAX_READ_REGISTERS, MAX_WRITE_COILS, MAX_WRITE_REGISTERS, UnitId,
 };
 
 pub(crate) const MAX_FILE_RECORD_REGISTERS: usize = 122;
@@ -78,7 +79,7 @@ pub(crate) fn unpack_register_values_be(
     }
     for (slot, chunk) in out
         .iter_mut()
-        .zip(value_bytes.chunks_exact(2))
+        .zip(value_bytes.as_chunks::<2>().0)
         .take(quantity)
     {
         *slot = u16::from_be_bytes([chunk[0], chunk[1]]);
@@ -136,7 +137,12 @@ pub(crate) fn pack_registers_be(registers: &[u16], out: &mut [u8]) -> Result<(),
     if out.len() < byte_count {
         return Err(ExceptionCode::IllegalDataValue);
     }
-    for (chunk, &value) in out[..byte_count].chunks_exact_mut(2).zip(registers) {
+    for (chunk, &value) in out[..byte_count]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(registers)
+    {
         chunk.copy_from_slice(&value.to_be_bytes());
     }
     Ok(())
@@ -151,11 +157,11 @@ pub(crate) fn pack_registers_be(registers: &[u16], out: &mut [u8]) -> Result<(),
 /// Read methods take `&mut [T]` buffers to avoid heap allocation per request.
 ///
 /// The eight methods covering the four core data tables (coils, discrete inputs,
-/// holding/input registers) are **required**. The remaining methods — file
-/// records, FIFO queues, and the serial-line diagnostics family — are
-/// **optional**: each has a default body returning the spec-correct exception
-/// for an unsupported capability, so existing implementations keep compiling and
-/// only override the capabilities they actually serve.
+/// holding/input registers) are **required**. Atomic compound operations, file
+/// records, FIFO queues, the serial-line diagnostics family, and non-standard
+/// function codes are **optional**. Existing implementations keep compiling and
+/// opt into only the capabilities they can implement with the documented
+/// semantics.
 pub trait DataStore: Send + Sync {
     // ── Coils (read-write bits) ────────────────────────────────────
 
@@ -326,6 +332,64 @@ pub trait DataStore: Send + Sync {
         }
     }
 
+    // ── Atomic compound register operations (FC 0x16 / 0x17) ───────
+
+    /// Apply an FC 0x16 mask to one holding register as one atomic operation.
+    ///
+    /// Implementations must read the current value, apply
+    /// `(current & and_mask) | (or_mask & !and_mask)`, and commit the result in
+    /// one linearized operation. The default returns
+    /// [`ExceptionCode::IllegalFunction`] without calling any ordinary
+    /// holding-register method.
+    ///
+    /// The store owns cancellation and transaction semantics. A successful
+    /// commit is not rolled back if response delivery later fails.
+    fn atomic_mask_write_register(
+        &self,
+        address: u16,
+        and_mask: u16,
+        or_mask: u16,
+    ) -> impl Future<Output = Result<(), ExceptionCode>> + Send {
+        async move {
+            let _ = (address, and_mask, or_mask);
+            Err(ExceptionCode::IllegalFunction)
+        }
+    }
+
+    /// Apply the FC 0x17 write and encode its post-write read as one atomic operation.
+    ///
+    /// `write_values` and `out` use big-endian Modbus wire order. On success,
+    /// the method returns the number of registers encoded in `out`; it must equal
+    /// `read_quantity`. Implementations must validate both ranges and all buffer
+    /// sizes before mutation so output packing cannot fail after commit. Overlap
+    /// is valid, and the read must observe the write from this operation.
+    ///
+    /// The default returns [`ExceptionCode::IllegalFunction`] without calling
+    /// ordinary read or write methods. The store owns cancellation and transaction
+    /// semantics; a successful commit is not rolled back if response delivery
+    /// later fails.
+    fn atomic_read_write_registers_be(
+        &self,
+        read_address: u16,
+        read_quantity: u16,
+        write_address: u16,
+        write_quantity: u16,
+        write_values: &[u8],
+        out: &mut [u8],
+    ) -> impl Future<Output = Result<usize, ExceptionCode>> + Send {
+        async move {
+            let _ = (
+                read_address,
+                read_quantity,
+                write_address,
+                write_quantity,
+                write_values,
+                out,
+            );
+            Err(ExceptionCode::IllegalFunction)
+        }
+    }
+
     // ── Input Registers (read-only words) ──────────────────────────
 
     /// Read input registers into `buf`.
@@ -357,6 +421,42 @@ pub trait DataStore: Send + Sync {
             }
             pack_registers_be(&values[..count], out)?;
             Ok(count)
+        }
+    }
+
+    // ── Non-standard function codes — optional capability ──────────
+
+    /// Handle one decoded non-standard function-code request.
+    ///
+    /// `unit_id` is the request Unit Identifier, and `function_code` is the raw
+    /// non-standard code from that request.
+    ///
+    /// `request_data` excludes the function-code byte and contains at most
+    /// `MAX_PDU_SIZE - 1` bytes. `response_data` is exactly
+    /// `MAX_PDU_SIZE - 1` bytes and carries only vendor response data. Write the
+    /// response bytes at the start of that buffer and return their initialized
+    /// length. The server prepends `function_code`; `Ok(0)` therefore produces a
+    /// one-byte response PDU.
+    ///
+    /// A returned length above the buffer size becomes
+    /// [`ExceptionCode::ServerDeviceFailure`]. Returning `Err(code)` produces a
+    /// standard exception response for `function_code`. Broadcast and standard
+    /// function requests do not call this method. The default returns
+    /// [`ExceptionCode::IllegalFunction`].
+    ///
+    /// Implementations are trusted in-process code. Panics and cancellation
+    /// follow the same connection lifecycle as other [`DataStore`] methods; the
+    /// server does not add isolation or a timeout around this call.
+    fn handle_custom_function(
+        &self,
+        unit_id: UnitId,
+        function_code: u8,
+        request_data: &[u8],
+        response_data: &mut [u8],
+    ) -> impl Future<Output = Result<usize, ExceptionCode>> + Send {
+        async move {
+            let _ = (unit_id, function_code, request_data, response_data);
+            Err(ExceptionCode::IllegalFunction)
         }
     }
 
@@ -409,6 +509,11 @@ pub trait DataStore: Send + Sync {
 
     /// Write `values` to `record_number` in file `file_number` (Spec V1.1b3 §6.15).
     ///
+    /// The handler validates every subrequest before the first call, then calls
+    /// this method once per group. Backend failure, cancellation, or concurrent
+    /// access can leave earlier groups committed; the handler does not provide
+    /// rollback or a transaction spanning groups.
+    ///
     /// The default returns [`ExceptionCode::IllegalFunction`].
     fn write_file_record(
         &self,
@@ -440,7 +545,9 @@ pub trait DataStore: Send + Sync {
                 return Err(ExceptionCode::IllegalDataValue);
             }
             let values: Vec<u16> = value_bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
                 .collect();
             self.write_file_record(file_number, record_number, &values)

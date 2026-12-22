@@ -8,10 +8,11 @@ use rusty_modbus_types::{Address, CoilValue, FunctionCode, Quantity, UnitId};
 
 use rusty_modbus_tcp::transport::TransportSink;
 
-use crate::client::ModbusClient;
+use crate::client::{ModbusClient, RequestKind};
 use crate::error::ClientError;
 use crate::methods::{
     MAX_WRITE_MULTIPLE_COILS, checked_byte_count_len, checked_quantity_len, encode_request,
+    validate_bit_response_shape,
 };
 
 impl<S: TransportSink + Send + 'static> ModbusClient<S> {
@@ -38,21 +39,21 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         let len = encode_request(&req, &mut buf)?;
 
         let response = self
-            .send_with_retry(unit_id, FunctionCode::ReadCoils, &buf[..len])
+            .send_with_retry(
+                unit_id,
+                FunctionCode::ReadCoils,
+                &buf[..len],
+                RequestKind::ReplaySafe,
+            )
             .await?;
 
-        match response {
+        let result = match response {
             OwnedResponsePdu::ReadCoils(rc) => {
-                // Guard against a server returning fewer bytes than the
-                // requested quantity needs: `coil(i)` indexes the bit buffer
-                // unchecked, so a short response would otherwise panic.
-                let needed = (quantity as usize).div_ceil(8);
-                if usize::from(rc.byte_count) < needed {
-                    return Err(ClientError::ShortResponse {
-                        expected: needed,
-                        actual: usize::from(rc.byte_count),
-                    });
-                }
+                self.finish_typed_response(validate_bit_response_shape(
+                    FunctionCode::ReadCoils.code(),
+                    quantity,
+                    &rc.coil_status,
+                ))?;
                 let mut coils = Vec::with_capacity(quantity as usize);
                 for i in 0..quantity as usize {
                     coils.push(rc.coil(i));
@@ -63,7 +64,8 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
             _ => Err(ClientError::Codec(
                 rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
             )),
-        }
+        };
+        self.finish_typed_response(result)
     }
 
     /// Read discrete inputs (FC 0x02).
@@ -89,20 +91,21 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         let len = encode_request(&req, &mut buf)?;
 
         let response = self
-            .send_with_retry(unit_id, FunctionCode::ReadDiscreteInputs, &buf[..len])
+            .send_with_retry(
+                unit_id,
+                FunctionCode::ReadDiscreteInputs,
+                &buf[..len],
+                RequestKind::ReplaySafe,
+            )
             .await?;
 
-        match response {
+        let result = match response {
             OwnedResponsePdu::ReadDiscreteInputs(rd) => {
-                // Guard against a short response (see `read_coils`): `coil(i)`
-                // indexes the bit buffer unchecked.
-                let needed = (quantity as usize).div_ceil(8);
-                if usize::from(rd.byte_count) < needed {
-                    return Err(ClientError::ShortResponse {
-                        expected: needed,
-                        actual: usize::from(rd.byte_count),
-                    });
-                }
+                self.finish_typed_response(validate_bit_response_shape(
+                    FunctionCode::ReadDiscreteInputs.code(),
+                    quantity,
+                    &rd.input_status,
+                ))?;
                 let mut inputs = Vec::with_capacity(quantity as usize);
                 for i in 0..quantity as usize {
                     inputs.push(rd.coil(i));
@@ -113,7 +116,8 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
             _ => Err(ClientError::Codec(
                 rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
             )),
-        }
+        };
+        self.finish_typed_response(result)
     }
 
     /// Write a single coil (FC 0x05).
@@ -139,19 +143,25 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         }
 
         let response = self
-            .send_with_retry(unit_id, FunctionCode::WriteSingleCoil, &buf[..len])
+            .send_with_retry(
+                unit_id,
+                FunctionCode::WriteSingleCoil,
+                &buf[..len],
+                RequestKind::Mutating,
+            )
             .await?;
 
-        match response {
+        let result = match response {
             OwnedResponsePdu::WriteSingleCoil(resp) => {
-                expect_echo("address", address, resp.address.0)?;
+                self.finish_typed_response(expect_echo("address", address, resp.address.0))?;
                 expect_echo("value", req.value.to_wire(), resp.value.to_wire())
             }
             OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
             _ => Err(ClientError::Codec(
                 rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
             )),
-        }
+        };
+        self.finish_typed_response(result)
     }
 
     /// Write multiple coils (FC 0x0F).
@@ -190,19 +200,25 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         }
 
         let response = self
-            .send_with_retry(unit_id, FunctionCode::WriteMultipleCoils, &buf[..len])
+            .send_with_retry(
+                unit_id,
+                FunctionCode::WriteMultipleCoils,
+                &buf[..len],
+                RequestKind::Mutating,
+            )
             .await?;
 
-        match response {
+        let result = match response {
             OwnedResponsePdu::WriteMultipleCoils(resp) => {
-                expect_echo("address", address, resp.address.0)?;
+                self.finish_typed_response(expect_echo("address", address, resp.address.0))?;
                 expect_echo("quantity", quantity, resp.quantity.0)
             }
             OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
             _ => Err(ClientError::Codec(
                 rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
             )),
-        }
+        };
+        self.finish_typed_response(result)
     }
 }
 

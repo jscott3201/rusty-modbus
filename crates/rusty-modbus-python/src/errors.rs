@@ -1,6 +1,7 @@
 //! Python exception types for Modbus errors.
 
 use pyo3::create_exception;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rusty_modbus_client::ClientError;
 use rusty_modbus_server::ServerError;
@@ -108,6 +109,9 @@ pub fn client_error_to_pyerr(err: ClientError) -> PyErr {
         ClientError::TransactionConflict(id) => {
             ModbusError::new_err(format!("transaction conflict: {:?}", id))
         }
+        ClientError::UnexpectedResponseUnitId { expected, got } => ModbusError::new_err(format!(
+            "unexpected response unit ID: expected 0x{expected:02X}, got 0x{got:02X}"
+        )),
         ClientError::UnexpectedResponse { expected, got } => ModbusError::new_err(format!(
             "unexpected response function code: expected 0x{expected:02X}, got 0x{got:02X}"
         )),
@@ -121,6 +125,25 @@ pub fn client_error_to_pyerr(err: ClientError) -> PyErr {
         ClientError::ShortResponse { expected, actual } => ModbusError::new_err(format!(
             "short response: need {expected} data bytes for the request, got {actual}"
         )),
+        ClientError::UnexpectedResponseLength {
+            function_code,
+            expected,
+            actual,
+        } => ModbusError::new_err(format!(
+            "unexpected response length for function 0x{function_code:02X}: expected {expected} data bytes, got {actual}"
+        )),
+        ClientError::UnexpectedResponsePadding {
+            function_code,
+            invalid_mask,
+            actual,
+        } => ModbusError::new_err(format!(
+            "unexpected response padding for function 0x{function_code:02X}: byte 0x{actual:02X} sets bits selected by 0x{invalid_mask:02X}"
+        )),
+        ClientError::UnexpectedFileRecordSubResponseCount { expected, actual } => {
+            ModbusError::new_err(format!(
+                "unexpected FC14 Read File Record response-group count: expected {expected}, got {actual}"
+            ))
+        }
         ClientError::InvalidDeviceIdentificationContinuation {
             previous_object_id,
             next_object_id,
@@ -136,6 +159,7 @@ pub fn client_error_to_pyerr(err: ClientError) -> PyErr {
 /// Convert a `ServerError` into the appropriate Python exception.
 pub fn server_error_to_pyerr(err: ServerError) -> PyErr {
     match err {
+        ServerError::InvalidConfig(e) => PyValueError::new_err(e.to_string()),
         ServerError::Bind(e) => ConnectionError::new_err(format!("bind failed: {e}")),
         ServerError::Transport(e) => ConnectionError::new_err(format!("transport error: {e}")),
         ServerError::AlreadyRunning => ModbusError::new_err("server is already running"),

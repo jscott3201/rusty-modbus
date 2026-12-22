@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Sequence
-from typing import Protocol
+from typing import Literal, Protocol, final
 
 _ByteLike = bytes | bytearray | Sequence[int]
 
@@ -30,6 +30,7 @@ __all__ = [
     "ModbusClient",
     "SyncModbusClient",
     "ServerConfig",
+    "ServerMetrics",
     "StoreConfig",
     "InMemoryStore",
     "ModbusServer",
@@ -110,6 +111,8 @@ class ClientConfig:
     def max_in_flight(self) -> int: ...
     @property
     def retry(self) -> RetryConfig | None: ...
+    @property
+    def shutdown_timeout_secs(self) -> float: ...
 
     def __init__(
         self,
@@ -117,6 +120,7 @@ class ClientConfig:
         timeout_secs: float = 5.0,
         max_in_flight: int = 16,
         retry: RetryConfig | None = None,
+        shutdown_timeout_secs: float = 10.0,
     ) -> None: ...
     def __repr__(self) -> str: ...
 
@@ -201,6 +205,25 @@ class StoreConfig:
     ) -> None: ...
     def __repr__(self) -> str: ...
 
+@final
+class ServerMetrics:
+    """Immutable server counter snapshot."""
+
+    @property
+    def active_connections(self) -> int: ...
+    @property
+    def active_requests(self) -> int: ...
+    @property
+    def accepted_connections(self) -> int: ...
+    @property
+    def access_denied_connections(self) -> int: ...
+    @property
+    def connection_limit_rejections(self) -> int: ...
+    @property
+    def accept_errors(self) -> int: ...
+
+    def __repr__(self) -> str: ...
+
 # -- Types --------------------------------------------------------------------
 
 class DeviceIdentification:
@@ -228,6 +251,20 @@ class DataStore(Protocol):
     def write_register(self, address: int, value: int) -> None: ...
     def write_registers(self, address: int, values: Sequence[int]) -> None: ...
     def read_input_registers(self, address: int, quantity: int) -> Sequence[int]: ...
+
+class AtomicCompoundDataStore(DataStore, Protocol):
+    """Optional atomic FC 0x16/0x17 callbacks for Python-backed stores."""
+
+    def atomic_mask_write_register(
+        self, address: int, and_mask: int, or_mask: int
+    ) -> None: ...
+    def atomic_read_write_registers(
+        self,
+        read_address: int,
+        read_quantity: int,
+        write_address: int,
+        write_values: Sequence[int],
+    ) -> Sequence[int]: ...
 
 class FileRecordDataStore(DataStore, Protocol):
     """Optional FC 0x14/0x15 callbacks for Python-backed stores."""
@@ -285,8 +322,12 @@ class ModbusServer:
         """Local address the server is bound to."""
         ...
 
-    def stop(self) -> None:
-        """Stop accepting new connections."""
+    def stop(self) -> Literal["drained", "forced"]:
+        """Stop admission and return the stable shutdown outcome."""
+        ...
+
+    def metrics(self) -> ServerMetrics:
+        """Return an immutable snapshot of server counters."""
         ...
 
     def __enter__(self) -> ModbusServer: ...
@@ -331,6 +372,10 @@ class ModbusClient:
 
     def shutdown(self) -> Awaitable[None]:
         """Gracefully shut down the client."""
+        ...
+
+    def abort(self) -> None:
+        """Immediately cancel client work without waiting."""
         ...
 
     async def __aenter__(self) -> ModbusClient: ...
@@ -474,6 +519,10 @@ class SyncModbusClient:
 
     def shutdown(self) -> None:
         """Gracefully shut down the client."""
+        ...
+
+    def abort(self) -> None:
+        """Immediately cancel client work without waiting."""
         ...
 
     def __enter__(self) -> SyncModbusClient: ...

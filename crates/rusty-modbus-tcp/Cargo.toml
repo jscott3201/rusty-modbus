@@ -6,16 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Modbus/TCP transport — split sink/stream traits and TCP implementation"
 readme = "README.md"
 
 [dependencies]
-rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.1.1" }
-rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.1.1" }
-rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.1.1" }
+rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0" }
+rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.2.0" }
+rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.2.0" }
 tokio = { version = "1", features = ["net", "rt", "time", "macros", "io-util"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 bytes = "1"

@@ -8,9 +8,12 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use rusty_modbus_server::{
     CommEventLog, DataStore, InMemoryStore as RustInMemoryStore, ModbusServer as RustModbusServer,
-    ServerConfig as RustServerConfig, StoreConfig as RustStoreConfig, StoreError,
+    ServerConfig as RustServerConfig, ServerMetrics as RustServerMetrics,
+    ShutdownOutcome as RustShutdownOutcome, StoreConfig as RustStoreConfig, StoreError,
 };
-use rusty_modbus_types::{DiagnosticSubFunction, ExceptionCode, UnitId};
+use rusty_modbus_types::{
+    DiagnosticSubFunction, ExceptionCode, MAX_RW_READ_REGISTERS, MAX_RW_WRITE_REGISTERS, UnitId,
+};
 use tokio::runtime::Runtime;
 
 use crate::errors;
@@ -57,11 +60,14 @@ impl ServerConfig {
         if max_transactions == 0 {
             return Err(PyValueError::new_err("max_transactions must be >= 1"));
         }
-        if shutdown_timeout_secs <= 0.0 {
+        if !shutdown_timeout_secs.is_finite() || shutdown_timeout_secs <= 0.0 {
             return Err(PyValueError::new_err(
-                "shutdown_timeout_secs must be positive",
+                "shutdown_timeout_secs must be finite and positive",
             ));
         }
+        Duration::try_from_secs_f64(shutdown_timeout_secs).map_err(|error| {
+            PyValueError::new_err(format!("shutdown_timeout_secs is out of range: {error}"))
+        })?;
         Ok(Self {
             listen_addr,
             unit_id,
@@ -91,14 +97,64 @@ impl ServerConfig {
             .parse::<SocketAddr>()
             .map_err(|e| PyValueError::new_err(format!("invalid listen_addr: {e}")))?;
 
+        let shutdown_timeout = Duration::try_from_secs_f64(self.shutdown_timeout_secs)
+            .map_err(|error| PyValueError::new_err(format!("invalid shutdown timeout: {error}")))?;
+
         Ok(RustServerConfig {
             listen_addr,
             unit_id: UnitId(self.unit_id),
             max_connections: self.max_connections,
             max_transactions: self.max_transactions,
-            shutdown_timeout: Duration::from_secs_f64(self.shutdown_timeout_secs),
+            shutdown_timeout,
             ..RustServerConfig::default()
         })
+    }
+}
+
+/// Immutable server counter snapshot.
+#[pyclass(frozen, module = "rusty_modbus")]
+#[derive(Debug, Clone, Copy)]
+pub struct ServerMetrics {
+    #[pyo3(get)]
+    pub active_connections: usize,
+    #[pyo3(get)]
+    pub active_requests: usize,
+    #[pyo3(get)]
+    pub accepted_connections: usize,
+    #[pyo3(get)]
+    pub access_denied_connections: usize,
+    #[pyo3(get)]
+    pub connection_limit_rejections: usize,
+    #[pyo3(get)]
+    pub accept_errors: usize,
+}
+
+impl From<RustServerMetrics> for ServerMetrics {
+    fn from(metrics: RustServerMetrics) -> Self {
+        Self {
+            active_connections: metrics.active_connections,
+            active_requests: metrics.active_requests,
+            accepted_connections: metrics.accepted_connections,
+            access_denied_connections: metrics.access_denied_connections,
+            connection_limit_rejections: metrics.connection_limit_rejections,
+            accept_errors: metrics.accept_errors,
+        }
+    }
+}
+
+#[pymethods]
+impl ServerMetrics {
+    fn __repr__(&self) -> String {
+        format!(
+            "ServerMetrics(active_connections={}, active_requests={}, accepted_connections={}, \
+             access_denied_connections={}, connection_limit_rejections={}, accept_errors={})",
+            self.active_connections,
+            self.active_requests,
+            self.accepted_connections,
+            self.access_denied_connections,
+            self.connection_limit_rejections,
+            self.accept_errors,
+        )
     }
 }
 
@@ -351,6 +407,64 @@ impl DataStore for PyDataStore {
         })
     }
 
+    async fn atomic_mask_write_register(
+        &self,
+        address: u16,
+        and_mask: u16,
+        or_mask: u16,
+    ) -> Result<(), ExceptionCode> {
+        Python::attach(|py| {
+            let obj = self.obj.bind(py);
+            if !has_method(obj, "atomic_mask_write_register")? {
+                return Err(ExceptionCode::IllegalFunction);
+            }
+            obj.call_method1("atomic_mask_write_register", (address, and_mask, or_mask))
+                .map(|_| ())
+                .map_err(|err| errors::pyerr_to_exception_code(py, err))
+        })
+    }
+
+    async fn atomic_read_write_registers_be(
+        &self,
+        read_address: u16,
+        read_quantity: u16,
+        write_address: u16,
+        write_quantity: u16,
+        write_values: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, ExceptionCode> {
+        let (read_count, write_count) =
+            validate_atomic_read_write_buffers(read_quantity, write_quantity, write_values, out)?;
+        let write_values: Vec<u16> = write_values
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
+            .collect();
+        debug_assert_eq!(write_values.len(), write_count);
+
+        let values = Python::attach(|py| {
+            let obj = self.obj.bind(py);
+            if !has_method(obj, "atomic_read_write_registers")? {
+                return Err(ExceptionCode::IllegalFunction);
+            }
+            obj.call_method1(
+                "atomic_read_write_registers",
+                (read_address, read_quantity, write_address, write_values),
+            )
+            .and_then(|result| result.extract::<Vec<u16>>())
+            .map_err(|err| errors::pyerr_to_exception_code(py, err))
+        })?;
+
+        if values.len() != read_count {
+            return Err(ExceptionCode::ServerDeviceFailure);
+        }
+        for (chunk, value) in out.as_chunks_mut::<2>().0.iter_mut().zip(values) {
+            chunk.copy_from_slice(&value.to_be_bytes());
+        }
+        Ok(read_count)
+    }
+
     async fn read_input_registers(
         &self,
         address: u16,
@@ -563,11 +677,20 @@ impl ModbusServer {
         self.local_socket_addr().to_string()
     }
 
-    /// Stop accepting new connections.
-    fn stop(&self) {
-        match &self.inner {
+    /// Drain admitted requests or force cancellation at the configured deadline.
+    fn stop(&self, py: Python<'_>) -> &'static str {
+        let outcome = py.detach(|| match &self.inner {
             ServerInner::Memory(server) => self.runtime.block_on(server.stop()),
             ServerInner::Python(server) => self.runtime.block_on(server.stop()),
+        });
+        shutdown_outcome_name(outcome)
+    }
+
+    /// Return an immutable snapshot of server counters.
+    fn metrics(&self) -> ServerMetrics {
+        match &self.inner {
+            ServerInner::Memory(server) => server.metrics().into(),
+            ServerInner::Python(server) => server.metrics().into(),
         }
     }
 
@@ -579,16 +702,24 @@ impl ModbusServer {
     /// Sync context manager — exit (calls stop).
     fn __exit__(
         &self,
+        py: Python<'_>,
         _exc_type: &Bound<'_, PyAny>,
         _exc_val: &Bound<'_, PyAny>,
         _exc_tb: &Bound<'_, PyAny>,
     ) -> bool {
-        self.stop();
+        self.stop(py);
         false
     }
 
     fn __repr__(&self) -> String {
         format!("ModbusServer(local_addr='{}')", self.local_addr())
+    }
+}
+
+fn shutdown_outcome_name(outcome: RustShutdownOutcome) -> &'static str {
+    match outcome {
+        RustShutdownOutcome::Drained => "drained",
+        RustShutdownOutcome::Forced => "forced",
     }
 }
 
@@ -660,6 +791,28 @@ fn store_error_to_pyerr(err: StoreError) -> PyErr {
 fn has_method(obj: &Bound<'_, PyAny>, method: &str) -> Result<bool, ExceptionCode> {
     obj.hasattr(method)
         .map_err(|err| errors::pyerr_to_exception_code(obj.py(), err))
+}
+
+fn validate_atomic_read_write_buffers(
+    read_quantity: u16,
+    write_quantity: u16,
+    write_values: &[u8],
+    out: &[u8],
+) -> Result<(usize, usize), ExceptionCode> {
+    if read_quantity == 0
+        || read_quantity > MAX_RW_READ_REGISTERS
+        || write_quantity == 0
+        || write_quantity > MAX_RW_WRITE_REGISTERS
+    {
+        return Err(ExceptionCode::IllegalDataValue);
+    }
+
+    let read_count = usize::from(read_quantity);
+    let write_count = usize::from(write_quantity);
+    if write_values.len() != write_count * 2 || out.len() < read_count * 2 {
+        return Err(ExceptionCode::IllegalDataValue);
+    }
+    Ok((read_count, write_count))
 }
 
 fn copy_returned_values<T: Copy>(

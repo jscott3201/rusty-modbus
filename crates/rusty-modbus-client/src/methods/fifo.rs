@@ -6,7 +6,7 @@ use rusty_modbus_types::{Address, FunctionCode, UnitId};
 
 use rusty_modbus_tcp::transport::TransportSink;
 
-use crate::client::ModbusClient;
+use crate::client::{ModbusClient, RequestKind};
 use crate::error::ClientError;
 use crate::methods::encode_request;
 
@@ -36,19 +36,27 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         let len = encode_request(&req, &mut buf)?;
 
         let response = self
-            .send_with_retry(unit_id, FunctionCode::ReadFifoQueue, &buf[..len])
+            .send_with_retry(
+                unit_id,
+                FunctionCode::ReadFifoQueue,
+                &buf[..len],
+                RequestKind::ReplaySafe,
+            )
             .await?;
 
-        match response {
+        let result = match response {
             OwnedResponsePdu::ReadFifoQueue(fifo) => Ok(fifo
                 .fifo_values
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_be_bytes([c[0], c[1]]))
                 .collect()),
             OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
             _ => Err(ClientError::Codec(
                 rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
             )),
-        }
+        };
+        self.finish_typed_response(result)
     }
 }

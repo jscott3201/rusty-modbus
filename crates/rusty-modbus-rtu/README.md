@@ -2,6 +2,11 @@
 
 Modbus RTU transport — serial and RTU-over-TCP
 
+> [!WARNING]
+> **Not ready for live equipment.** After a timeout, a client can return the late
+> answer as the result of the next request. See the
+> [project README](https://github.com/jscott3201/rusty-modbus#readme).
+
 ## Physical serial configuration
 
 `RtuConfig` retains the original 9600/8N1 default, and
@@ -35,6 +40,20 @@ Enable the crate's `serial` feature for physical ports. Through the
 `rusty-modbus` facade, use `rtu-serial`; the smaller `rtu` feature does not pull
 in `tokio-serial`.
 
+## RTU-over-TCP framing
+
+`RtuOverTcpTransport::connect` retains compatibility first-valid-CRC-prefix
+framing. Use `connect_with_framing_policy` with `FunctionAwareStrict` to derive
+one incoming response boundary for supported standard forms. Strict mode is
+direction-aware, length-only framing: PDU semantic validation remains in the
+codec/client layers. Decoder errors terminate the connection and do not trigger
+byte discard or resynchronization. The facade re-exports the policy, direction,
+and configured codec types through `rusty_modbus::rtu` when the `rtu`/`rtu-tcp`
+feature is enabled.
+
+RTU-over-TCP remains a project extension, not Modbus/TCP or physical RTU. See
+[ADR 0004](../../docs/adr/0004-rtu-over-tcp-framing-policy.md).
+
 The [physical RTU client](../../docs/conformance/ledger.md#profile-physical-rtu-client)
 retains listed receive-framing and legacy compatibility deviations. A first-party
 [physical RTU responder](../../docs/conformance/ledger.md#profile-physical-rtu-responder)
@@ -48,4 +67,5 @@ which has no physical-line or MBAP claim.
 
 ## License
 
-Licensed under the [MIT license](LICENSE). MSRV: Rust 1.95.
+Licensed under either the [MIT license](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option. MSRV: Rust 1.100.

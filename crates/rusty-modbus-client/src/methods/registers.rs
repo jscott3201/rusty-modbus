@@ -10,11 +10,11 @@ use rusty_modbus_types::{Address, FunctionCode, Quantity, UnitId};
 
 use rusty_modbus_tcp::transport::TransportSink;
 
-use crate::client::ModbusClient;
+use crate::client::{ModbusClient, RequestKind};
 use crate::error::ClientError;
 use crate::methods::{
     MAX_READ_WRITE_MULTIPLE_WRITE_REGISTERS, MAX_WRITE_MULTIPLE_REGISTERS, checked_byte_count_len,
-    checked_quantity_len, encode_request,
+    checked_quantity_len, encode_request, validate_register_response_shape,
 };
 
 impl<S: TransportSink + Send + 'static> ModbusClient<S> {
@@ -41,25 +41,29 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         let len = encode_request(&req, &mut buf)?;
 
         let response = self
-            .send_with_retry(unit_id, FunctionCode::ReadHoldingRegisters, &buf[..len])
+            .send_with_retry(
+                unit_id,
+                FunctionCode::ReadHoldingRegisters,
+                &buf[..len],
+                RequestKind::ReplaySafe,
+            )
             .await?;
 
-        match response {
+        let result = match response {
             OwnedResponsePdu::ReadHoldingRegisters(rhr) => {
-                let needed = quantity as usize * 2;
-                if usize::from(rhr.byte_count) < needed {
-                    return Err(ClientError::ShortResponse {
-                        expected: needed,
-                        actual: usize::from(rhr.byte_count),
-                    });
-                }
-                Ok(rhr.registers().take(quantity as usize).collect())
+                self.finish_typed_response(validate_register_response_shape(
+                    FunctionCode::ReadHoldingRegisters.code(),
+                    quantity,
+                    &rhr.register_data,
+                ))?;
+                Ok(rhr.registers().collect())
             }
             OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
             _ => Err(ClientError::Codec(
                 rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
             )),
-        }
+        };
+        self.finish_typed_response(result)
     }
 
     /// Read holding registers returning raw bytes (FC 0x03, zero-copy variant).
@@ -85,25 +89,29 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         let len = encode_request(&req, &mut buf)?;
 
         let response = self
-            .send_with_retry(unit_id, FunctionCode::ReadHoldingRegisters, &buf[..len])
+            .send_with_retry(
+                unit_id,
+                FunctionCode::ReadHoldingRegisters,
+                &buf[..len],
+                RequestKind::ReplaySafe,
+            )
             .await?;
 
-        match response {
+        let result = match response {
             OwnedResponsePdu::ReadHoldingRegisters(rhr) => {
-                let needed = quantity as usize * 2;
-                if usize::from(rhr.byte_count) < needed {
-                    return Err(ClientError::ShortResponse {
-                        expected: needed,
-                        actual: usize::from(rhr.byte_count),
-                    });
-                }
-                Ok(Bytes::copy_from_slice(rhr.raw()))
+                self.finish_typed_response(validate_register_response_shape(
+                    FunctionCode::ReadHoldingRegisters.code(),
+                    quantity,
+                    &rhr.register_data,
+                ))?;
+                Ok(rhr.register_data)
             }
             OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
             _ => Err(ClientError::Codec(
                 rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
             )),
-        }
+        };
+        self.finish_typed_response(result)
     }
 
     /// Read input registers (FC 0x04).
@@ -129,25 +137,29 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         let len = encode_request(&req, &mut buf)?;
 
         let response = self
-            .send_with_retry(unit_id, FunctionCode::ReadInputRegisters, &buf[..len])
+            .send_with_retry(
+                unit_id,
+                FunctionCode::ReadInputRegisters,
+                &buf[..len],
+                RequestKind::ReplaySafe,
+            )
             .await?;
 
-        match response {
+        let result = match response {
             OwnedResponsePdu::ReadInputRegisters(rir) => {
-                let needed = quantity as usize * 2;
-                if usize::from(rir.byte_count) < needed {
-                    return Err(ClientError::ShortResponse {
-                        expected: needed,
-                        actual: usize::from(rir.byte_count),
-                    });
-                }
-                Ok(rir.registers().take(quantity as usize).collect())
+                self.finish_typed_response(validate_register_response_shape(
+                    FunctionCode::ReadInputRegisters.code(),
+                    quantity,
+                    &rir.register_data,
+                ))?;
+                Ok(rir.registers().collect())
             }
             OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
             _ => Err(ClientError::Codec(
                 rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
             )),
-        }
+        };
+        self.finish_typed_response(result)
     }
 
     /// Write a single register (FC 0x06).
@@ -173,19 +185,25 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         }
 
         let response = self
-            .send_with_retry(unit_id, FunctionCode::WriteSingleRegister, &buf[..len])
+            .send_with_retry(
+                unit_id,
+                FunctionCode::WriteSingleRegister,
+                &buf[..len],
+                RequestKind::Mutating,
+            )
             .await?;
 
-        match response {
+        let result = match response {
             OwnedResponsePdu::WriteSingleRegister(resp) => {
-                expect_echo("address", address, resp.address.0)?;
+                self.finish_typed_response(expect_echo("address", address, resp.address.0))?;
                 expect_echo("value", value, resp.value)
             }
             OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
             _ => Err(ClientError::Codec(
                 rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
             )),
-        }
+        };
+        self.finish_typed_response(result)
     }
 
     /// Write multiple registers (FC 0x10).
@@ -221,19 +239,25 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         }
 
         let response = self
-            .send_with_retry(unit_id, FunctionCode::WriteMultipleRegisters, &buf[..len])
+            .send_with_retry(
+                unit_id,
+                FunctionCode::WriteMultipleRegisters,
+                &buf[..len],
+                RequestKind::Mutating,
+            )
             .await?;
 
-        match response {
+        let result = match response {
             OwnedResponsePdu::WriteMultipleRegisters(resp) => {
-                expect_echo("address", address, resp.address.0)?;
+                self.finish_typed_response(expect_echo("address", address, resp.address.0))?;
                 expect_echo("quantity", quantity, resp.quantity.0)
             }
             OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
             _ => Err(ClientError::Codec(
                 rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
             )),
-        }
+        };
+        self.finish_typed_response(result)
     }
 
     /// Mask write register (FC 0x16).
@@ -261,20 +285,26 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         }
 
         let response = self
-            .send_with_retry(unit_id, FunctionCode::MaskWriteRegister, &buf[..len])
+            .send_with_retry(
+                unit_id,
+                FunctionCode::MaskWriteRegister,
+                &buf[..len],
+                RequestKind::Mutating,
+            )
             .await?;
 
-        match response {
+        let result = match response {
             OwnedResponsePdu::MaskWriteRegister(resp) => {
-                expect_echo("address", address, resp.address.0)?;
-                expect_echo("and_mask", and_mask, resp.and_mask)?;
+                self.finish_typed_response(expect_echo("address", address, resp.address.0))?;
+                self.finish_typed_response(expect_echo("and_mask", and_mask, resp.and_mask))?;
                 expect_echo("or_mask", or_mask, resp.or_mask)
             }
             OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
             _ => Err(ClientError::Codec(
                 rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
             )),
-        }
+        };
+        self.finish_typed_response(result)
     }
 
     /// Read and write multiple registers simultaneously (FC 0x17).
@@ -321,25 +351,25 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
                 unit_id,
                 FunctionCode::ReadWriteMultipleRegisters,
                 &buf[..len],
+                RequestKind::Mutating,
             )
             .await?;
 
-        match response {
+        let result = match response {
             OwnedResponsePdu::ReadWriteMultipleRegisters(rw) => {
-                let needed = read_quantity as usize * 2;
-                if usize::from(rw.byte_count) < needed {
-                    return Err(ClientError::ShortResponse {
-                        expected: needed,
-                        actual: usize::from(rw.byte_count),
-                    });
-                }
-                Ok(rw.registers().take(read_quantity as usize).collect())
+                self.finish_typed_response(validate_register_response_shape(
+                    FunctionCode::ReadWriteMultipleRegisters.code(),
+                    read_quantity,
+                    &rw.register_data,
+                ))?;
+                Ok(rw.registers().collect())
             }
             OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
             _ => Err(ClientError::Codec(
                 rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
             )),
-        }
+        };
+        self.finish_typed_response(result)
     }
 }
 

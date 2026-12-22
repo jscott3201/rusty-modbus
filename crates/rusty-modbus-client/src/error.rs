@@ -8,15 +8,24 @@ use rusty_modbus_types::TransactionId;
 /// Errors that can occur during client operations.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    /// Request timed out waiting for response.
+    /// One request attempt reached its deadline.
+    ///
+    /// For a mutating request, this error does not prove that the server did
+    /// not execute the write.
     #[error("request timed out")]
     Timeout,
 
     /// Server returned a Modbus exception.
+    ///
+    /// `Acknowledge` (`0x05`) means the server accepted the request and is still
+    /// processing it. The client returns that code here without treating it as
+    /// completed success or replaying the request.
     #[error("Modbus exception: {0:?}")]
     Exception(ExceptionResponse),
 
     /// Transport-level error (disconnect, I/O, framing).
+    ///
+    /// A send error does not prove that the transport wrote zero request bytes.
     #[error("transport error: {0}")]
     Transport(#[from] TransportError),
 
@@ -32,6 +41,16 @@ pub enum ClientError {
     /// Transaction ID collision — slot already occupied.
     #[error("transaction ID conflict: {0:?}")]
     TransactionConflict(TransactionId),
+
+    /// A Modbus/TCP response used the request's transaction ID but carried a
+    /// different Unit Identifier.
+    #[error("unexpected response unit ID: expected {expected:#04x}, got {got:#04x}")]
+    UnexpectedResponseUnitId {
+        /// Unit Identifier carried by the request.
+        expected: u8,
+        /// Unit Identifier carried by the response.
+        got: u8,
+    },
 
     /// Client is not connected.
     #[error("not connected")]
@@ -88,6 +107,44 @@ pub enum ClientError {
         /// Data bytes required to satisfy the request.
         expected: usize,
         /// Data bytes the server actually returned.
+        actual: usize,
+    },
+
+    /// The server returned more data bytes than the initiating read requested.
+    #[error(
+        "unexpected response length for function {function_code:#04x}: expected {expected} data bytes, got {actual}"
+    )]
+    UnexpectedResponseLength {
+        /// Function code of the initiating request.
+        function_code: u8,
+        /// Exact data length required by the request.
+        expected: usize,
+        /// Data bytes returned by the server.
+        actual: usize,
+    },
+
+    /// A bit-read response set high bits outside the requested quantity.
+    #[error(
+        "unexpected response padding for function {function_code:#04x}: byte {actual:#04x} sets bits selected by {invalid_mask:#04x}"
+    )]
+    UnexpectedResponsePadding {
+        /// Function code of the initiating request.
+        function_code: u8,
+        /// Mask selecting the unused high bits in the final byte.
+        invalid_mask: u8,
+        /// Final response byte containing invalid padding.
+        actual: u8,
+    },
+
+    /// A normal FC14 Read File Record response contained a different number of
+    /// response groups than the validated request contained sub-request groups.
+    #[error(
+        "unexpected FC14 Read File Record response-group count: expected {expected}, got {actual}"
+    )]
+    UnexpectedFileRecordSubResponseCount {
+        /// Number of validated request sub-groups.
+        expected: usize,
+        /// Number of normal-response groups returned by the server.
         actual: usize,
     },
 

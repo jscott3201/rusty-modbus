@@ -39,7 +39,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: short
-  FUZZ_NIGHTLY: nightly-2026-08-15
+  FUZZ_NIGHTLY: nightly-2026-09-26
   CARGO_FUZZ_VERSION: 0.13.2
 
 jobs:
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly-2026-08-15
+          toolchain: nightly-2026-09-26
           components: rust-src, rustfmt
       - name: Install pinned cargo-fuzz
         run: cargo install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
@@ -126,7 +126,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly-2026-08-15
+          toolchain: nightly-2026-09-26
           components: rust-src, rustfmt
       - name: Install pinned cargo-fuzz
         run: cargo install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked

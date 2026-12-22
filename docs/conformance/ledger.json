@@ -2,12 +2,12 @@
   "schema_version": 1,
   "baseline": {
     "repository": "jscott3201/rusty-modbus",
-    "base_sha": "b2703b1cbef8d3c4a86caa56f987a17d39d85c27",
+    "base_sha": "7ab1486bb288d56dac2b1275a6937968da953bae",
     "base_ref": "dev",
-    "as_of": "2026-08-23",
+    "as_of": "2026-09-09",
     "review_seed": "Externally supplied, gitignored forward-plan review matrix read from the local planning bundle on 2026-08-23; historical seed only and not a clean-checkout dependency",
     "requirement_count": 70,
-    "test_count": 49
+    "test_count": 56
   },
   "certification_notice": "This ledger reports repository-scoped evidence for named profiles. It does not state or imply Modbus Organization conformance testing or certification.",
   "documents": [
@@ -118,7 +118,7 @@
     {
       "id": "simulator",
       "name": "Simulator",
-      "scope": "The simulator's TCP server and data model, including explicit parsed-but-inert configuration gaps.",
+      "scope": "The simulator's validated static TCP data model, in-process library, and package-local YAML executable. Dynamic updates and fault injection are rejected.",
       "owner": "maintainers",
       "anchor": "profile-simulator",
       "transport_class": "simulator"
@@ -831,30 +831,33 @@
         },
         {
           "path": "crates/rusty-modbus-server/src/handler.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-client/src/methods/mod.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-client/src/methods/coils.rs"
         }
       ],
       "test_ids": [
+        "spec_client_response_shape",
         "spec_fc01_read_coils",
         "spec_fc02_read_discrete",
         "spec_response_encode"
       ],
       "evidence_gap": {
-        "detail": "Server encoding zeroes final-byte padding, but client decoding does not universally reject nonzero peer padding.",
+        "detail": "Gateway raw forwarding does not use typed client methods, so it does not validate response padding against the initiating request quantity.",
         "owner": "maintainers",
-        "follow_up": "PR-202",
+        "follow_up": "PR-402",
         "profiles": [
-          "tcp-client",
-          "physical-rtu-client",
-          "gateway",
-          "rtu-over-tcp-extension"
+          "gateway"
         ]
       },
       "assessments": [
         {
           "profile": "tcp-client",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "The client decoder accepts nonzero padding bits from a peer; server encoding emits zero padding."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "tcp-server",
@@ -863,9 +866,8 @@
         },
         {
           "profile": "physical-rtu-client",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "The client decoder accepts nonzero padding bits from a peer; server encoding emits zero padding."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "physical-rtu-responder",
@@ -877,7 +879,7 @@
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The client decoder accepts nonzero padding bits from a peer; server encoding emits zero padding."
+          "reason": "Gateway raw forwarding validates response envelope identity but does not invoke typed request-aware padding validation."
         },
         {
           "profile": "simulator",
@@ -886,9 +888,8 @@
         },
         {
           "profile": "rtu-over-tcp-extension",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "The client decoder accepts nonzero padding bits from a peer; server encoding emits zero padding."
+          "disposition": "supported",
+          "evidence": "implemented"
         }
       ]
     },
@@ -900,7 +901,7 @@
       "source": {
         "document": "modbus-application-protocol",
         "revision": "V1.1b3",
-        "locator": "§6.3 and §6.4, response byte count"
+        "locator": "§6.3, §6.4, and §6.17, response byte count"
       },
       "owner": "maintainers",
       "implementation_refs": [
@@ -912,31 +913,40 @@
         },
         {
           "path": "crates/rusty-modbus-server/src/handler.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-codec/src/response/reg_read.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-codec/src/response/reg_write.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-frame/src/owned.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-client/src/methods/registers.rs"
         }
       ],
       "test_ids": [
         "spec_byte_count_semantic",
+        "spec_client_response_shape",
         "spec_fc03_read_holding",
         "spec_fc04_read_input",
         "spec_response_encode"
       ],
       "evidence_gap": {
-        "detail": "Fixed-length checks do not yet prove request-correlated register quantities on every client path.",
+        "detail": "Gateway raw forwarding does not use typed client methods, so it does not correlate register response byte counts with initiating request quantities.",
         "owner": "maintainers",
-        "follow_up": "PR-202",
+        "follow_up": "PR-402",
         "profiles": [
-          "tcp-client",
-          "physical-rtu-client",
-          "gateway",
-          "rtu-over-tcp-extension"
+          "gateway"
         ]
       },
       "assessments": [
         {
           "profile": "tcp-client",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Implemented decoding checks byte shape but not every request-correlated quantity."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "tcp-server",
@@ -945,9 +955,8 @@
         },
         {
           "profile": "physical-rtu-client",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Implemented decoding checks byte shape but not every request-correlated quantity."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "physical-rtu-responder",
@@ -959,7 +968,7 @@
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Implemented decoding checks byte shape but not every request-correlated quantity."
+          "reason": "Gateway raw forwarding validates response envelope identity but does not invoke typed request-aware quantity validation."
         },
         {
           "profile": "simulator",
@@ -968,9 +977,8 @@
         },
         {
           "profile": "rtu-over-tcp-extension",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Implemented decoding checks byte shape but not every request-correlated quantity."
+          "disposition": "supported",
+          "evidence": "implemented"
         }
       ]
     },
@@ -982,7 +990,7 @@
       "source": {
         "document": "modbus-application-protocol",
         "revision": "V1.1b3",
-        "locator": "§6.1 through §6.4, response quantity derived from request"
+        "locator": "§6.1 through §6.4 and §6.17, response quantity derived from request"
       },
       "owner": "maintainers",
       "implementation_refs": [
@@ -994,44 +1002,54 @@
         },
         {
           "path": "crates/rusty-modbus-server/src/handler.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-client/src/methods/mod.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-client/src/methods/coils.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-client/src/methods/registers.rs"
         }
       ],
       "test_ids": [
         "spec_byte_count_semantic",
+        "spec_client_response_shape",
         "spec_fc03_read_holding",
         "spec_fc04_read_input",
         "spec_fixed_pdu_lengths",
         "spec_owned_response"
       ],
       "evidence_gap": {
-        "detail": "Request-correlated quantity validation remains incomplete across client response variants.",
+        "detail": "Gateway raw forwarding does not use typed client methods, so exact request-correlated quantity validation remains a gateway-owned gap.",
         "owner": "maintainers",
-        "follow_up": "PR-202"
+        "follow_up": "PR-402",
+        "profiles": [
+          "gateway"
+        ]
       },
       "assessments": [
         {
           "profile": "tcp-client",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Some client paths validate shape without retaining enough request context for an exact quantity check."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "physical-rtu-client",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Some client paths validate shape without retaining enough request context for an exact quantity check."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Some client paths validate shape without retaining enough request context for an exact quantity check."
+          "reason": "Gateway raw forwarding validates response envelope identity but does not invoke typed request-aware quantity validation."
         },
         {
           "profile": "rtu-over-tcp-extension",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Some client paths validate shape without retaining enough request context for an exact quantity check."
+          "disposition": "supported",
+          "evidence": "implemented"
         }
       ]
     },
@@ -1259,9 +1277,13 @@
         },
         {
           "path": "crates/rusty-modbus-server/src/handler.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-server/src/store/mod.rs"
         }
       ],
       "test_ids": [
+        "spec_custom_functions",
         "spec_fc07_exception_status",
         "spec_fc08_diagnostics",
         "spec_fc0b_event_counter",
@@ -1314,40 +1336,44 @@
         },
         {
           "path": "crates/rusty-modbus-client/src/client.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-client/src/error.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-gateway/src/translator.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-rtu/src/rtu_tcp.rs"
         }
       ],
       "test_ids": [
+        "spec_client_retry_policy",
         "spec_exceptions"
       ],
-      "evidence_gap": {
-        "detail": "Acknowledge is currently retryable and lacks a deferred-completion workflow.",
-        "owner": "maintainers",
-        "follow_up": "PR-203"
-      },
+      "evidence_gap": null,
       "assessments": [
         {
           "profile": "tcp-client",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Acknowledge is included in the ordinary retryable exception set rather than a deferred-completion state."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "physical-rtu-client",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Acknowledge is included in the ordinary retryable exception set rather than a deferred-completion state."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "gateway",
-          "disposition": "compatibility-deviation",
+          "disposition": "supported",
           "evidence": "implemented",
-          "reason": "Acknowledge is included in the ordinary retryable exception set rather than a deferred-completion state."
+          "reason": "The gateway forwards raw response PDUs and has no retryable exception set."
         },
         {
           "profile": "rtu-over-tcp-extension",
-          "disposition": "compatibility-deviation",
+          "disposition": "supported",
           "evidence": "implemented",
-          "reason": "Acknowledge is included in the ordinary retryable exception set rather than a deferred-completion state."
+          "reason": "The RTU-over-TCP layer provides transport framing and has no retryable exception set."
         }
       ]
     },
@@ -1368,24 +1394,27 @@
         },
         {
           "path": "crates/rusty-modbus-server/src/store/mod.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-server/src/store/memory.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-python/src/server.rs"
         }
       ],
       "test_ids": [
+        "spec_broadcast",
         "spec_fc16_mask_write",
         "spec_fc17_read_write_regs",
         "spec_server_handler"
       ],
-      "evidence_gap": {
-        "detail": "The data-store contract does not require atomic compound operations under concurrent requests.",
-        "owner": "maintainers",
-        "follow_up": "PR-303"
-      },
+      "evidence_gap": null,
       "assessments": [
         {
           "profile": "tcp-server",
-          "disposition": "compatibility-deviation",
+          "disposition": "supported",
           "evidence": "implemented",
-          "reason": "Handler sequencing does not make the compound data-store operation atomic against concurrent requests."
+          "reason": "The handler invokes one atomic capability hook; InMemoryStore linearizes the write and post-write read under one guard, while incapable stores return Illegal Function."
         },
         {
           "profile": "physical-rtu-responder",
@@ -1395,15 +1424,15 @@
         },
         {
           "profile": "gateway",
-          "disposition": "compatibility-deviation",
+          "disposition": "supported",
           "evidence": "implemented",
-          "reason": "Handler sequencing does not make the compound data-store operation atomic against concurrent requests."
+          "reason": "The gateway forwards FC 0x17 as one PDU without decomposing the target operation."
         },
         {
           "profile": "simulator",
-          "disposition": "compatibility-deviation",
+          "disposition": "supported",
           "evidence": "implemented",
-          "reason": "Handler sequencing does not make the compound data-store operation atomic against concurrent requests."
+          "reason": "The simulator uses InMemoryStore, whose FC 0x17 hook holds one write guard across the write and post-write read."
         }
       ]
     },
@@ -1845,11 +1874,13 @@
           "path": "crates/rusty-modbus-client/src/transaction.rs"
         }
       ],
-      "test_ids": [],
+      "test_ids": [
+        "spec_client_transaction_reclaim"
+      ],
       "evidence_gap": {
-        "detail": "Slot allocation is implemented, but hostile wraparound and cancellation reclaim evidence is incomplete.",
+        "detail": "Client-only deterministic unit/transport tests cover seeded wrap, exact guarded reclaim, expiry/terminal cleanup, retry attempts, live capacity, and different-full-ID stale replies. A full 16-bit network-wrap campaign and gateway reclaim/correlation evidence remain unrecorded. Ancient replies with an identical reused 16-bit ID after a whole cycle remain wire-ambiguous; these tests do not exclude that case. Test mapping alone does not promote evidence levels.",
         "owner": "maintainers",
-        "follow_up": "PR-201"
+        "follow_up": "PR-201, PR-402"
       },
       "assessments": [
         {
@@ -1877,30 +1908,29 @@
       "owner": "maintainers",
       "implementation_refs": [
         {
+          "path": "crates/rusty-modbus-client/src/error.rs"
+        },
+        {
           "path": "crates/rusty-modbus-client/src/reader.rs"
         },
         {
           "path": "crates/rusty-modbus-client/src/transaction.rs"
         }
       ],
-      "test_ids": [],
-      "evidence_gap": {
-        "detail": "The reader correlates transaction identifiers but does not enforce every response identity field.",
-        "owner": "maintainers",
-        "follow_up": "PR-201"
-      },
+      "test_ids": [
+        "spec_client_server"
+      ],
+      "evidence_gap": null,
       "assessments": [
         {
           "profile": "tcp-client",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Transaction identifiers are checked, but Unit Identifier correlation is not enforced on every response path."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "gateway",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Transaction identifiers are checked, but Unit Identifier correlation is not enforced on every response path."
+          "disposition": "supported",
+          "evidence": "implemented"
         }
       ]
     },
@@ -2014,7 +2044,7 @@
       "evidence_gap": {
         "detail": "The server configuration exposes a transaction bound, but each connection processes requests sequentially.",
         "owner": "maintainers",
-        "follow_up": "PR-301, PR-302"
+        "follow_up": "PR-302"
       },
       "assessments": [
         {
@@ -2050,38 +2080,80 @@
       "owner": "maintainers",
       "implementation_refs": [
         {
+          "path": "crates/rusty-modbus-client/src/client.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-client/src/lifecycle.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-client/src/transaction.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-python/src/client.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-python/src/config.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-python/src/sync_client.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-python/rusty_modbus.pyi"
+        },
+        {
           "path": "crates/rusty-modbus-server/src/server.rs"
         },
         {
+          "path": "crates/rusty-modbus-server/src/lifecycle.rs"
+        },
+        {
           "path": "crates/rusty-modbus-tcp/src/listener.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-cli/src/server.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-python/src/server.rs"
         }
       ],
       "test_ids": [
+        "spec_client_lifecycle",
+        "spec_client_retry_policy",
+        "spec_server_lifecycle",
         "spec_tcp_transport"
       ],
       "evidence_gap": {
-        "detail": "Idle, half-open, and shutdown behavior lacks one bounded lifecycle proof.",
+        "detail": "Client and direct TCP server shutdown are internally verified. The gateway owns a separate listener/task lifecycle without equivalent proof. The simulator wraps ModbusServer but does not expose or directly verify lifecycle outcomes and metrics.",
         "owner": "maintainers",
-        "follow_up": "PR-301"
+        "follow_up": "PR-401, PR-701"
       },
       "assessments": [
         {
+          "profile": "tcp-client",
+          "disposition": "supported",
+          "evidence": "internally-verified"
+        },
+        {
+          "profile": "physical-rtu-client",
+          "disposition": "supported",
+          "evidence": "internally-verified"
+        },
+        {
           "profile": "tcp-server",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Lifecycle controls exist without complete idle and half-open coverage."
+          "disposition": "supported",
+          "evidence": "internally-verified"
         },
         {
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Lifecycle controls exist without complete idle and half-open coverage."
+          "reason": "The gateway owns a separate listener and task lifecycle without equivalent shutdown and idle-connection proof."
         },
         {
           "profile": "simulator",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Lifecycle controls exist without complete idle and half-open coverage."
+          "reason": "The simulator wraps ModbusServer but does not expose or directly verify lifecycle outcomes and metrics."
         }
       ]
     },
@@ -2128,6 +2200,30 @@
       "implementation_refs": [
         {
           "path": "crates/rusty-modbus-pool/src/pool.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-pool/src/config.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-pool/src/connection.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-pool/src/client_handoff.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-pool/src/health.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-tcp/src/connect.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-client/src/session.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-client/src/lifecycle.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-client/src/transaction.rs"
         }
       ],
       "test_ids": [
@@ -2135,7 +2231,7 @@
         "spec_tcp_transport"
       ],
       "evidence_gap": {
-        "detail": "Pool recovery has tests, but idle and half-open health policy remains incomplete.",
+        "detail": "Merged pool behavior and current-accounting evidence is through #136 (#119-#136; #137 is unrelated): manual invalidation and classification, conservative return paths, bounded acquisition and priority pre-connect reservation before awaiting connection establishment, bounded tracing, passive idle TCP observation, pool-owned task shutdown-and-wait, default-off one-idle replenishment per distinct configured priority address within its cap, default-off read-only FC01-FC04 probes of a configured target on idle priority sessions, a coherent aggregate PoolMetricsSnapshot, and deterministic mixed-budget unit and real-TCP tests of exact current reservation, lease, and idle accounting across exhaustion, cancellation, connector failure, maintenance, reuse, retirement, and shutdown. #138 adds local observational uncontended pool lifecycle benchmark code for fresh get/raw drop and reusable checkout/handoff/shutdown/return, with exact lifecycle and accounting invariant assertions. #139 adds a machine-readable but explicitly disabled benchmark policy preflight. Neither supplies a controlled stable-environment result artifact, an approved baseline or control profile, approved budgets, an approved statistical method, or an enforcing regression gate. This remains current-accounting and local observational-code evidence only: it does not cap lifetime connections_created, raw network attempts, or reconnects over time, or prove general peer liveness, half-open recovery, reconnect behavior, permanent protocol synchronization or future silence, closure of the passive post-observation race, broader non-priority recovery and health, gateway/TLS equivalence, or interoperability. Probes do not retry; timeout, exception, protocol or transport error, and maintenance cancellation conservatively retire the session, while success is only a point-in-time typed request/response observation.",
         "owner": "maintainers",
         "follow_up": "PR-403"
       },
@@ -2144,13 +2240,13 @@
           "profile": "tcp-client",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Connection reuse and eviction are implemented without complete health recovery policy."
+          "reason": "Current return paths are conservative: raw leases and unsafe or ambiguous client outcomes retire, while only pristine sessions with an exact ReuseEligible verdict and successful transport recovery return idle. Merged behavior and current-accounting evidence is through #136 (#119-#136; #137 is unrelated) and also covers bounded acquisition and priority pre-connect reservation before awaiting connection establishment, passive checkout and sweep observation, explicit health/priority-maintenance shutdown-and-wait with cooperative priority/probe cleanup, opt-in one-idle replenishment per distinct configured priority address within its cap, opt-in non-retrying read-only FC01-FC04 probes of a configured target on idle priority sessions, a coherent aggregate metrics snapshot, and deterministic mixed-budget accounting tests. #138 adds local observational uncontended pool lifecycle benchmark code with exact lifecycle and accounting invariant assertions; #139 adds a machine-readable but explicitly disabled benchmark policy preflight. Neither supplies a controlled stable-environment result artifact, approved baseline or control profile, approved budgets, an approved statistical method, or an enforcing regression gate. This remains current-accounting and local observational-code evidence only, not proof of general peer liveness, half-open recovery, reconnect behavior, permanent synchronization or future silence, closure of the passive post-observation race, broader non-priority recovery and health, gateway/TLS equivalence, or interoperability. Timeout, exception, protocol, transport, and cancellation outcomes retire, while success is only a point-in-time typed request/response observation."
         },
         {
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Connection reuse and eviction are implemented without complete health recovery policy."
+          "reason": "Merged pool/client behavior and current-accounting evidence is through #136 (#119-#136; #137 is unrelated): conservative return paths, bounded acquisition and priority pre-connect reservation before awaiting connection establishment, passive idle observation, explicit health/priority-maintenance shutdown-and-wait with cooperative priority/probe cleanup, opt-in one-idle priority replenishment, opt-in non-retrying read-only FC01-FC04 probes of a configured target on idle priority sessions, a coherent aggregate metrics snapshot, and deterministic mixed-budget accounting tests. #138 adds local observational uncontended pool lifecycle benchmark code with exact lifecycle and accounting invariant assertions; #139 adds a machine-readable but explicitly disabled benchmark policy preflight. Neither supplies a controlled stable-environment result artifact, approved baseline or control profile, approved budgets, an approved statistical method, or an enforcing regression gate. This remains current-accounting and local observational-code evidence only, not proof of general peer liveness, half-open recovery, reconnect behavior, permanent synchronization or future silence, closure of the passive post-observation race, broader non-priority recovery and health, gateway/TLS equivalence, or interoperability. Timeout, exception, protocol, transport, and cancellation outcomes retire, while success is only a point-in-time typed request/response observation."
         }
       ]
     },
@@ -2792,14 +2888,15 @@
         },
         {
           "path": "crates/rusty-modbus-rtu/src/rtu_tcp.rs"
+        },
+        {
+          "path": "docs/adr/0004-rtu-over-tcp-framing-policy.md"
         }
       ],
-      "test_ids": [],
-      "evidence_gap": {
-        "detail": "No direct conformance test is mapped in the current inventory.",
-        "owner": "maintainers",
-        "follow_up": "PR-104, PR-704"
-      },
+      "test_ids": [
+        "spec_rtu_framing"
+      ],
+      "evidence_gap": null,
       "assessments": [
         {
           "profile": "rtu-over-tcp-extension",
@@ -2832,11 +2929,7 @@
         "spec_rtu_framing",
         "spec_rtu_transport"
       ],
-      "evidence_gap": {
-        "detail": "Fixed-seed chunk schedules cover unambiguous frames; boundary selection and recovery policy remain assigned to PR-104.",
-        "owner": "maintainers",
-        "follow_up": "PR-104"
-      },
+      "evidence_gap": null,
       "assessments": [
         {
           "profile": "rtu-over-tcp-extension",
@@ -2868,17 +2961,13 @@
         "spec_parser_resilience",
         "spec_rtu_framing"
       ],
-      "evidence_gap": {
-        "detail": "The codec accepts the first valid CRC prefix among candidate lengths.",
-        "owner": "maintainers",
-        "follow_up": "PR-104"
-      },
+      "evidence_gap": null,
       "assessments": [
         {
           "profile": "rtu-over-tcp-extension",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The decoder accepts the first valid CRC prefix among candidate frame lengths."
+          "reason": "The default compatibility policy intentionally accepts the first valid CRC prefix. The opt-in direction-aware strict policy prevents shorter-prefix selection for its supported standard forms."
         }
       ]
     },
@@ -2905,17 +2994,12 @@
         "spec_parser_resilience",
         "spec_rtu_framing"
       ],
-      "evidence_gap": {
-        "detail": "An exact-256-byte CRC miss waits for another byte before returning an error.",
-        "owner": "maintainers",
-        "follow_up": "PR-104"
-      },
+      "evidence_gap": null,
       "assessments": [
         {
           "profile": "rtu-over-tcp-extension",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "An exact-256-byte CRC miss waits for another byte before making error progress."
+          "disposition": "supported",
+          "evidence": "implemented"
         }
       ]
     },
@@ -2970,6 +3054,15 @@
       "owner": "maintainers",
       "implementation_refs": [
         {
+          "path": "crates/rusty-modbus-server/src/tls.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-server/src/server.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-tls/src/acceptor.rs"
+        },
+        {
           "path": "crates/rusty-modbus-tls/src/tls_config.rs"
         },
         {
@@ -2980,6 +3073,7 @@
         }
       ],
       "test_ids": [
+        "spec_tls_server",
         "spec_tls_transport"
       ],
       "evidence_gap": null,
@@ -3038,6 +3132,9 @@
       "owner": "maintainers",
       "implementation_refs": [
         {
+          "path": "crates/rusty-modbus-server/src/tls.rs"
+        },
+        {
           "path": "crates/rusty-modbus-tls/src/config.rs"
         },
         {
@@ -3051,10 +3148,11 @@
         }
       ],
       "test_ids": [
+        "spec_tls_server",
         "spec_tls_transport"
       ],
       "evidence_gap": {
-        "detail": "Mutual certificate authentication is the default, but require_client_cert=false enables a nonconformant compatibility mode.",
+        "detail": "The opt-in Rust identity-only TlsModbusServer requires mutual certificate authentication and rejects require_client_cert=false before bind. The unchanged low-level TlsServerListener still supports that explicit compatibility opt-out. This foundation does not establish role authorization or full Security-profile qualification.",
         "owner": "maintainers",
         "follow_up": "PR-501"
       },
@@ -3159,7 +3257,7 @@
         "spec_tls_transport"
       ],
       "evidence_gap": {
-        "detail": "TLS peer roles are extracted but are not composed into every server request authorization decision.",
+        "detail": "TLS peer roles are extracted but are not composed into every server request authorization decision. The identity-only TlsModbusServer deliberately grants all CA-authenticated peers datastore access and rejects configured authorization callbacks at startup; full peer-context and role-authorized serving remain unimplemented.",
         "owner": "maintainers",
         "follow_up": "PR-501, PR-502"
       },
@@ -3195,7 +3293,7 @@
         "spec_tls_transport"
       ],
       "evidence_gap": {
-        "detail": "Authorization policy primitives are not composed into a secured server response path.",
+        "detail": "Authorization policy primitives are not composed into a secured server denial response path. Identity-only TlsModbusServer rejects any authz_callback before bind rather than silently ignoring it; per-request role authorization and denial remain separate PR-502 work.",
         "owner": "maintainers",
         "follow_up": "PR-502"
       },
@@ -3221,6 +3319,18 @@
       "owner": "maintainers",
       "implementation_refs": [
         {
+          "path": "crates/rusty-modbus-server/src/tls.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-server/src/lifecycle.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-tcp/src/listener.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-tls/src/acceptor.rs"
+        },
+        {
           "path": "crates/rusty-modbus-tls/src/tls_config.rs"
         },
         {
@@ -3231,10 +3341,11 @@
         }
       ],
       "test_ids": [
+        "spec_tls_server",
         "spec_tls_transport"
       ],
       "evidence_gap": {
-        "detail": "TLS configuration exposes bounds, but no composed secured server enforces them through the full handshake lifecycle.",
+        "detail": "The Rust-only identity-only TlsModbusServer now bounds all admitted sockets, concurrent handshakes and handshake duration, and reuses owned stop/drain/join behavior with separate TLS counters. The low-level TLS listener retains its legacy unenforced limits. Role-authorized serving, full peer context, other public serving surfaces and performance/scale qualification remain outside this foundation; test mapping alone is not recorded execution evidence.",
         "owner": "maintainers",
         "follow_up": "PR-501"
       },
@@ -3243,7 +3354,7 @@
           "profile": "modbus-security",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "TLS configuration exposes bounds without a composed secured server that enforces and observes the full handshake lifecycle."
+          "reason": "Bounds are enforced by the opt-in identity-only Rust runtime, not by the unchanged low-level TLS listener or a complete role-authorized Security server."
         }
       ]
     },
@@ -3372,9 +3483,13 @@
         },
         {
           "path": "crates/rusty-modbus-conformance/tests/spec_client_server.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-conformance/tests/spec_client_retry_policy.rs"
         }
       ],
       "test_ids": [
+        "spec_client_retry_policy",
         "spec_client_server",
         "spec_server_function_codes"
       ],
@@ -3494,13 +3609,11 @@
         "spec_rtu_framing"
       ],
       "evidence_gap": {
-        "detail": "The timestamp-driven RTU core has bounded event-sequence fuzzing, but physical timestamp-source integration and RTU-over-TCP boundary/recovery policy remain separate work.",
+        "detail": "The timestamp-driven RTU core has bounded event-sequence fuzzing, but physical timestamp-source integration remains separate work.",
         "owner": "maintainers",
-        "follow_up": "PR-102, PR-104",
+        "follow_up": "PR-102",
         "profiles": [
-          "physical-rtu-client",
-          "gateway",
-          "rtu-over-tcp-extension"
+          "physical-rtu-client"
         ]
       },
       "assessments": [
@@ -3528,9 +3641,8 @@
         },
         {
           "profile": "gateway",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "PDU, MBAP, and RTU-over-TCP byte fuzzing is present; the extension boundary/recovery policy remains assigned to PR-104."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "modbus-security",
@@ -3544,9 +3656,8 @@
         },
         {
           "profile": "rtu-over-tcp-extension",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Incremental byte fuzzing preserves the current first-valid-CRC and exact-maximum contracts; boundary/recovery policy remains assigned to PR-104."
+          "disposition": "supported",
+          "evidence": "implemented"
         }
       ]
     },
@@ -3684,11 +3795,17 @@
       "implementation_refs": [
         {
           "path": "benchmarks/src/bin/stress_test.rs"
+        },
+        {
+          "path": "benchmarks/benches/tcp_pool.rs"
+        },
+        {
+          "path": "benchmarks/policy/benchmark-budget-policy-v1.json"
         }
       ],
       "test_ids": [],
       "evidence_gap": {
-        "detail": "Existing benchmark code is not a stable, zero-error baseline artifact.",
+        "detail": "Benchmark and stress code now includes the local observational uncontended pool lifecycle rows in benchmarks/benches/tcp_pool.rs, and benchmarks/policy/benchmark-budget-policy-v1.json provides a machine-readable policy preflight whose checked-in state is explicitly disabled. Code, invariant assertions, and a disabled preflight are not a controlled stable-environment zero-error result artifact, accepted baseline, or enforcing regression gate; no approved baseline, control profile, budgets, or statistical method is recorded.",
         "owner": "maintainers",
         "follow_up": "PR-002, PR-601"
       },
@@ -3697,31 +3814,31 @@
           "profile": "tcp-client",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Benchmark code exists without a pinned stable-environment result artifact."
+          "reason": "Observational benchmark code, including local uncontended pool lifecycle rows, and a machine-readable but explicitly disabled policy preflight exist without an accepted controlled stable-environment zero-error result artifact; the disabled preflight is not an enforcing regression gate."
         },
         {
           "profile": "tcp-server",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Benchmark code exists without a pinned stable-environment result artifact."
+          "reason": "Observational benchmark code, including local uncontended pool lifecycle rows, and a machine-readable but explicitly disabled policy preflight exist without an accepted controlled stable-environment zero-error result artifact; the disabled preflight is not an enforcing regression gate."
         },
         {
           "profile": "physical-rtu-client",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Benchmark code exists without a pinned stable-environment result artifact."
+          "reason": "Observational benchmark code, including local uncontended pool lifecycle rows, and a machine-readable but explicitly disabled policy preflight exist without an accepted controlled stable-environment zero-error result artifact; the disabled preflight is not an enforcing regression gate."
         },
         {
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Benchmark code exists without a pinned stable-environment result artifact."
+          "reason": "Observational benchmark code, including local uncontended pool lifecycle rows, and a machine-readable but explicitly disabled policy preflight exist without an accepted controlled stable-environment zero-error result artifact; the disabled preflight is not an enforcing regression gate."
         },
         {
           "profile": "modbus-security",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Benchmark code exists without a pinned stable-environment result artifact."
+          "reason": "Observational benchmark code, including local uncontended pool lifecycle rows, and a machine-readable but explicitly disabled policy preflight exist without an accepted controlled stable-environment zero-error result artifact; the disabled preflight is not an enforcing regression gate."
         }
       ]
     },
@@ -3812,6 +3929,9 @@
           "path": "crates/rusty-modbus-sim/src/simulator.rs"
         },
         {
+          "path": "crates/rusty-modbus-sim/src/main.rs"
+        },
+        {
           "path": "docs/api.md"
         }
       ],
@@ -3864,7 +3984,7 @@
           "profile": "simulator",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The Python, CLI, and simulator surfaces intentionally expose a narrower capability set."
+          "reason": "The simulator library and package-local executable expose validated static TCP maps; broader Python and main CLI parity remains deferred."
         },
         {
           "profile": "rtu-over-tcp-extension",
@@ -3880,6 +4000,7 @@
       "id": "spec_broadcast",
       "path": "crates/rusty-modbus-conformance/tests/spec_broadcast.rs",
       "requirement_ids": [
+        "APP-019",
         "APP-022",
         "RTU-001",
         "RTU-011"
@@ -3899,12 +4020,49 @@
       "category": null
     },
     {
+      "id": "spec_client_lifecycle",
+      "path": "crates/rusty-modbus-conformance/tests/spec_client_lifecycle.rs",
+      "requirement_ids": [
+        "TCP-011"
+      ],
+      "category": null
+    },
+    {
+      "id": "spec_client_response_shape",
+      "path": "crates/rusty-modbus-conformance/tests/spec_client_response_shape.rs",
+      "requirement_ids": [
+        "APP-011",
+        "APP-012",
+        "APP-013"
+      ],
+      "category": null
+    },
+    {
+      "id": "spec_client_retry_policy",
+      "path": "crates/rusty-modbus-conformance/tests/spec_client_retry_policy.rs",
+      "requirement_ids": [
+        "APP-018",
+        "TCP-011",
+        "CONF-002"
+      ],
+      "category": null
+    },
+    {
       "id": "spec_client_server",
       "path": "crates/rusty-modbus-conformance/tests/spec_client_server.rs",
       "requirement_ids": [
         "TCP-005",
+        "TCP-007",
         "CONF-001",
         "CONF-002"
+      ],
+      "category": null
+    },
+    {
+      "id": "spec_client_transaction_reclaim",
+      "path": "crates/rusty-modbus-conformance/tests/spec_client_transaction_reclaim.rs",
+      "requirement_ids": [
+        "TCP-006"
       ],
       "category": null
     },
@@ -3931,6 +4089,14 @@
       "path": "crates/rusty-modbus-conformance/tests/spec_crc16.rs",
       "requirement_ids": [
         "RTU-003"
+      ],
+      "category": null
+    },
+    {
+      "id": "spec_custom_functions",
+      "path": "crates/rusty-modbus-conformance/tests/spec_custom_functions.rs",
+      "requirement_ids": [
+        "APP-017"
       ],
       "category": null
     },
@@ -4254,6 +4420,7 @@
       "path": "crates/rusty-modbus-conformance/tests/spec_rtu_framing.rs",
       "requirement_ids": [
         "CONF-003",
+        "EXT-001",
         "EXT-002",
         "EXT-003",
         "EXT-004",
@@ -4306,6 +4473,14 @@
       "category": null
     },
     {
+      "id": "spec_server_lifecycle",
+      "path": "crates/rusty-modbus-conformance/tests/spec_server_lifecycle.rs",
+      "requirement_ids": [
+        "TCP-011"
+      ],
+      "category": null
+    },
+    {
       "id": "spec_server_store_counts",
       "path": "crates/rusty-modbus-conformance/tests/spec_server_store_counts.rs",
       "requirement_ids": [
@@ -4346,6 +4521,16 @@
         "TCP-009",
         "TCP-011",
         "TCP-013"
+      ],
+      "category": null
+    },
+    {
+      "id": "spec_tls_server",
+      "path": "crates/rusty-modbus-conformance/tests/spec_tls_server.rs",
+      "requirement_ids": [
+        "SEC-002",
+        "SEC-004",
+        "SEC-009"
       ],
       "category": null
     },
@@ -4535,7 +4720,7 @@
       "profile": "simulator",
       "kind": "capability",
       "minimum_evidence": "implemented",
-      "text": "Provides an in-process Modbus/TCP simulator at the implemented evidence level; parsed-but-inert configuration remains a listed non-parity gap.",
+      "text": "Provides in-process and package-local executable Modbus/TCP simulation for validated static YAML configurations at the implemented evidence level.",
       "requirement_ids": [
         "APP-017",
         "TCP-005",
@@ -4795,7 +4980,8 @@
       "title": "Pending TCP transactions do not retain/validate expected Unit Identifier",
       "priority": "P1",
       "confidence": "Verified source finding",
-      "status": "open",
+      "status": "closed",
+      "status_reason": "Closed by retaining the expected Unit Identifier and function identity for each pending request, enforcing both before delivery, and covering mismatched Modbus/TCP response Unit Identifiers in spec_client_server.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-201"
@@ -4809,7 +4995,8 @@
       "title": "Read responses are not validated against exact requested quantity; odd register byte counts and non-zero bit padding are not universally rejected",
       "priority": "P1",
       "confidence": "Verified source finding / normative gap",
-      "status": "open",
+      "status": "closed",
+      "status_reason": "Closed for typed TCP and RTU client methods by exact request-aware response-shape validation and intrinsic even-byte register decoding. Gateway raw forwarding remains a gateway-owned gap assigned to PR-402.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-202"
@@ -4825,7 +5012,8 @@
       "title": "Automatic timeout retry applies to writes and can duplicate side effects after an ambiguous response loss",
       "priority": "P1",
       "confidence": "Verified source finding / safety gap",
-      "status": "open",
+      "status": "closed",
+      "status_reason": "Closed for typed TCP and physical RTU clients by explicit replay-safe versus mutating request classification. Response and transport timeouts can replay reads but are terminal for writes; spec_client_retry_policy and client_tests cover dropped responses, transport timeouts, FC15, and write-before-read FC17.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-203"
@@ -4840,7 +5028,8 @@
       "title": "Exception `0x05` Acknowledge is treated as a normal retry signal",
       "priority": "P1",
       "confidence": "Verified source finding / normative gap",
-      "status": "open",
+      "status": "closed",
+      "status_reason": "Closed by removing Acknowledge from the default retry set and making exception 0x05 terminal even when configured manually. The typed exception remains available for application-owned completion handling, with direct evidence in spec_client_retry_policy.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-203"
@@ -4854,7 +5043,8 @@
       "title": "A fixed 500 ms sweeper makes timeout precision coarse and wakes when idle",
       "priority": "P2",
       "confidence": "Verified source finding",
-      "status": "open",
+      "status": "closed",
+      "status_reason": "Closed by storing absolute attempt deadlines in the fixed 16-slot ring and scheduling the nearest deadline through race-safe notifications. Client unit tests cover exact expiry, earlier registration wakeup, idle waiting, response races, late responses, and ring wrap behavior.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-203"
@@ -4868,7 +5058,8 @@
       "title": "Client shutdown signals the reader before attempting to drain and does not seal new admission first",
       "priority": "P1",
       "confidence": "Verified source finding / API-contract gap",
-      "status": "open",
+      "status": "closed",
+      "status_reason": "Closed by a monotonic client lifecycle that seals admission before drain, keeps response and deadline processing active for admitted operations, cancels at the configured absolute shutdown deadline, reclaims dropped transaction slots, and joins client-owned tasks. Client and conformance tests cover admission races, broadcasts, retry backoff, task joins, abort, and Drop.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-204"
@@ -4882,7 +5073,8 @@
       "title": "Server `max_transactions` and configured shutdown timeout are not enforced by runtime behavior",
       "priority": "P1",
       "confidence": "Verified source finding / API-contract gap",
-      "status": "open",
+      "status": "mitigated",
+      "status_reason": "PR-301 validates server limits before bind, enforces the configured shutdown deadline, seals listener and request admission, joins owned connection tasks, and reports drained versus forced completion with counters across Rust, CLI, and Python. Runtime enforcement of max_transactions remains assigned to PR-302.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-301",
@@ -4898,7 +5090,8 @@
       "title": "FC16/FC17 compound store operations can interleave across clients",
       "priority": "P1",
       "confidence": "Verified source finding / semantic gap",
-      "status": "open",
+      "status": "closed",
+      "status_reason": "Closed by default-deny atomic FC16/FC17 DataStore hooks, one-guard InMemoryStore implementations, and Rust/Python tests covering opt-in, fail-closed defaults, validation, broadcast behavior, and concurrent linearization.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-303"
@@ -4912,7 +5105,8 @@
       "title": "Custom function codes decode but have no server extension hook; all are returned as Illegal Function",
       "priority": "P2",
       "confidence": "Verified source finding",
-      "status": "open",
+      "status": "closed",
+      "status_reason": "Closed by the defaulted DataStore custom-function hook and direct tests for context, bounds, exceptions, default Illegal Function behavior, dispatch isolation, concurrency, MBAP identity, and panic cleanup.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-304"
@@ -4976,7 +5170,8 @@
       "title": "Pooled connections are returned to idle even after timeout, framing error, or disconnect unless callers manually prevent reuse",
       "priority": "P1",
       "confidence": "Verified source finding",
-      "status": "open",
+      "status": "closed",
+      "status_reason": "Closed only for current implemented return paths: raw Drop retires, direct raw access cannot enter reusable handoff, and the always-retiring client handoff never returns idle. A pristine reusable session returns only after graceful shutdown yields exactly ReuseEligible and transport recovery succeeds; timeout, post-dispatch cancellation, protocol ambiguity, unknown or duplicate and typed-validation failures, reader failure, abort, incomplete shutdown, wrapper drop, recovery failure, and pool shutdown retire. Direct tests cover raw drop and fresh connect, raw-cancellation and client-timeout late-response isolation, and reusable timeout, post-dispatch cancellation, unknown-response, and typed-validation retirement; this closes cross-borrower reuse on those paths without claiming peer liveness or general connection health.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-403"
@@ -4990,7 +5185,8 @@
       "title": "Pool “health check” evicts old idle entries but does not establish socket/protocol health",
       "priority": "P2",
       "confidence": "Verified source finding",
-      "status": "open",
+      "status": "mitigated",
+      "status_reason": "Mitigated by merged behavior and current-accounting evidence through #136 (#119-#136; #137 is unrelated): passive checkout and sweep inspection; bounded demand acquisition and priority pre-connect reservation before awaiting connection establishment; explicit shutdown-and-wait for pool-owned health and maintenance tasks, including cooperative priority/probe cleanup and client child-task joins; opt-in one-idle priority replenishment; opt-in read-only FC01-FC04 probes of a configured target on idle priority sessions; a coherent aggregate public metrics snapshot; and deterministic mixed-budget tests of exact current reservation, lease, and idle accounting across exhaustion, cancellation, failure, maintenance, reuse, retirement, and shutdown. #138 adds local observational uncontended pool lifecycle benchmark code with exact lifecycle and accounting invariant assertions, and #139 adds a machine-readable but explicitly disabled benchmark policy preflight. Neither supplies a controlled stable-environment result artifact, approved baseline or control profile, approved budgets, an approved statistical method, or an enforcing regression gate. Probes do not retry and conservatively retire timeout, exception, protocol, transport, or maintenance-cancellation outcomes; success is only a point-in-time typed request/response observation. The remaining gaps are general peer liveness, half-open recovery and reconnect proof, permanent protocol synchronization or future silence, closure of the passive post-observation race, broader non-priority recovery and health evidence, equivalent gateway/TLS composition, controlled baseline evidence, and interoperability; NoAdverseSignal and successful probes do not establish those properties.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-403"
@@ -5005,7 +5201,8 @@
       "title": "RTU-over-TCP accepts the first valid CRC prefix, leaving a boundary-ambiguity profile that is not explicit",
       "priority": "P2",
       "confidence": "Verified source finding / extension risk",
-      "status": "open",
+      "status": "closed",
+      "status_reason": "Closed by an explicit bounded RTU-over-TCP extension contract: compatibility framing retains first-valid-CRC-prefix behavior but errors on an exact-256-byte miss, while opt-in direction-aware strict framing derives one boundary for supported standard forms and rejects unsupported or malformed shapes without fallback. Unit, conformance, and bounded fuzz evidence are internal only; compatibility retains its documented ambiguity and no interoperability, certification, Modbus/TCP, or physical RTU claim is made.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-104"
@@ -5021,11 +5218,11 @@
       "title": "Simulator accepts fault and dynamic update configuration that runtime does not enforce",
       "priority": "P1",
       "confidence": "Verified source finding",
-      "status": "open",
+      "status": "closed",
+      "status_reason": "Closed by shared pre-runtime validation in ModbusSimulator::from_config/from_yaml. Unknown and duplicate fields, dynamic modes, faults, arbitrary static bounds, invalid Unit Identifiers/listen addresses, invalid counts/ranges/initial lengths, and same-table overlaps have direct package and spec_simulator tests.",
       "owner": "maintainers",
       "primary_closure_packages": [
-        "PR-701",
-        "PR-702"
+        "PR-701"
       ],
       "requirement_ids": [
         "CONF-008"
@@ -5036,7 +5233,8 @@
       "title": "No runnable YAML simulator command is shipped",
       "priority": "P2",
       "confidence": "Verified source finding",
-      "status": "open",
+      "status": "closed",
+      "status_reason": "Closed by the packaged rusty-modbus-sim binary and process tests for help and errors, bind-before-readiness ordering, port-zero readiness, an independent Modbus request, SIGTERM shutdown, bounded stop completion, and exact stdout records.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-701"
@@ -5088,7 +5286,7 @@
       "requirement_ids": [
         "CONF-003"
       ],
-      "status_reason": "Closed for the parser and frame-assembly foundation by fixed-seed properties, five pinned cargo-fuzz targets, a retained manifest corpus, deterministic replay, and bounded scheduling. Physical timestamp-source integration remains outside this evidence, and RTU-over-TCP boundary/recovery policy remains assigned to PR-104."
+      "status_reason": "Closed for the parser and frame-assembly foundation by fixed-seed properties, five pinned cargo-fuzz targets, a retained manifest corpus, deterministic replay, and bounded scheduling. RTU-over-TCP now has explicit compatibility and strict boundary policies under the same bounded stream target; physical timestamp-source integration remains outside this evidence."
     },
     {
       "id": "F-025",
@@ -5103,7 +5301,8 @@
       ],
       "requirement_ids": [
         "CONF-006"
-      ]
+      ],
+      "status_reason": "The local observational pool lifecycle benchmark at benchmarks/benches/tcp_pool.rs and the machine-readable preflight policy at benchmarks/policy/benchmark-budget-policy-v1.json are supporting code and configuration only. The checked-in policy is explicitly disabled and has no approved controlled baseline, control profile, budgets, or statistical method, so it is not an accepted stable zero-error baseline or enforcing regression gate; key production-topology evidence also remains open."
     },
     {
       "id": "F-026",
@@ -5142,7 +5341,6 @@
       "status": "open",
       "owner": "maintainers",
       "primary_closure_packages": [
-        "PR-304",
         "PR-704"
       ],
       "requirement_ids": [
@@ -5168,10 +5366,11 @@
   "follow_ups": [
     {
       "id": "ISSUE-90",
-      "title": "Server shutdown can hang with live connections",
-      "status": "open",
+      "title": "Document the Drop/shutdown contract on ModbusClient",
+      "status": "closed",
+      "status_reason": "The Rust and Python APIs now document and test graceful shutdown, immediate abort, and final-handle Drop behavior.",
       "owner": "maintainers",
-      "follow_up": "Track issue #90",
+      "follow_up": "Closed by PR-204",
       "url": "https://github.com/jscott3201/rusty-modbus/issues/90",
       "requirement_ids": [
         "TCP-011",
@@ -5192,10 +5391,11 @@
     },
     {
       "id": "ISSUE-92",
-      "title": "Python bindings do not expose all Rust capabilities",
-      "status": "open",
+      "title": "sim: provide a runnable simulator binary that loads a SimConfig YAML",
+      "status": "closed",
+      "status_reason": "PR #114 ships the packaged YAML simulator executable with readiness, independent request, and bounded shutdown process evidence.",
       "owner": "maintainers",
-      "follow_up": "Track issue #92",
+      "follow_up": "Closed by PR #114",
       "url": "https://github.com/jscott3201/rusty-modbus/issues/92",
       "requirement_ids": [
         "CONF-008"
@@ -5203,10 +5403,11 @@
     },
     {
       "id": "ISSUE-93",
-      "title": "CLI exposes a limited operation set",
-      "status": "open",
+      "title": "sim: SimConfig `faults:` and `random`/`increment` update modes are parsed but never enforced",
+      "status": "closed",
+      "status_reason": "PR #114 makes unsupported fault and dynamic update configuration fail shared pre-runtime validation rather than remain silently inert, with package and conformance tests.",
       "owner": "maintainers",
-      "follow_up": "Track issue #93",
+      "follow_up": "Closed by PR #114",
       "url": "https://github.com/jscott3201/rusty-modbus/issues/93",
       "requirement_ids": [
         "CONF-008"

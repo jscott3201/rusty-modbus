@@ -1,5 +1,6 @@
 //! `ModbusClient` — high-level async Modbus client.
 
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,26 +11,68 @@ use rusty_modbus_frame::OwnedResponsePdu;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_tcp::transport::{TransportConnect, TransportSink, TransportStream};
 use rusty_modbus_tcp::{TcpConfig, TcpSink, TcpTransport, TransportError};
-use rusty_modbus_types::{FunctionCode, MAX_PDU_SIZE, MbapHeader, UnitId};
-use tokio::sync::{Semaphore, watch};
+use rusty_modbus_types::{ExceptionCode, FunctionCode, MAX_PDU_SIZE, MbapHeader, UnitId};
 use tokio::time::{self, Duration};
 use tracing::{debug, trace, warn};
 
 use crate::config::ClientConfig;
 use crate::error::ClientError;
+use crate::lifecycle::{ClientLifecycle, OperationGuard};
 use crate::reader;
+use crate::session::{
+    DispatchGuard, SessionRetirementReason, SessionReuseSafety, SessionReuseVerdict,
+};
 use crate::transaction::{self, TransactionManager};
 
+/// Whether replaying a request after an ambiguous local failure is safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequestKind {
+    ReplaySafe,
+    Mutating,
+}
+
+impl RequestKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReplaySafe => "replay_safe",
+            Self::Mutating => "mutating",
+        }
+    }
+}
+
+enum AttemptDisposition {
+    Complete(Result<OwnedResponsePdu, ClientError>),
+    Retry {
+        reason: &'static str,
+        error: ClientError,
+    },
+}
+
+enum PollOutcome<T> {
+    Ready(T),
+    Deadline,
+    Cancelled,
+}
+
 /// High-level async Modbus client with transaction pipelining.
+///
+/// [`shutdown`](Self::shutdown) seals admission, drains admitted operations up
+/// to [`ClientConfig::shutdown_timeout`], and joins the client-owned tasks.
+/// [`abort`](Self::abort) requests immediate cancellation without waiting.
+/// Dropping the final owner uses the same immediate cancellation path; dropping
+/// another `Arc<ModbusClient<_>>` handle does not affect the shared client.
+///
+/// Lifecycle completion is logical. [`TransportSink`] has no close operation,
+/// so shutdown does not promise a transport flush or physical socket close
+/// while the sink remains owned. Cancellation of a send may occur after the
+/// transport accepted some or all frame bytes.
 pub struct ModbusClient<S: TransportSink + Send + 'static = TcpSink> {
     sink: tokio::sync::Mutex<S>,
     txn_mgr: Arc<TransactionManager>,
     config: ClientConfig,
     connected: Arc<AtomicBool>,
-    semaphore: Arc<Semaphore>,
-    shutdown_tx: watch::Sender<bool>,
-    reader_handle: Option<tokio::task::JoinHandle<()>>,
-    sweep_handle: Option<tokio::task::JoinHandle<()>>,
+    lifecycle: Arc<ClientLifecycle>,
+    reuse_safety: Arc<SessionReuseSafety>,
 }
 
 fn checked_pdu_length(pdu_len: usize) -> Result<u16, ClientError> {
@@ -53,11 +96,52 @@ fn checked_pdu_length(pdu_len: usize) -> Result<u16, ClientError> {
     Ok(u16::try_from(pdu_len).expect("MAX_PDU_SIZE fits in u16"))
 }
 
+fn operation_budget(timeout: Duration, retry_delay: Duration, max_retries: u32) -> Duration {
+    timeout
+        .saturating_mul(max_retries)
+        .saturating_add(timeout)
+        .saturating_add(retry_delay.saturating_mul(max_retries))
+}
+
+fn saturating_instant_add(start: time::Instant, duration: Duration) -> time::Instant {
+    if let Some(deadline) = start.checked_add(duration) {
+        return deadline;
+    }
+
+    let mut lower = Duration::ZERO;
+    let mut upper = duration;
+    while upper.saturating_sub(lower) > Duration::from_nanos(1) {
+        let midpoint = lower.saturating_add(upper.saturating_sub(lower) / 2);
+        if start.checked_add(midpoint).is_some() {
+            lower = midpoint;
+        } else {
+            upper = midpoint;
+        }
+    }
+    start.checked_add(lower).unwrap_or(start)
+}
+
+async fn poll_before_deadline_or_cancel<F: Future>(
+    deadline: time::Instant,
+    operation: &mut OperationGuard,
+    future: F,
+) -> PollOutcome<F::Output> {
+    let sleep = time::sleep_until(deadline);
+    tokio::pin!(sleep);
+    tokio::pin!(future);
+    tokio::select! {
+        biased;
+        () = operation.cancelled() => PollOutcome::Cancelled,
+        () = &mut sleep => PollOutcome::Deadline,
+        output = &mut future => PollOutcome::Ready(output),
+    }
+}
+
 impl ModbusClient {
     /// Connect to a Modbus/TCP server.
     ///
     /// Establishes the TCP connection, spawns the background reader task
-    /// and the timeout sweep task.
+    /// and the request-deadline task.
     ///
     /// # Errors
     ///
@@ -94,9 +178,14 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
     ) -> Self {
         let txn_mgr = Arc::new(TransactionManager::new());
         let max_in_flight = config.max_in_flight.clamp(1, transaction::MAX_SLOTS);
-        let semaphore = Arc::new(Semaphore::new(max_in_flight));
         let connected = Arc::new(AtomicBool::new(true));
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let reuse_safety = txn_mgr.reuse_safety();
+        let lifecycle = ClientLifecycle::new(
+            max_in_flight,
+            Arc::clone(&txn_mgr),
+            Arc::clone(&connected),
+            Arc::clone(&reuse_safety),
+        );
 
         debug!(
             max_in_flight,
@@ -109,29 +198,23 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
             stream,
             Arc::clone(&txn_mgr),
             Arc::clone(&connected),
-            shutdown_rx,
+            Arc::clone(&reuse_safety),
+            lifecycle.task_stop_receiver(),
         );
 
-        // Spawn timeout sweep task.
-        let sweep_txn_mgr = Arc::clone(&txn_mgr);
-        let sweep_timeout = config.timeout;
-        let sweep_handle = tokio::spawn(async move {
-            let mut interval = time::interval(Duration::from_millis(500));
-            loop {
-                interval.tick().await;
-                sweep_txn_mgr.sweep_timeouts(sweep_timeout);
-            }
+        let deadline_txn_mgr = Arc::clone(&txn_mgr);
+        let deadline_handle = tokio::spawn(async move {
+            deadline_txn_mgr.run_deadline_scheduler().await;
         });
+        lifecycle.install_tasks(reader_handle, deadline_handle);
 
         Self {
             sink: tokio::sync::Mutex::new(sink),
             txn_mgr,
             config,
             connected,
-            semaphore,
-            shutdown_tx,
-            reader_handle: Some(reader_handle),
-            sweep_handle: Some(sweep_handle),
+            lifecycle,
+            reuse_safety,
         }
     }
 
@@ -161,10 +244,10 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
     /// read timeout does not flip this to `false`, so a silently half-open
     /// socket (e.g. a peer crash without RST) may report connected until TCP
     /// keepalive probes fail. In-flight requests still fail with
-    /// [`ClientError::Timeout`] via the transaction sweep regardless.
+    /// [`ClientError::Timeout`] via the transaction deadline regardless.
     #[must_use]
     pub fn is_connected(&self) -> bool {
-        self.connected.load(Ordering::Relaxed)
+        self.lifecycle.is_running() && self.connected.load(Ordering::Acquire)
     }
 
     /// The default unit ID for this client.
@@ -173,31 +256,76 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         self.config.unit_id
     }
 
-    /// Graceful shutdown: stop new requests, drain in-flight, cancel remaining.
+    /// Return the sticky local session reuse-safety verdict.
+    ///
+    /// A running client that has not observed a retirement condition reports
+    /// [`SessionReuseVerdict::NotQuiescent`].
+    /// [`SessionReuseVerdict::ReuseEligible`] is published only after graceful
+    /// shutdown has sealed admission, drained logical operations and transactions,
+    /// and joined the reader and deadline tasks. Any retirement reason is sticky,
+    /// with the first observed reason retained.
+    ///
+    /// This is not a peer health or liveness check and does not recover, return,
+    /// or reinsert either transport half.
+    #[must_use]
+    pub fn session_reuse_verdict(&self) -> SessionReuseVerdict {
+        self.reuse_safety.verdict()
+    }
+
+    /// Retire on validation errors produced only after a correlated typed response.
+    pub(crate) fn finish_typed_response<T>(
+        &self,
+        result: Result<T, ClientError>,
+    ) -> Result<T, ClientError> {
+        let reason = match result.as_ref().err() {
+            Some(ClientError::UnexpectedResponseEcho { .. }) => {
+                Some(SessionRetirementReason::TypedResponseEchoMismatch)
+            }
+            Some(
+                ClientError::Codec(_)
+                | ClientError::ShortResponse { .. }
+                | ClientError::UnexpectedResponseLength { .. }
+                | ClientError::UnexpectedResponsePadding { .. }
+                | ClientError::UnexpectedFileRecordSubResponseCount { .. }
+                | ClientError::InvalidDeviceIdentificationContinuation { .. }
+                | ClientError::DeviceIdentificationPaginationLimit { .. },
+            ) => Some(SessionRetirementReason::TypedResponseDataInvalid),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            self.reuse_safety.retire(reason);
+        }
+        result
+    }
+
+    /// Gracefully seal admission and drain already-admitted operations.
+    ///
+    /// The configured [`ClientConfig::shutdown_timeout`] starts when admission
+    /// is sealed. If the deadline expires, remaining operations receive
+    /// [`ClientError::ShuttingDown`]. This method returns only after the
+    /// client-owned reader and deadline tasks have terminated.
     pub async fn shutdown(&self) {
         debug!(
-            pending = self.txn_mgr.pending_count(),
+            active = self.lifecycle.active_count(),
             "shutting down Modbus client"
         );
-        // Signal reader to stop.
-        let _ = self.shutdown_tx.send(true);
-        self.connected.store(false, Ordering::Relaxed);
+        let deadline = saturating_instant_add(time::Instant::now(), self.config.shutdown_timeout);
+        self.lifecycle.shutdown(deadline).await;
+    }
 
-        // Wait for in-flight transactions up to shutdown_timeout.
-        let deadline = time::Instant::now() + self.config.shutdown_timeout;
-        while time::Instant::now() < deadline && self.txn_mgr.pending_count() > 0 {
-            time::sleep(Duration::from_millis(50)).await;
-        }
-
-        // Cancel any remaining.
-        let remaining = self.txn_mgr.pending_count();
-        if remaining > 0 {
-            warn!(
-                pending = remaining,
-                "cancelling pending Modbus transactions"
-            );
-        }
-        self.txn_mgr.cancel_all(|| ClientError::ShuttingDown);
+    /// Immediately cancel client work without waiting for task termination.
+    ///
+    /// This operation is synchronous, idempotent, and does not require an
+    /// active Tokio runtime. A later [`shutdown`](Self::shutdown) call may be
+    /// used to join the client-owned tasks. It does not flush or close the
+    /// generic transport sink, and a cancelled send may already have written
+    /// some or all request bytes.
+    pub fn abort(&self) {
+        debug!(
+            active = self.lifecycle.active_count(),
+            "aborting Modbus client"
+        );
+        self.lifecycle.abort(SessionRetirementReason::Aborted);
     }
 
     /// Send a raw request PDU and await the owned response.
@@ -205,7 +333,7 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
     /// This is the core method used by all typed request methods.
     #[tracing::instrument(
         level = "debug",
-        skip(self, pdu_data),
+        skip(self, pdu_data, operation),
         fields(
             unit_id = unit_id.0,
             function_code = function_code.code(),
@@ -218,22 +346,34 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         unit_id: UnitId,
         function_code: FunctionCode,
         pdu_data: &[u8],
+        pdu_len: u16,
+        attempt_deadline: time::Instant,
+        operation: &mut OperationGuard,
     ) -> Result<OwnedResponsePdu, ClientError> {
-        if !self.is_connected() {
+        if !self.connected.load(Ordering::Acquire) {
             warn!("request rejected because client is disconnected");
             return Err(ClientError::NotConnected);
         }
-        let pdu_len = checked_pdu_length(pdu_data.len())?;
 
-        // Acquire semaphore permit (limits concurrency).
-        let _permit = self
-            .semaphore
-            .acquire()
-            .await
-            .map_err(|_| ClientError::ShuttingDown)?;
+        // Lock before registration so a request cannot expire while queued for
+        // the sink and then be transmitted as an orphan.
+        let mut sink =
+            match poll_before_deadline_or_cancel(attempt_deadline, operation, self.sink.lock())
+                .await
+            {
+                PollOutcome::Ready(sink) => sink,
+                PollOutcome::Deadline => {
+                    warn!("request deadline elapsed while waiting for the transport sink");
+                    return Err(ClientError::Timeout);
+                }
+                PollOutcome::Cancelled => return Err(ClientError::ShuttingDown),
+            };
 
         // Register transaction.
-        let (txn_id, rx) = self.txn_mgr.register(function_code)?;
+        let (registration, mut rx) =
+            self.txn_mgr
+                .register_guarded(unit_id, function_code, attempt_deadline)?;
+        let txn_id = registration.transaction_id();
         tracing::Span::current().record("txn_id", txn_id.0);
         trace!(txn_id = txn_id.0, "registered Modbus transaction");
 
@@ -244,47 +384,66 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
             pdu: Bytes::copy_from_slice(pdu_data),
         };
 
-        // Send frame. If send fails, cancel the registered transaction to
-        // prevent the slot from being leaked until the sweep timeout.
-        {
-            let mut sink = self.sink.lock().await;
-            if let Err(e) = sink.send(frame).await {
+        // If sending fails or reaches the deadline, remove the registration so
+        // the slot is not retained until a later scheduler pass.
+        let mut dispatch = DispatchGuard::armed(&self.reuse_safety);
+        match poll_before_deadline_or_cancel(attempt_deadline, operation, sink.send(frame)).await {
+            PollOutcome::Ready(Ok(())) => {}
+            PollOutcome::Ready(Err(e)) => {
+                let reason = if matches!(&e, TransportError::Timeout) {
+                    SessionRetirementReason::RequestTimedOut
+                } else {
+                    SessionRetirementReason::SendFailed
+                };
+                self.reuse_safety.retire(reason);
                 warn!(txn_id = txn_id.0, error = %e, "failed to send Modbus request");
-                self.txn_mgr
-                    .complete(txn_id, Err(ClientError::Transport(e)));
-                return match rx.await {
-                    Ok(result) => result,
-                    Err(_) => Err(ClientError::ShuttingDown),
+                return Err(ClientError::Transport(e));
+            }
+            PollOutcome::Deadline => {
+                self.reuse_safety
+                    .retire(SessionRetirementReason::RequestTimedOut);
+                warn!(
+                    txn_id = txn_id.0,
+                    "Modbus request send reached its deadline"
+                );
+                return Err(ClientError::Timeout);
+            }
+            PollOutcome::Cancelled => {
+                return match rx.try_recv() {
+                    Ok(Ok(response)) => {
+                        dispatch.disarm();
+                        Ok(response)
+                    }
+                    Ok(Err(error)) => Err(error),
+                    Err(
+                        tokio::sync::oneshot::error::TryRecvError::Empty
+                        | tokio::sync::oneshot::error::TryRecvError::Closed,
+                    ) => Err(ClientError::ShuttingDown),
                 };
             }
         }
+        drop(sink);
         trace!(txn_id = txn_id.0, "sent Modbus request frame");
 
         // Await response via oneshot channel.
-        let response = if let Ok(result) = rx.await {
-            result?
-        } else {
-            warn!(
-                txn_id = txn_id.0,
-                "response channel closed before completion"
-            );
-            return Err(ClientError::ShuttingDown);
+        let response = match rx.await {
+            Ok(Ok(response)) => {
+                dispatch.disarm();
+                response
+            }
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                self.reuse_safety
+                    .retire(SessionRetirementReason::ResponseChannelClosed);
+                warn!(
+                    txn_id = txn_id.0,
+                    "response channel closed before completion"
+                );
+                return Err(ClientError::ShuttingDown);
+            }
         };
 
-        // Verify the server echoed the requested function code (Modbus V1.1b3
-        // §4.4: a normal response repeats the FC; an error response sets
-        // `fc | 0x80`). Reject anything else so a stale or misrouted frame that
-        // happens to land on this transaction slot cannot be delivered as if it
-        // answered this request.
-        let expected = function_code.code();
         let got = response.function_code();
-        if got != expected && got != (expected | 0x80) {
-            warn!(
-                txn_id = txn_id.0,
-                expected, got, "server response function code did not match request"
-            );
-            return Err(ClientError::UnexpectedResponse { expected, got });
-        }
 
         debug!(
             txn_id = txn_id.0,
@@ -301,11 +460,16 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         fields(unit_id = 0u8, pdu_len = pdu_data.len())
     )]
     pub(crate) async fn send_broadcast(&self, pdu_data: &[u8]) -> Result<(), ClientError> {
-        if !self.is_connected() {
+        if !self.connected.load(Ordering::Acquire) {
             warn!("broadcast rejected because client is disconnected");
             return Err(ClientError::NotConnected);
         }
         let pdu_len = checked_pdu_length(pdu_data.len())?;
+
+        let mut operation = self.lifecycle.admit().await?;
+        if operation.is_cancelled() {
+            return Err(ClientError::ShuttingDown);
+        }
 
         let header = MbapHeader::new(
             0, // Transaction ID doesn't matter for broadcast.
@@ -316,11 +480,95 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
             pdu: Bytes::copy_from_slice(pdu_data),
         };
 
-        let mut sink = self.sink.lock().await;
-        sink.send(frame).await.map_err(ClientError::Transport)?;
+        let mut sink = tokio::select! {
+            biased;
+            () = operation.cancelled() => return Err(ClientError::ShuttingDown),
+            sink = self.sink.lock() => sink,
+        };
+        let mut dispatch = DispatchGuard::armed(&self.reuse_safety);
+        let result = tokio::select! {
+            biased;
+            () = operation.cancelled() => return Err(ClientError::ShuttingDown),
+            result = sink.send(frame) => result,
+        };
+        match result {
+            Ok(()) => dispatch.disarm(),
+            Err(error) => {
+                let reason = if matches!(&error, TransportError::Timeout) {
+                    SessionRetirementReason::RequestTimedOut
+                } else {
+                    SessionRetirementReason::SendFailed
+                };
+                self.reuse_safety.retire(reason);
+                return Err(ClientError::Transport(error));
+            }
+        }
         debug!("sent Modbus broadcast frame");
 
         Ok(())
+    }
+
+    fn classify_attempt(
+        &self,
+        request_kind: RequestKind,
+        attempt: u32,
+        result: Result<OwnedResponsePdu, ClientError>,
+    ) -> AttemptDisposition {
+        match result {
+            Ok(OwnedResponsePdu::Exception(exc))
+                if exc.exception_code == ExceptionCode::Acknowledge =>
+            {
+                warn!(
+                    attempt,
+                    retry_suppression = "acknowledge_is_terminal",
+                    "returning terminal Modbus Acknowledge exception"
+                );
+                AttemptDisposition::Complete(Ok(OwnedResponsePdu::Exception(exc)))
+            }
+            Ok(OwnedResponsePdu::Exception(exc))
+                if exc.exception_code == ExceptionCode::ServerDeviceBusy
+                    && self.config.retry.is_retryable(exc.exception_code) =>
+            {
+                AttemptDisposition::Retry {
+                    reason: "server_device_busy",
+                    error: ClientError::Exception(exc),
+                }
+            }
+            Ok(response) => AttemptDisposition::Complete(Ok(response)),
+            Err(ClientError::Timeout) if request_kind == RequestKind::ReplaySafe => {
+                AttemptDisposition::Retry {
+                    reason: "attempt_timeout",
+                    error: ClientError::Timeout,
+                }
+            }
+            Err(ClientError::Transport(TransportError::Timeout))
+                if request_kind == RequestKind::ReplaySafe =>
+            {
+                AttemptDisposition::Retry {
+                    reason: "transport_timeout",
+                    error: ClientError::Transport(TransportError::Timeout),
+                }
+            }
+            Err(error @ ClientError::Timeout) => {
+                warn!(
+                    attempt,
+                    request_kind = request_kind.as_str(),
+                    retry_suppression = "ambiguous_mutation",
+                    "not retrying timed-out Modbus mutation"
+                );
+                AttemptDisposition::Complete(Err(error))
+            }
+            Err(error @ ClientError::Transport(TransportError::Timeout)) => {
+                warn!(
+                    attempt,
+                    request_kind = request_kind.as_str(),
+                    retry_suppression = "ambiguous_mutation",
+                    "not retrying transport timeout for Modbus mutation"
+                );
+                AttemptDisposition::Complete(Err(error))
+            }
+            Err(error) => AttemptDisposition::Complete(Err(error)),
+        }
     }
 
     /// Send a request with retry logic.
@@ -330,6 +578,7 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         fields(
             unit_id = unit_id.0,
             function_code = function_code.code(),
+            request_kind = request_kind.as_str(),
             max_retries = self.config.retry.max_retries
         )
     )]
@@ -338,58 +587,111 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         unit_id: UnitId,
         function_code: FunctionCode,
         pdu_data: &[u8],
+        request_kind: RequestKind,
     ) -> Result<OwnedResponsePdu, ClientError> {
-        let mut last_error = None;
+        if !self.connected.load(Ordering::Acquire) {
+            warn!("request rejected because client is disconnected");
+            return Err(ClientError::NotConnected);
+        }
+        let pdu_len = checked_pdu_length(pdu_data.len())?;
 
-        for attempt in 0..=self.config.retry.max_retries {
-            if attempt > 0 {
-                debug!(attempt, "retrying Modbus request");
-                time::sleep(self.config.retry.retry_delay).await;
+        // Admit one logical operation and retain the permit across all attempts
+        // and backoff sleeps.
+        let mut operation = self.lifecycle.admit().await?;
+
+        let operation_start = time::Instant::now();
+        let budget = operation_budget(
+            self.config.timeout,
+            self.config.retry.retry_delay,
+            self.config.retry.max_retries,
+        );
+        let operation_deadline = saturating_instant_add(operation_start, budget);
+        debug!(
+            request_kind = request_kind.as_str(),
+            operation_budget = ?budget,
+            operation_deadline = ?operation_deadline,
+            "admitted Modbus operation"
+        );
+
+        let mut attempts_made = 0u32;
+        let mut last_error = None;
+        loop {
+            if operation.is_cancelled() {
+                return Err(ClientError::ShuttingDown);
+            }
+            if time::Instant::now() >= operation_deadline {
+                return Err(ClientError::RetriesExhausted {
+                    attempts: attempts_made,
+                    last_error: Box::new(last_error.unwrap_or(ClientError::Timeout)),
+                });
             }
 
-            match self.send_request(unit_id, function_code, pdu_data).await {
-                Ok(response) => {
-                    // Check if it's an exception response we should retry.
-                    if let OwnedResponsePdu::Exception(exc) = response {
-                        if self.config.retry.is_retryable(exc.exception_code) {
-                            warn!(
-                                attempt,
-                                exception_code = exc.exception_code.code(),
-                                "received retryable Modbus exception"
-                            );
-                            last_error = Some(ClientError::Exception(exc));
-                            continue;
-                        }
-                        return Ok(OwnedResponsePdu::Exception(exc));
-                    }
-                    return Ok(response);
-                }
-                Err(ClientError::Timeout) if attempt < self.config.retry.max_retries => {
-                    warn!(attempt, "Modbus request timed out; retrying");
-                    last_error = Some(ClientError::Timeout);
-                }
-                Err(e) => {
-                    return Err(e);
-                }
+            let attempt_start = time::Instant::now();
+            let attempt_deadline =
+                saturating_instant_add(attempt_start, self.config.timeout).min(operation_deadline);
+            attempts_made = attempts_made.saturating_add(1);
+            debug!(
+                attempt = attempts_made,
+                request_kind = request_kind.as_str(),
+                attempt_deadline = ?attempt_deadline,
+                "starting Modbus request attempt"
+            );
+
+            let result = self
+                .send_request(
+                    unit_id,
+                    function_code,
+                    pdu_data,
+                    pdu_len,
+                    attempt_deadline,
+                    &mut operation,
+                )
+                .await;
+
+            let (retry_reason, error) =
+                match self.classify_attempt(request_kind, attempts_made, result) {
+                    AttemptDisposition::Complete(result) => return result,
+                    AttemptDisposition::Retry { reason, error } => (reason, error),
+                };
+
+            warn!(
+                attempt = attempts_made,
+                request_kind = request_kind.as_str(),
+                retry_reason,
+                "Modbus request attempt is retryable"
+            );
+            last_error = Some(error);
+
+            if attempts_made > self.config.retry.max_retries || attempts_made == u32::MAX {
+                return Err(ClientError::RetriesExhausted {
+                    attempts: attempts_made,
+                    last_error: Box::new(last_error.expect("retryable attempt recorded an error")),
+                });
+            }
+
+            let backoff_deadline =
+                saturating_instant_add(time::Instant::now(), self.config.retry.retry_delay)
+                    .min(operation_deadline);
+            debug!(
+                attempt = attempts_made,
+                retry_reason,
+                backoff_deadline = ?backoff_deadline,
+                "waiting before Modbus request retry"
+            );
+            tokio::select! {
+                biased;
+                () = operation.cancelled() => return Err(ClientError::ShuttingDown),
+                () = time::sleep_until(backoff_deadline) => {}
             }
         }
-
-        Err(ClientError::RetriesExhausted {
-            attempts: self.config.retry.max_retries + 1,
-            last_error: Box::new(last_error.unwrap_or(ClientError::Timeout)),
-        })
     }
 }
 
 impl<S: TransportSink + Send + 'static> Drop for ModbusClient<S> {
     fn drop(&mut self) {
-        let _ = self.shutdown_tx.send(true);
-        if let Some(h) = self.reader_handle.take() {
-            h.abort();
-        }
-        if let Some(h) = self.sweep_handle.take() {
-            h.abort();
-        }
+        self.lifecycle
+            .abort(SessionRetirementReason::FinalOwnerDropped);
+        self.lifecycle.abort_coordinator();
     }
 }
 
@@ -398,7 +700,10 @@ impl<S: TransportSink + Send + 'static> std::fmt::Debug for ModbusClient<S> {
         f.debug_struct("ModbusClient")
             .field("unit_id", &self.config.unit_id)
             .field("connected", &self.is_connected())
+            .field("lifecycle", &self.lifecycle.phase_name())
+            .field("active", &self.lifecycle.active_count())
             .field("pending", &self.txn_mgr.pending_count())
+            .field("session_reuse_verdict", &self.session_reuse_verdict())
             .finish_non_exhaustive()
     }
 }
@@ -437,5 +742,16 @@ mod tests {
                 }
             ))) if length == MAX_PDU_SIZE + 1
         ));
+    }
+
+    #[test]
+    fn operation_budget_and_deadline_arithmetic_saturate_without_panicking() {
+        assert_eq!(
+            operation_budget(Duration::MAX, Duration::MAX, u32::MAX),
+            Duration::MAX
+        );
+
+        let start = time::Instant::now();
+        assert!(saturating_instant_add(start, Duration::MAX) >= start);
     }
 }

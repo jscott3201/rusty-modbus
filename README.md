@@ -7,7 +7,20 @@ TCP-to-RTU-over-TCP gatewaying, connection pooling, simulation, packaging, bench
 and a diagnostic CLI.
 
 [![CI](https://github.com/jscott3201/rusty-modbus/actions/workflows/ci.yml/badge.svg)](https://github.com/jscott3201/rusty-modbus/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
+> [!WARNING]
+> **The RTU client and the gateway are not ready for live equipment.** Use them
+> on a test bench only.
+>
+> - After a timeout, an RTU client can return the late answer as the result of
+>   the next request. This affects serial and RTU-over-TCP.
+> - A serial response that arrives in pieces or with a bad CRC ends the client's
+>   connection.
+> - The gateway opens a connection for each request, so requests can overlap on
+>   one RTU line.
+>
+> Modbus TCP matches each response to its request and does not have these faults.
 
 ## Conformance scope
 
@@ -29,7 +42,7 @@ state or imply Modbus Organization conformance testing or certification.
 - **Pluggable server** — async `DataStore` trait for custom register backends
 - **TCP-to-RTU-over-TCP gateway** — request routing and frame translation; no physical serial gateway
 - **Connection pooling** — two-pool architecture with idle eviction and reconnect backoff
-- **YAML simulator** — initial register maps and device profiles; parsed update and fault settings are not active
+- **YAML simulator** — runnable static TCP device maps with fail-loud configuration validation and parseable readiness output
 - **CLI tool** — read/write/server/shell/dashboard/discover commands with JSON output
 - **Python bindings** — CPython 3.14/3.14t wheels with typed async/sync clients and server stores
 - **Conformance evidence** — 70 requirement rows and the live Rust conformance-test inventory in the [profile ledger](docs/conformance/ledger.md)
@@ -41,7 +54,7 @@ state or imply Modbus Organization conformance testing or certification.
 
 ```toml
 [dependencies]
-rusty-modbus = "0.1"
+rusty-modbus = "0.2"
 tokio = { version = "1", features = ["full"] }
 ```
 
@@ -74,6 +87,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 The `rusty-modbus` facade crate enables the `tcp` client feature by default.
 Enable `server`, `rtu`, `tls`, `pool`, `gateway`, or `full` when those modules
 are needed.
+
+## Simulator
+
+The `rusty-modbus-sim` package installs a separate executable for validated
+static device configurations:
+
+```bash
+cargo run -p rusty-modbus-sim -- crates/rusty-modbus-sim/examples/basic.yaml
+
+# After publication to crates.io
+cargo install rusty-modbus-sim
+rusty-modbus-sim device.yaml
+```
+
+Successful bind writes
+`RUSTY_MODBUS_SIM_READY address=<SocketAddr> unit_id=<u8>` to stdout. Dynamic
+update modes, fault entries, unknown fields, invalid block ranges, and
+overlapping blocks are rejected before bind. The
+[simulator README](crates/rusty-modbus-sim/README.md) defines the YAML and
+process-output contracts.
 
 ## Python Quick Start
 
@@ -132,8 +165,8 @@ modbus shell -H 192.168.1.100
 # Discover devices on a subnet
 modbus discover --range 192.168.1.0/24
 
-# Run an in-memory Modbus/TCP server
-modbus server --listen 0.0.0.0:5502 --holding 0=0x1234
+# Run an in-memory Modbus/TCP server with a 10-second shutdown deadline
+modbus server --listen 0.0.0.0:5502 --shutdown-timeout-secs 10 --holding 0=0x1234
 
 # JSON output (for scripting)
 modbus read -H 192.168.1.100 holding 0 10 --format json
@@ -203,12 +236,12 @@ crates/
   rusty-modbus-client/      Pipelined async client
   rusty-modbus-server/      Pluggable DataStore server
   rusty-modbus-gateway/     TCP <-> RTU-over-TCP bridge
-  rusty-modbus-sim/         YAML simulator + device profiles
+  rusty-modbus-sim/         YAML simulator library, executable, and device profiles
   rusty-modbus-cli/         CLI binary (read/write/server/shell/dashboard/discover)
   rusty-modbus/             Facade crate with feature flags
   rusty-modbus-conformance/ Requirement-oriented test suite
   rusty-modbus-python/      PyO3 bindings, excluded from the Rust workspace
-benchmarks/                 Criterion benchmarks + stress-test binary
+benchmarks/                 Criterion benchmarks, stress-test and read-cost binaries
 ```
 
 ## Feature Flags
@@ -294,15 +327,17 @@ bash scripts/install-hooks.sh
 # Check facade with all features
 cargo check -p rusty-modbus --features full --examples
 
-# License/advisory checks
-cargo deny check
+# License, source and advisory checks
+cargo deny check bans licenses sources
+cargo audit
 
-# Fast benchmark smoke: codec microbenches + single-connection pipelined TCP
+# Fast benchmark smoke: codec + pipelined TCP + uncontended pool lifecycle rows
 scripts/bench-local.sh smoke
 
 # Focused benchmark runs
 scripts/bench-local.sh codec --quick --noplot
 scripts/bench-local.sh tcp-pipelined --quick --noplot
+scripts/bench-local.sh tcp-pool --quick --noplot
 scripts/bench-local.sh stress --duration 10 --clients 1 --in-flight 8 --operation mixed --json
 
 # Docker benchmark target
@@ -333,8 +368,11 @@ Release flow:
    which publishes crates in dependency order, publishes Python distributions
    to PyPI, and builds CLI release binaries.
 
-Minimum Rust version: 1.95 (pinned in `rust-toolchain.toml`)
+Minimum Rust version: 1.100 (pinned in `rust-toolchain.toml`)
 
 ## License
 
-MIT
+Licensed under either of these, at your option:
+
+- [MIT license](LICENSE-MIT)
+- [Apache License 2.0](LICENSE-APACHE)

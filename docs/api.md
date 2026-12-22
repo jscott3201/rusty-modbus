@@ -1,7 +1,7 @@
 # API Surfaces
 
-This document summarizes the public Rust and Python surfaces for the 0.1.1
-candidate. The project remains pre-1.0, and these APIs may change.
+This document summarizes the public Rust and Python surfaces for
+release 0.2.0. The project remains pre-1.0, and these APIs may change.
 
 ## Conformance evidence
 
@@ -21,7 +21,7 @@ deviations and evidence gaps.
 
 ## Rust Crates
 
-The Rust workspace uses edition 2024 with MSRV 1.95. The root facade crate is
+The Rust workspace uses edition 2024 with MSRV 1.100. The root facade crate is
 `rusty-modbus`; lower-level crates are also publishable so users can depend on a
 smaller API when they only need codec, transport, server, or simulator pieces.
 
@@ -35,10 +35,10 @@ smaller API when they only need codec, transport, server, or simulator pieces.
 | `rusty-modbus-rtu` | Serial RTU and RTU-over-TCP transports, plus timestamp-driven RTU assembly. |
 | `rusty-modbus-tls` | Modbus/TCP Security TLS transport and role primitives using rustls; not a composed secured server. |
 | `rusty-modbus-client` | Pipelined async client with typed function-code methods. |
-| `rusty-modbus-server` | Async server and pluggable `DataStore` trait. |
+| `rusty-modbus-server` | TCP server and `DataStore`; optional bounded identity-only TLS foundation, not role authorization. |
 | `rusty-modbus-pool` | Connection pooling for client workloads. |
 | `rusty-modbus-gateway` | TCP frontend with RTU-over-TCP backend routing and frame translation; not a physical serial gateway. |
-| `rusty-modbus-sim` | YAML-driven in-process simulator. |
+| `rusty-modbus-sim` | YAML-driven static Modbus/TCP simulator library and installable executable. |
 
 The CLI crate is intentionally `publish = false`; release binaries are produced
 by the GitHub release pipeline instead of crates.io.
@@ -51,7 +51,7 @@ by the GitHub release pipeline instead of crates.io.
 | `rtu` | no | `rusty_modbus::rtu` configuration and RTU-over-TCP support, without physical serial dependencies |
 | `rtu-serial` | no | Physical serial support in `rusty_modbus::rtu`, in addition to `rtu` |
 | `rtu-tcp` | no | Alias for `rtu`, without physical serial dependencies |
-| `tls` | no | `rusty_modbus::tls` |
+| `tls` | no | `rusty_modbus::tls`; with `server`, identity-only TLS server types and `TlsServer` alias |
 | `server` | no | `rusty_modbus::server`, `rusty_modbus::Server` |
 | `gateway` | no | `rusty_modbus::gateway`, `rusty_modbus::Gateway` |
 | `pool` | no | `rusty_modbus::pool` |
@@ -59,6 +59,72 @@ by the GitHub release pipeline instead of crates.io.
 
 The foundation crates `types`, `codec`, and `frame` are always re-exported by
 the facade crate.
+
+## Identity-only TLS server
+
+This opt-in Rust API is deliberately narrower than a role-authorized Modbus
+Security server. Enable `rusty-modbus-server/tls`, or facade `server` + `tls`
+(`full` also includes both). TLS-only does not enable the server dependency;
+default TCP and server-only normal graphs remain TLS-free.
+
+```rust,no_run
+use std::sync::Arc;
+use rusty_modbus::{server::{InMemoryStore, StoreConfig, TlsModbusServerConfig}, tls::TlsServerConfig, TlsServer};
+# async fn example() -> Result<(), Box<dyn std::error::Error>> {
+let config = TlsModbusServerConfig::new(TlsServerConfig {
+    server_cert: "server.pem".into(), server_key: "server-key.pem".into(),
+    ca_cert: "client-ca.pem".into(), ..TlsServerConfig::default()
+});
+let server = TlsServer::start(config, Arc::new(InMemoryStore::new(StoreConfig::default()))).await?;
+let address = server.local_addr();
+let counters = server.metrics();
+let outcome = server.stop().await;
+# let _ = (address, counters, outcome);
+# Ok(()) }
+```
+
+Paths are operator-supplied certificates/keys, not shipped credentials. New
+startup rejects `require_client_cert=false`, **any** `authz_callback`, zero
+capacities/timeouts and capacities above Tokio's semaphore bound before bind.
+Invalid certificate/CA/key errors also precede bind. Errors are the separate
+`IdentityTlsConfigError` / `TlsServerStartError` types; existing server error enums
+are unchanged.
+
+All CA-authenticated peers have datastore access. Role metadata is not consulted
+per request, and absent or unparseable roles retain the legacy extractor's `None`
+handling. Do not infer strict R-22 validation, role authorization, PKI lifecycle,
+or full Security-profile completion. The low-level TLS config's allow-all
+`authorize` default and listener behavior have not changed.
+
+Defaults: address `0.0.0.0:802`, Unit ID 1, connection maximum 64, handshake
+maximum 16, handshake timeout 5s, shutdown timeout 10s, read/write timeouts 30s,
+nodelay true, no IP ACL. Every TCP-admitted socket consumes the effective
+`min(max_connections, tls.max_connections)` bound through handshake/session.
+Concurrent handshakes use the lesser of that bound and `max_handshakes`; excess
+sockets are rejected, not queued in unbounded tasks. IP ACL/nodelay precede TLS;
+TLS uses the existing TLS 1.3/512-byte-fragment builder. Read/write `None` disables
+that I/O timer, not connection bounds or stop cancellation.
+
+Requests are sequential per connection, with existing dispatch, broadcast/unit,
+PDU-bound and atomic-store behavior. The new config omits ineffective pipelining
+or outbound TCP settings. `stop()` uses the existing one-deadline, caller-
+cancellation-safe coordinator: pending handshakes cancel, admitted requests
+drain, and unfinished yielding tasks are aborted/joined. Drop is a nonwaiting
+abort request; a non-yielding handler can delay cleanup and immediate rebinding
+is not promised.
+
+`TlsServerMetrics` embeds unchanged `ServerMetrics`. Its TCP accepted/active
+counts include unauthenticated handshake sockets; separate TLS counters expose
+starts, successes, failures, timeouts, cancellations, saturation and active
+sessions. Snapshots are nontransactional. No key/certificate contents are logged.
+No Python/CLI/simulator/gateway API is added. Pipelining, complete peer-context
+authorization and performance/scale qualification remain later work.
+
+The lower-level composition seams are `TcpServerListener::accept_socket`
+(ACL/reservation/nodelay before returning a plaintext TCP socket and lifetime
+guard) and `TlsServerAcceptor::accept` (TLS upgrade plus explicit framed I/O
+timeouts and owned role). Upgrade callers retain guards and own handshake and
+authorization policy. See [ADR 0010](adr/0010-identity-only-tls-server.md).
 
 ## Physical RTU configuration
 
@@ -121,6 +187,29 @@ The client supports typed methods for the public client function-code surface:
 
 Modbus/TCP supports up to 16 concurrent in-flight transactions. RTU transports
 force one in-flight request because RTU frames have no transaction ID.
+`ClientConfig::timeout` applies to each attempt after semaphore admission.
+Waiting for admission is not timed; the bounded logical-request envelope starts
+when a permit is acquired. Response and transport timeouts are retried only for
+replay-safe reads; typed writes are not replayed because a timeout or send
+failure does not prove non-execution. A configured Server Device Busy (`0x06`)
+response can retry either request kind. Acknowledge (`0x05`) is returned as
+`ClientError::Exception` to report accepted, still-processing work; the
+application owns any completion check.
+
+`shutdown().await` atomically seals request admission, lets admitted operations
+drain with response and deadline processing still active, and cancels remaining
+work at `ClientConfig::shutdown_timeout`. It joins the reader and deadline tasks
+before returning. Concurrent calls share one shutdown coordinator. `abort()` is
+the synchronous alternative: it seals and cancels immediately without waiting
+or requiring a live Tokio runtime. A later `shutdown().await` joins the tasks.
+Dropping the final client owner follows the abort path; dropping a non-final
+`Arc` handle does not stop shared work.
+
+These lifecycle operations do not guarantee a flush or physical close while the
+generic sink remains owned. `TransportSink` has no close method, and cancellation
+may happen after some or all request bytes were written. Device Identification
+admits one page at a time, so a shutdown between pages rejects the next page.
+
 These surfaces map to the [TCP client](conformance/ledger.md#profile-tcp-client),
 [physical RTU client](conformance/ledger.md#profile-physical-rtu-client),
 [Modbus/TCP Security](conformance/ledger.md#profile-modbus-security), and
@@ -138,13 +227,55 @@ tables:
 - Holding registers.
 - Input registers.
 
-Optional `DataStore` methods cover file records, FIFO queues, Report Server ID,
-Diagnostics, Read Exception Status, Get Comm Event Counter, and Get Comm Event
-Log. Defaults return `IllegalFunction` for unsupported optional operations, so
-stores only override what they support. The server crate maps to the
+Optional `DataStore` methods cover atomic FC 0x16/0x17 operations, file records,
+FIFO queues, Report Server ID, Diagnostics, Read Exception Status, Get Comm Event
+Counter, Get Comm Event Log, and non-standard function codes. The
+compound-operation and custom-function defaults return `IllegalFunction`.
+Existing stores continue to compile, but FC 0x16 and FC 0x17 remain unavailable
+until the store implements `atomic_mask_write_register` and
+`atomic_read_write_registers_be`.
+
+`DataStore::handle_custom_function` receives the Unit Identifier, raw custom
+function code, and request data without the function byte. Request data is
+bounded to `MAX_PDU_SIZE - 1` bytes by PDU decoding. The response buffer is
+exactly `MAX_PDU_SIZE - 1` bytes and carries only vendor data; the returned
+length selects the initialized prefix. The server prepends the original
+function code, so `Ok(0)` emits a one-byte PDU. An overreported length becomes
+Server Device Failure, while `Err(code)` emits the standard exception PDU.
+Custom broadcasts do not invoke the hook or produce a response.
+
+The custom-function hook is a Rust-only capability; the Python bindings, CLI,
+and simulator do not expose it. Store implementations are trusted in-process
+code, not an authorization or panic-isolation boundary. A secured server must
+authorize requests before custom dispatch. The server crate maps to the
 [TCP server profile](conformance/ledger.md#profile-tcp-server); there is no
 first-party [physical RTU responder](conformance/ledger.md#profile-physical-rtu-responder),
 and TLS primitives do not compose a secured server on their own.
+
+`ServerConfig::validate` runs before bind and rejects zero
+`max_connections`, `max_transactions`, or `shutdown_timeout`. Values of
+`max_transactions` above 16 remain valid configuration, but the server does not
+enforce that field at runtime: each TCP connection processes requests
+sequentially.
+
+`ModbusServer::stop().await` seals listener and request admission and records
+one absolute deadline. Idle connections are signalled to exit and are joined. A
+request admitted before the seal may finish its handler and response send; a
+later frame on that connection is rejected. The supervisor drops the listener
+before waiting, returns `ShutdownOutcome::Drained` when all connection tasks
+finish, or aborts and joins the remainder before returning
+`ShutdownOutcome::Forced`. Concurrent and repeated calls receive the same result
+even if an earlier stop future was cancelled.
+
+`ModbusServer::metrics()` returns an immutable `ServerMetrics` snapshot with
+active connections and requests, accepted connections, access-control denials,
+connection-limit rejections, and accept errors. Accept failures use
+shutdown-interruptible exponential backoff from 10 milliseconds to 1 second.
+
+Tokio abort is cooperative. A datastore future or Python callback that does not
+yield can delay task termination beyond the configured deadline. Dropping a
+server requests a synchronous, non-waiting supervisor abort; it does not provide
+graceful completion or an immediate-rebind guarantee.
 
 The built-in `InMemoryStore` is thread-safe and optimized for common paths:
 
@@ -152,8 +283,17 @@ The built-in `InMemoryStore` is thread-safe and optimized for common paths:
 - Store hooks can write packed coils, register bytes, file records, FIFO data,
   diagnostics, and server-identification payloads directly into response
   buffers.
-- File-record writes are validated before commit to preserve all-or-nothing
-  behavior.
+- FC 0x16 uses one holding-register write guard. FC 0x17 validates its buffers
+  and both table ranges before writing and encoding the post-write read under one
+  guard.
+
+FC 0x15 validates every subrequest before submitting the first write. It then
+calls the backend once per group. Backend failure, cancellation, and concurrent
+access do not provide rollback or a transaction spanning those groups.
+
+Custom stores own transaction and cancellation behavior inside an atomic hook.
+A successful store commit is not rolled back if response encoding or delivery
+fails.
 
 ## Codec And Framing
 
@@ -168,6 +308,29 @@ The current capability and evidence inventory includes validation for:
 - FC 0x18 FIFO response limits.
 - FC 0x2B / MEI 0x0E request/response control fields and pagination behavior.
 - PDU length, MBAP framing, RTU CRC, and exception response handling.
+
+RTU-over-TCP is a separately labeled project extension, not Modbus/TCP or
+physical RTU. Bare/default `RtuOverTcpCodec` and
+`RtuOverTcpTransport::connect` use `CrcScanCompatibility`, preserving the first
+CRC-valid-prefix rule. `RtuOverTcpCodec::with_policy` requires an incoming
+`Request`/`Response` direction, while
+`RtuOverTcpTransport::connect_with_framing_policy` fixes incoming direction to
+`Response`. `FunctionAwareStrict` derives one boundary and CRC-checks only there.
+
+Strict supports FC 0x01-0x04 request/fixed and response/byte-count forms; fixed
+FC 0x05-0x07, selected fixed-word FC 0x08 diagnostics, and FC 0x0B; byte-count
+FC 0x0C, 0x0F, 0x10, 0x11, 0x14, 0x15, and 0x17 forms; fixed FC 0x16; FC 0x18
+with its 16-bit response count; exception responses for those supported standard
+base functions; and bounded FC 0x2B / MEI 0x0E object sequences. The exact
+request/response lengths are documented on the policy API and in
+[ADR 0004](adr/0004-rtu-over-tcp-framing-policy.md).
+
+Strict rejects FC 0x08 Return Query Data, Force Listen Only Mode, unknown
+diagnostic sub-functions, custom/reserved functions, exception-marked requests,
+and non-0x0E MEI forms rather than guessing or compatibility-scanning. Framing
+uses only length fields; length-correct semantic errors remain for typed decode
+and validation. Any framing error is terminal for that connection, and malformed
+input at the 256-byte ADU bound errors without waiting for byte 257.
 
 ## Python Package
 
@@ -184,6 +347,7 @@ Public Python classes:
 | `ModbusClient` | Asyncio client. Methods return `Awaitable[...]`. |
 | `SyncModbusClient` | Blocking client with the same typed operation surface. |
 | `ServerConfig`, `StoreConfig` | Read-only server and store sizing configuration. |
+| `ServerMetrics` | Read-only server connection, request, rejection, and accept-error snapshot. |
 | `InMemoryStore` | Python-visible in-memory store for local servers. |
 | `ModbusServer` | Background Modbus/TCP server wrapper. |
 | `DeviceIdentification` | Result object for FC 0x2B / MEI 0x0E reads. |
@@ -192,6 +356,16 @@ The Python client exposes coils, registers, mask write, read/write multiple
 registers, FIFO, file records, and device identification operations. This list
 is not a parity claim; unresolved surface differences are recorded under
 [CONF-008](conformance/ledger.md#requirement-conf-008).
+Both client classes expose synchronous `abort()` methods. Their context-manager
+exits still call graceful `shutdown`; `ClientConfig.shutdown_timeout_secs`
+controls that drain and defaults to 10 seconds.
+
+Python `ModbusServer.stop()` blocks without holding the GIL and returns the
+literal string `"drained"` or `"forced"`. `ModbusServer.metrics()` returns a
+read-only `ServerMetrics` object with the same fields as Rust. Server
+`shutdown_timeout_secs` must be finite and positive. Synchronous Python
+callbacks are not preempted while they are executing; a callback that does not
+return can delay forced shutdown beyond the deadline.
 
 The gateway and simulator are tracked separately under the
 [gateway](conformance/ledger.md#profile-gateway) and
@@ -216,6 +390,7 @@ Optional protocol extensions document additional callbacks:
 
 | Protocol | Optional callbacks |
 |---|---|
+| `AtomicCompoundDataStore` | `atomic_mask_write_register`, `atomic_read_write_registers` |
 | `FileRecordDataStore` | `read_file_record`, `write_file_record` |
 | `FifoDataStore` | `read_fifo_queue` |
 | `SerialDiagnosticsDataStore` | `read_exception_status`, `get_comm_event_counter`, `get_comm_event_log`, `diagnostic` |
@@ -223,6 +398,9 @@ Optional protocol extensions document additional callbacks:
 
 Callbacks may raise the Python Modbus exception classes to control the wire
 exception code. Unknown Python exceptions map to Server Device Failure.
+Compound callbacks are invoked once per accepted request and must provide their
+own synchronization, transaction, and cancellation policy. The adapter does not
+serialize them through a process-wide lock or assume GIL serialization.
 
 ## Python Typing Guarantees
 

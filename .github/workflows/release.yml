@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.100.1"
           components: rustfmt
       - run: cargo fmt --all --check
 
@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.100.1"
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
@@ -88,7 +88,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.os }}
@@ -108,17 +108,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
       - name: facade feature combinations
         run: |
           cargo check -p rusty-modbus --no-default-features --locked
           cargo check -p rusty-modbus --features full --locked
           cargo check -p rusty-modbus --all-features --locked
-      - name: no_std foundation builds without std
-        run: |
-          cargo check -p rusty-modbus-types --no-default-features --locked
-          cargo check -p rusty-modbus-codec --no-default-features --locked
+      - name: no_std crates build for bare-metal and wasm32 targets
+        run: scripts/ci-bare-metal.sh
       - name: publishable crates pin inter-crate versions
         # Catches the path-only-dependency publish failure before a release is
         # ever tagged (publish.yml re-checks it right before the publish loop).
@@ -132,7 +130,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.100.1"
           components: clippy
       - uses: actions/setup-python@v6
         with:
@@ -171,7 +169,4 @@ jobs:
           path: ~/.cargo/advisory-db
           key: advisory-db-${{ runner.os }}-${{ github.run_id }}
           restore-keys: advisory-db-${{ runner.os }}-
-      # RUSTSEC-2025-0134: rustls-pemfile unmaintained — awaiting migration to
-      # the rustls-pki-types PEM reader. Tracked; no known exploit path for our
-      # cert/key loading. Remove this ignore once the migration lands.
-      - run: cargo audit --color always --ignore RUSTSEC-2025-0134
+      - run: cargo audit --color always
