@@ -30,6 +30,7 @@ smaller API when they only need codec, transport, server, or simulator pieces.
 | `rusty-modbus` | Facade crate with feature-gated re-exports. Default feature is `tcp`. |
 | `rusty-modbus-types` | `no_std` Modbus newtypes, constants, enums, and fixed wire types. |
 | `rusty-modbus-codec` | Sans-IO PDU request/response encode and decode. |
+| `rusty-modbus-registers` | `no_std` typed values from registers and bits, and back. |
 | `rusty-modbus-frame` | MBAP/RTU framing, CRC-16, Tokio codecs, and owned `Bytes` response types. |
 | `rusty-modbus-tcp` | TCP transport traits and Modbus/TCP transport implementation. |
 | `rusty-modbus-rtu` | Serial RTU and RTU-over-TCP transports, plus timestamp-driven RTU assembly. |
@@ -55,6 +56,7 @@ by the GitHub release pipeline instead of crates.io.
 | `server` | no | `rusty_modbus::server`, `rusty_modbus::Server` |
 | `gateway` | no | `rusty_modbus::gateway`, `rusty_modbus::Gateway` |
 | `pool` | no | `rusty_modbus::pool` |
+| `registers` | no | `rusty_modbus::registers` |
 | `full` | no | All optional features |
 
 The foundation crates `types`, `codec`, and `frame` are always re-exported by
@@ -331,6 +333,28 @@ and non-0x0E MEI forms rather than guessing or compatibility-scanning. Framing
 uses only length fields; length-correct semantic errors remain for typed decode
 and validation. Any framing error is terminal for that connection, and malformed
 input at the 256-byte ADU bound errors without waiting for byte 257.
+
+## Register values
+
+`rusty-modbus-registers`, or `rusty_modbus::registers` with the facade feature
+`registers`, turns registers into typed values and back. It has no allocator, no
+I/O and no dependency on the client. The names and rules are in
+[ADR 0011](adr/0011-register-data-names.md).
+
+- `Point::new` checks a `PointFields` and is the only way to make a `Point`, in
+  code or through the `serde` feature. A broken rule is a `PointError` that names
+  the field.
+- `Point::decode` takes the point's registers, the contents of its scale register
+  and memory for text; the last two are empty for a point without them. It returns
+  a `Reading`: `Good`, `Implausible` or `NotAvailable`. `Point::decode_bit` is the
+  same for coils and discrete inputs.
+- `Point::encode` and `Point::encode_bit` go the other way. Every refused write is
+  its own `EncodeError`, and leaves the output unchanged.
+- `Point::count` and `Point::scale_register_count` are the numbers of registers to
+  read.
+
+An integer type without `scale` gives an exact `Value::Integer`. Floats and scaled
+numbers give a `Value::Float`.
 
 ## Python Package
 

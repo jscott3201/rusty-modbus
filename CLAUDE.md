@@ -45,7 +45,7 @@ MSRV: **Rust 1.100**, Edition 2024, Resolver 3. The toolchain is pinned in `rust
 
 ### Layered Crate Design
 
-The workspace has 14 Rust crates + 1 Python binding crate, organized in dependency layers:
+The workspace has 15 Rust crates + 1 Python binding crate, organized in dependency layers:
 
 ```
 Layer 5: rusty-modbus-python (PyO3 bindings, excluded from workspace)
@@ -58,10 +58,10 @@ Layer 2: tcp / rtu / tls (transport implementations)
            ↓
 Layer 1: frame (Tokio codecs, CRC-16, owned Bytes types)
            ↓
-Layer 0: codec (sans-IO, no_std) / types (newtypes, no_std)
+Layer 0: codec (sans-IO, no_std) / registers (typed values, no_std) / types (newtypes, no_std)
 ```
 
-**Foundation crates (`types`, `codec`) are `no_std` with zero allocator requirement.** They operate on `&[u8]` slices (decode) and `&mut [u8]` buffers (encode). This is deliberate — do not add `std` or `alloc` dependencies to them. `scripts/ci-bare-metal.sh` builds them for Cortex-M0+, Cortex-M4F, RISC-V and wasm32; add every new `no_std` crate to its list.
+**Foundation crates (`types`, `codec`, `registers`) are `no_std` with zero allocator requirement.** `types` and `codec` operate on `&[u8]` slices (decode) and `&mut [u8]` buffers (encode), `registers` on slices of `u16`. This is deliberate — do not add `std` or `alloc` dependencies to them. `scripts/ci-bare-metal.sh` builds them for Cortex-M0+, Cortex-M4F, RISC-V and wasm32; add every new `no_std` crate to its list.
 
 ### Key Design Patterns
 
@@ -103,7 +103,7 @@ Four GitHub Actions workflows model a `feature → dev → main` flow plus tag r
 
 All CI commands use `--locked` to enforce `Cargo.lock`. The toolchain is pinned to 1.100.1 in both `rust-toolchain.toml` and each workflow. `cargo-deny` enforces supply-chain policy (bans/licenses/sources, incl. a rustls-only TLS posture); `cargo-audit` enforces advisories. Local hooks (`scripts/install-hooks.sh`) mirror the cheap gate. Use `scripts/test-local.sh` for the local nextest + doctest test gate and `scripts/ci-pr.sh` for the full PR mirror.
 
-Crate publish order matters due to inter-crate dependencies: types → codec → frame → tcp → rtu → tls → client → pool → server → gateway → sim → facade. `scripts/check-publish-versions.py` compares the list in `publish.yml` with the real dependencies.
+Crate publish order matters due to inter-crate dependencies: types → codec → registers → frame → tcp → rtu → tls → client → pool → server → gateway → sim → facade. `scripts/check-publish-versions.py` compares the list in `publish.yml` with the real dependencies.
 
 ## Conventions
 

@@ -46,7 +46,8 @@ state or imply Modbus Organization conformance testing or certification.
 - **CLI tool** — read/write/server/shell/dashboard/discover commands with JSON output
 - **Python bindings** — CPython 3.14/3.14t wheels with typed async/sync clients and server stores
 - **Conformance evidence** — 70 requirement rows and the live Rust conformance-test inventory in the [profile ledger](docs/conformance/ledger.md)
-- **`no_std` foundation** — types and codec crates work without allocator
+- **Typed register values** — integers, floats, text and bits in every word and byte order, with scaling, plausible ranges and "not available" markers
+- **`no_std` foundation** — types, codec and registers crates work without allocator
 - **Unsafe-code policy** — workspace library crates use `#![forbid(unsafe_code)]`
 - **Zero clippy warnings**, fast `dev` CI and broader release-gate CI
 
@@ -85,8 +86,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The `rusty-modbus` facade crate enables the `tcp` client feature by default.
-Enable `server`, `rtu`, `tls`, `pool`, `gateway`, or `full` when those modules
-are needed.
+Enable `server`, `rtu`, `tls`, `pool`, `gateway`, `registers`, or `full` when
+those modules are needed.
 
 ## Simulator
 
@@ -228,6 +229,7 @@ scripts/bench-suite.sh all
 crates/
   rusty-modbus-types/       Enums, newtypes, constants (no_std, zerocopy)
   rusty-modbus-codec/       Sans-IO encode/decode (no_std)
+  rusty-modbus-registers/   Typed values from registers and bits, and back (no_std)
   rusty-modbus-frame/       Tokio codecs, CRC-16, owned Bytes types
   rusty-modbus-tcp/         Transport traits + TCP implementation
   rusty-modbus-rtu/         Serial + RTU-over-TCP transport
@@ -257,6 +259,7 @@ The `rusty-modbus` facade crate re-exports subcrates behind feature flags:
 | `server`  | no      | `rusty-modbus-server` |
 | `gateway` | no      | `rusty-modbus-gateway` + `rtu` |
 | `pool`    | no      | `rusty-modbus-pool` |
+| `registers` | no    | `rusty-modbus-registers` |
 | `full`    | no      | all of the above |
 
 ## Function-code capability inventory

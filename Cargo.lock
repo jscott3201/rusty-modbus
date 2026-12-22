@@ -1752,6 +1752,7 @@ dependencies = [
  "rusty-modbus-frame",
  "rusty-modbus-gateway",
  "rusty-modbus-pool",
+ "rusty-modbus-registers",
  "rusty-modbus-rtu",
  "rusty-modbus-server",
  "rusty-modbus-tcp",
@@ -1900,6 +1901,17 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "rusty-modbus-registers"
+version = "0.2.0"
+dependencies = [
+ "proptest",
+ "rusty-modbus-registers",
+ "rusty-modbus-types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
