@@ -209,6 +209,21 @@ proptest! {
         }
         prop_assert!(times_covered.iter().all(|&times| times == 1));
 
+        // Two requests share an address only where two things overlap in part.
+        for (index, one) in requests.iter().enumerate() {
+            for later in &requests[index + 1..] {
+                let shared = one.span.table() == later.span.table()
+                    && ends(later.span).0 < ends(one.span).1;
+                let in_part = one.covered.iter().any(|&(thing, _)| {
+                    later.covered.iter().any(|&(other, _)| {
+                        let ((start, end), (other_start, other_end)) = (ends(thing), ends(other));
+                        start < other_start && other_start < end && end < other_end
+                    })
+                });
+                prop_assert!(!shared || in_part, "{one:?} and {later:?} share addresses");
+            }
+        }
+
         for pair in requests.windows(2) {
             let (one, next) = (pair[0].span, pair[1].span);
             if one.table() == next.table() {

@@ -358,7 +358,8 @@ names and rules of a point are in [ADR 0011](adr/0011-register-data-names.md).
   It takes a slice of pairs, a `Span` and anything of the caller's such as an index,
   and sorts it in place. Each `ReadRequest` has the `Span` to ask for and the part of
   the slice that it covers. A limit of 0 or above the protocol's, and a thing longer
-  than the largest request, are a `GroupError` before any request is given.
+  than the largest request, are a `GroupError` before any request is given. A `Span` has
+  no unit id, so group each device on its own.
 - `Point::span` and `Point::scale_register_span` say what to read for a point.
   `Span::new` is for anything else.
 - `Span::part` cuts the registers or bits of one thing out of the answer to a request.

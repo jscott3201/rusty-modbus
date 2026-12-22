@@ -1,6 +1,7 @@
 //! Grouping the things to read into few requests.
 
 use core::cmp::Reverse;
+use core::fmt::Debug;
 use core::iter;
 
 use rusty_modbus_types::{Address, DataTable, MAX_READ_COILS, MAX_READ_REGISTERS};
@@ -160,13 +161,17 @@ pub struct ReadRequest<'a, T> {
 
 /// Groups things to read into as few requests as the limits allow.
 ///
+/// All things must be in one device. A [`Span`] does not say which device it is in, so
+/// group each unit id on its own.
+///
 /// The things can be in any order and any table, and may repeat or overlap. Beside each
 /// span is anything that the caller wants back with it, such as an index. The slice is
 /// sorted in place, and each request borrows its part of it.
 ///
 /// Every thing is covered whole by exactly one request. The requests for one table come
 /// together, in order of address. An address is read twice only if two things overlap
-/// in part and end up in different requests.
+/// in part and end up in different requests. A value and its scale register may also end
+/// up in different requests, even as neighbours; a [`Span`] over both keeps them in one.
 ///
 /// ```
 /// use rusty_modbus_registers::{ReadLimits, group_reads};
@@ -210,7 +215,7 @@ pub struct ReadRequest<'a, T> {
 ///     .iter()
 ///     .flat_map(|point| [Some(point.span()), point.scale_register_span()])
 ///     .flatten()
-///     .map(|span| (span, ())) // or an index, or anything else to get back
+///     .map(|span| (span, ())) // or an index, which `request.covered` gives back
 ///     .collect();
 ///
 /// // Read up to 8 unwanted registers to join two points, and at most 100 at once.
@@ -254,7 +259,7 @@ pub struct ReadRequest<'a, T> {
 pub fn group_reads<T>(
     wanted: &mut [(Span, T)],
     limits: ReadLimits,
-) -> Result<impl Iterator<Item = ReadRequest<'_, T>> + Clone, GroupError> {
+) -> Result<impl Iterator<Item = ReadRequest<'_, T>> + Clone + Debug, GroupError> {
     if !(1..=MAX_READ_REGISTERS).contains(&limits.max_registers) {
         return Err(GroupError::OutOfRange("max_registers"));
     }

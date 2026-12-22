@@ -212,9 +212,10 @@ impl core::fmt::Display for GroupError {
             Self::OutOfRange(field) => write!(f, "`{field}` is out of range"),
             Self::TooLong { span, maximum } => write!(
                 f,
-                "too long for one request: {} from address {} (maximum {maximum})",
+                "too long for one request: {} from address {} in {:?} (maximum {maximum})",
                 span.count(),
-                span.address().0
+                span.address().0,
+                span.table()
             ),
         }
     }

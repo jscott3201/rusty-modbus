@@ -43,21 +43,41 @@ every point in a register table states both.
 
 ## Reading many points
 
-Over TCP, reading 125 registers takes about as long as reading one, so a host that
-polls many points gains most from fewer and longer reads. `group_reads` sorts what it
-is given and joins it into as few requests as the limits allow. A value is never split,
-and masked points in the same register read it once.
+On a direct TCP connection, reading 125 registers costs a host about as much as reading
+one, so a host that polls many points gains most from fewer and longer reads.
+`group_reads` sorts what it is given and joins it into as few requests as the limits
+allow. A value is never split, and masked points in the same register read it once.
 
 ```rust
-use rusty_modbus_registers::{ReadLimits, group_reads};
+use rusty_modbus_registers::{ReadLimits, ScaleKind, ScaleRegister, group_reads};
 
-// `voltage` is the point above, and `power` is scaled by an input register.
+// `power` is like `voltage` above, but input register 7 holds its power of ten.
+let mut by_register = Scale::new();
+by_register.from_register = Some(ScaleRegister::new(
+    ScaleKind::PowerOfTen,
+    DataTable::InputRegister,
+    Address(7),
+    DataType::I16,
+    WordOrder::HighWordFirst,
+    ByteOrder::HighByteFirst,
+));
+fields.address = Address(44);
+fields.scale = Some(by_register);
+fields.plausible = None;
+let power = Point::new(fields)?;
+
+// The device in this example is two arrays.
+let (mut holding_registers, mut input_registers) = ([0; 100], [0; 100]);
+holding_registers[40] = 2300;
+holding_registers[44] = 15;
+input_registers[7] = 2;
+
 let points = [voltage, power];
 let mut wanted: Vec<_> = points
     .iter()
     .flat_map(|point| [Some(point.span()), point.scale_register_span()])
     .flatten()
-    .map(|span| (span, ())) // or an index, or anything else to get back
+    .map(|span| (span, ())) // or an index, which `request.covered` gives back
     .collect();
 
 // Read up to 8 unwanted registers to join two points, and at most 100 at once.
@@ -66,7 +86,7 @@ limits.max_registers = 100;
 
 let mut answers = Vec::new();
 for request in group_reads(&mut wanted, limits)? {
-    // A client would send the request here. This device is two arrays.
+    // A client would send the request here.
     let device = match request.span.table() {
         DataTable::HoldingRegister => &holding_registers,
         _ => &input_registers,
@@ -89,8 +109,15 @@ for point in &points {
 }
 ```
 
-The largest gap has no default. Some devices refuse a whole request that touches an
-address they do not have, and 0 joins only points that touch or overlap.
+A point in a bit table is decoded with `decode_bit` instead.
+
+- Group each device on its own. A span does not say which device it is in, so points of
+  two devices in one list would share a request.
+- The largest gap has no default. Some devices refuse a whole request that touches an
+  address they do not have, and 0 joins only points that touch or overlap. On a serial
+  line, also behind a gateway, every register in a gap costs time.
+- A value and its scale register may end up in different requests, even as neighbours.
+  If the device changes the scale while it runs, add a `Span` over both.
 
 ## Saved points
 

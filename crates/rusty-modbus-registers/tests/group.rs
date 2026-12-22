@@ -42,9 +42,9 @@ fn requests(wanted: &[Span], limits: ReadLimits) -> Vec<(Span, Vec<usize>)> {
 fn refused(wanted: &[Span], limits: ReadLimits) -> GroupError {
     let mut items: Vec<_> = wanted.iter().map(|&span| (span, ())).collect();
     let before = items.clone();
-    let error = group_reads(&mut items, limits).err();
+    let error = group_reads(&mut items, limits).expect_err("this breaks a limit");
     assert_eq!(items, before, "a refused slice keeps its order");
-    error.expect("this breaks a limit")
+    error
 }
 
 #[test]
@@ -473,7 +473,7 @@ fn an_error_says_what_is_wrong() {
     let limits = with(ReadLimits::new(0), |it| it.max_registers = 8);
     assert_eq!(
         refused(&[holding(40, 9)], limits).to_string(),
-        "too long for one request: 9 from address 40 (maximum 8)"
+        "too long for one request: 9 from address 40 in HoldingRegister (maximum 8)"
     );
     let limits = with(limits, |it| it.max_registers = 0);
     assert_eq!(
