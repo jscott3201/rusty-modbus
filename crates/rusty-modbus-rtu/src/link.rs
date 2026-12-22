@@ -111,7 +111,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> LinkSink<T> {
             poll_fn(|cx| self.link.lock().poll_send(cx, &self.output, &mut sent)).await
         })
         .await?;
-        sleep_until(end).await;
+        // Even a wait for a time in the past can take a millisecond.
+        if end > Instant::now() {
+            sleep_until(end).await;
+        }
         Ok(())
     }
 }
@@ -332,6 +335,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Link<T> {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::FutureExt;
     use rusty_modbus_core::rtu::encode;
     use rusty_modbus_tcp::TcpConfig;
     use rusty_modbus_types::MbapHeader;
@@ -1049,5 +1053,17 @@ mod tests {
             line.peer.shutdown().await.unwrap();
             line.assert_closed().await;
         }
+    }
+
+    /// The clock of the runtime rounds a wait up to a whole millisecond, so waiting for
+    /// a time that has already come still takes time.
+    #[tokio::test(start_paused = true)]
+    async fn sending_over_tcp_does_not_wait() {
+        advance(Duration::from_micros(300)).await;
+        let mut line = Line::new(tcp());
+
+        let sent = line.sink.send(frame(1, READ), None).now_or_never();
+
+        assert!(matches!(sent, Some(Ok(()))), "{sent:?}");
     }
 }

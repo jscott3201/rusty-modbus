@@ -2834,7 +2834,7 @@
         "spec_rtu_transport"
       ],
       "evidence_gap": {
-        "detail": "A request waits until the last byte sent has left the port and for t3.5 since the last byte sent or received. A wait for a quiet line after a timeout or a bad frame, and a turnaround delay after a broadcast, are not implemented.",
+        "detail": "A request waits for t3.5 since the last byte was received or has left the port. The time at which it leaves is worked out from the baud rate, and a USB adapter can hold bytes longer. A wait for a quiet line after a timeout or a bad frame, and a turnaround delay after a broadcast, are not implemented.",
         "owner": "maintainers",
         "follow_up": "PR-103"
       },

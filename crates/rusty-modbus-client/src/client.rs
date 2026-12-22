@@ -234,7 +234,8 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
     /// a response belongs to. It has to return the response with the header that the
     /// request was sent with, as the transports of `rusty-modbus-rtu` do. A response
     /// with [`FrameHeader::Rtu`] goes to the request that is outstanding when the client
-    /// sees it, which can be a later one.
+    /// sees it, which can be a later one. A `FrameDropped` that names such a header fails
+    /// no request, so the request waits for its timeout.
     pub fn from_rtu_transport<R: TransportStream + Send + 'static>(
         sink: S,
         stream: R,
