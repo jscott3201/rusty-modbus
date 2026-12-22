@@ -79,7 +79,8 @@ impl Encoder<Frame> for RtuOverTcpCodec {
 mod tests {
     use super::*;
     use crate::frame::FrameHeader;
-    use rusty_modbus_core::crc::{crc16, verify_crc};
+    use rusty_modbus_core::crc::crc16;
+    use rusty_modbus_core::rtu::check_frame;
     use rusty_modbus_types::{MAX_PDU_SIZE, MAX_RTU_ADU_SIZE};
 
     /// Minimum RTU frame size: `unit_id`(1) + FC(1) + CRC(2).
@@ -227,7 +228,7 @@ mod tests {
     #[test]
     fn an_early_crc_valid_prefix_is_not_a_boundary() {
         let raw = frame_with_early_crc_prefix();
-        assert!((MIN_RTU_FRAME..raw.len()).any(|len| verify_crc(&raw[..len])));
+        assert!((MIN_RTU_FRAME..raw.len()).any(|len| check_frame(&raw[..len]).is_ok()));
         let mut buf = BytesMut::from(&raw[..]);
         let mut codec = RtuOverTcpCodec::new(RtuOverTcpDirection::Response);
 
@@ -450,7 +451,7 @@ mod tests {
         for value in 0..=u16::MAX {
             let [high, low] = value.to_be_bytes();
             let raw = make_rtu_frame(1, &[0x03, 4, high, low, 0x12, 0x34]);
-            if (MIN_RTU_FRAME..raw.len()).any(|len| verify_crc(&raw[..len])) {
+            if (MIN_RTU_FRAME..raw.len()).any(|len| check_frame(&raw[..len]).is_ok()) {
                 return raw;
             }
         }
@@ -465,7 +466,9 @@ mod tests {
                     byte.wrapping_mul(37).wrapping_add(0xA5 ^ salt)
                 })
                 .collect();
-            if (MIN_RTU_FRAME..=len).all(|candidate_len| !verify_crc(&candidate[..candidate_len])) {
+            if (MIN_RTU_FRAME..=len)
+                .all(|candidate_len| check_frame(&candidate[..candidate_len]).is_err())
+            {
                 return candidate;
             }
         }

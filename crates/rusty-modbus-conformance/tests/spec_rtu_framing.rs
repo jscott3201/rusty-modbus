@@ -4,7 +4,8 @@
 //! framing specification: unit_id(1) + PDU + CRC-16/LE(2).
 
 use bytes::{Bytes, BytesMut};
-use rusty_modbus_core::crc::{crc16, verify_crc};
+use rusty_modbus_core::crc::crc16;
+use rusty_modbus_core::rtu::check_frame;
 use rusty_modbus_frame::Frame;
 use rusty_modbus_frame::frame::FrameHeader;
 use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
@@ -194,7 +195,7 @@ fn rtu_tcp_supported_length_grammars() {
 fn rtu_tcp_uses_derived_boundary_under_fragmentation_and_coalescing() {
     let first = frame_with_early_crc_prefix();
     let second = make_rtu_frame(2, &[0x07, 0xA5]);
-    assert!((4..first.len()).any(|length| verify_crc(&first[..length])));
+    assert!((4..first.len()).any(|length| check_frame(&first[..length]).is_ok()));
     let mut source = BytesMut::from(&first[..first.len() - 1]);
     let mut codec = RtuOverTcpCodec::new(RtuOverTcpDirection::Response);
 
@@ -285,7 +286,7 @@ fn frame_with_early_crc_prefix() -> Vec<u8> {
     for value in 0..=u16::MAX {
         let [high, low] = value.to_be_bytes();
         let raw = make_rtu_frame(1, &[0x03, 4, high, low, 0x12, 0x34]);
-        if (4..raw.len()).any(|length| verify_crc(&raw[..length])) {
+        if (4..raw.len()).any(|length| check_frame(&raw[..length]).is_ok()) {
             return raw;
         }
     }

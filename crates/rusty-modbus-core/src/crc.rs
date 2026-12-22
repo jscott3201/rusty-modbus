@@ -35,20 +35,6 @@ pub fn crc16(data: &[u8]) -> u16 {
     crc
 }
 
-/// Verify that the last 2 bytes of `frame` are a valid CRC of the preceding bytes.
-///
-/// Returns `false` if the frame is shorter than 3 bytes (minimum: 1 data byte + 2 CRC).
-#[must_use]
-pub fn verify_crc(frame: &[u8]) -> bool {
-    if frame.len() < 3 {
-        return false;
-    }
-    let data_end = frame.len() - 2;
-    let expected = crc16(&frame[..data_end]);
-    let actual = u16::from_le_bytes([frame[data_end], frame[data_end + 1]]);
-    expected == actual
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,27 +54,6 @@ mod tests {
         let data = b"123456789";
         let crc = crc16(data);
         assert_eq!(crc, 0x4B37, "CRC mismatch: got {crc:#06X}");
-    }
-
-    #[test]
-    fn verify_crc_valid() {
-        let data = [0x01, 0x03, 0x00, 0x00, 0x00, 0x0A];
-        let crc = crc16(&data);
-        let crc_bytes = crc.to_le_bytes();
-        let frame = [&data[..], &crc_bytes[..]].concat();
-        assert!(verify_crc(&frame));
-    }
-
-    #[test]
-    fn verify_crc_invalid() {
-        let frame = [0x01, 0x03, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00];
-        assert!(!verify_crc(&frame));
-    }
-
-    #[test]
-    fn verify_crc_too_short() {
-        assert!(!verify_crc(&[0x01, 0x02]));
-        assert!(!verify_crc(&[]));
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! Verifies the CRC-16 implementation against known test vectors and the
 //! Modbus RTU wire format specification (little-endian CRC storage).
 
-use rusty_modbus_core::crc::{crc16, verify_crc};
+use rusty_modbus_core::crc::crc16;
+use rusty_modbus_core::rtu::{AduError, check_frame};
 
 // ── Algorithm specification ────────────────────────────────────────
 // Polynomial: 0xA001 (reflected 0x8005)
@@ -40,23 +41,30 @@ fn crc16_wire_format_little_endian() {
 }
 
 #[test]
-fn verify_crc_valid_frame() {
+fn a_frame_with_its_crc_is_valid() {
     let data = [0x01, 0x03, 0x00, 0x00, 0x00, 0x0A];
     let frame = [&data[..], &[0xC5, 0xCD]].concat();
-    assert!(verify_crc(&frame));
+    assert!(check_frame(&frame).is_ok());
 }
 
 #[test]
-fn verify_crc_invalid_frame() {
+fn a_frame_with_another_crc_is_not_valid() {
     let frame = [0x01, 0x03, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00];
-    assert!(!verify_crc(&frame));
+    assert_eq!(
+        check_frame(&frame),
+        Err(AduError::CrcMismatch {
+            expected: 0xCDC5,
+            actual: 0
+        })
+    );
 }
 
 #[test]
-fn verify_crc_too_short() {
-    assert!(!verify_crc(&[]));
-    assert!(!verify_crc(&[0x01]));
-    assert!(!verify_crc(&[0x01, 0x03])); // need at least 3 bytes
+fn a_frame_too_short_for_a_crc_is_not_valid() {
+    for frame in [&[][..], &[0x01], &[0x01, 0x03]] {
+        let length = frame.len();
+        assert_eq!(check_frame(frame), Err(AduError::TooShort { length }));
+    }
 }
 
 #[test]
@@ -73,5 +81,5 @@ fn crc16_fc01_example() {
     let crc = crc16(&data);
     // Verify via round-trip
     let frame = [&data[..], &crc.to_le_bytes()].concat();
-    assert!(verify_crc(&frame));
+    assert!(check_frame(&frame).is_ok());
 }

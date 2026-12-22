@@ -9,7 +9,8 @@ use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError};
 use rusty_modbus_codec::{
     DecodeError, RequestPdu, ResponsePdu, decode_pdu_ref, decode_request, decode_response,
 };
-use rusty_modbus_core::crc::{crc16, verify_crc};
+use rusty_modbus_core::crc::crc16;
+use rusty_modbus_core::rtu::check_frame;
 use rusty_modbus_frame::rtu::RtuCodec;
 use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
 use rusty_modbus_frame::{Frame, FrameError, FrameHeader, MbapCodec};
@@ -213,7 +214,7 @@ fn crc_miss_buffer(length: usize) -> Vec<u8> {
                 byte.wrapping_mul(37).wrapping_add(0xA5 ^ salt)
             })
             .collect();
-        if (4..=length).all(|candidate_len| !verify_crc(&candidate[..candidate_len])) {
+        if (4..=length).all(|candidate_len| check_frame(&candidate[..candidate_len]).is_err()) {
             return candidate;
         }
     }
@@ -704,7 +705,7 @@ fn rtu_short_oversized_and_bad_crc_vectors_are_bounded() {
 fn rtu_over_tcp_crc_valid_prefix_is_not_a_boundary() {
     // The first register is the CRC of the three bytes before it.
     let response = build_rtu_adu(1, &[0x03, 4, 0x21, 0x33, 0x12, 0x34]);
-    assert!(verify_crc(&response[..5]));
+    assert!(check_frame(&response[..5]).is_ok());
 
     let mut source = BytesMut::from(response.as_slice());
     let frame = RtuOverTcpCodec::new(RtuOverTcpDirection::Response)

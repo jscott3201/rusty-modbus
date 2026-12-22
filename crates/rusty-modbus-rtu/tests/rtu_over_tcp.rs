@@ -4,7 +4,7 @@
 
 use bytes::Bytes;
 use rusty_modbus_codec::{ResponsePdu, decode_response};
-use rusty_modbus_core::crc::verify_crc;
+use rusty_modbus_core::rtu::check_frame;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_rtu::config::RtuConfig;
 use rusty_modbus_rtu::rtu_tcp::RtuOverTcpTransport;
@@ -131,7 +131,7 @@ async fn rtu_over_tcp_response_ends_where_its_byte_count_says() {
     // The first register is the CRC of the three bytes before it, so the first five
     // bytes of the response look like a frame.
     const RESPONSE: &[u8] = &[0x03, 0x04, 0x21, 0x33, 0x12, 0x34];
-    assert!(verify_crc(&[0x01, 0x03, 0x04, 0x21, 0x33]));
+    assert!(check_frame(&[0x01, 0x03, 0x04, 0x21, 0x33]).is_ok());
 
     let addr = start_rtu_tcp_modbus_server(RESPONSE).await;
     let config = TcpConfig {

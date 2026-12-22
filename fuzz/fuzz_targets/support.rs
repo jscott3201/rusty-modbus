@@ -5,7 +5,7 @@
 )]
 
 use bytes::BytesMut;
-use rusty_modbus_core::crc::verify_crc;
+use rusty_modbus_core::rtu::check_frame;
 use rusty_modbus_frame::{Frame, FrameError, FrameHeader};
 use rusty_modbus_types::MAX_PDU_SIZE;
 use tokio_util::codec::{Decoder, Encoder};
@@ -116,7 +116,7 @@ where
         .encode(frame.clone(), &mut encoded)
         .expect("a decoded RTU frame must re-encode");
     assert!(encoded.len() <= maximum_adu);
-    assert!(verify_crc(&encoded));
+    assert!(check_frame(&encoded).is_ok());
 }
 
 fn validate_frame(frame: &Frame) {

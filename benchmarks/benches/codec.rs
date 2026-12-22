@@ -9,7 +9,8 @@ use rusty_modbus_codec::request::{
 };
 use rusty_modbus_codec::response::{ReadCoilsResponse, ReadHoldingRegistersResponse};
 use rusty_modbus_codec::{RequestPdu, ResponsePdu, decode_request, decode_response};
-use rusty_modbus_core::crc::{crc16, verify_crc};
+use rusty_modbus_core::crc::crc16;
+use rusty_modbus_core::rtu::check_frame;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_frame::mbap::MbapCodec;
 use rusty_modbus_frame::owned::OwnedResponsePdu;
@@ -276,13 +277,13 @@ fn bench_crc16(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_verify_crc_frame(c: &mut Criterion) {
+fn bench_check_rtu_frame(c: &mut Criterion) {
     let data = [0x01, 0x03, 0x00, 0x00, 0x00, 0x0A];
     let crc = crc16(&data);
     let frame = [&data[..], &crc.to_le_bytes()].concat();
 
-    c.bench_function("verify_crc_frame", |b| {
-        b.iter(|| black_box(verify_crc(black_box(&frame))));
+    c.bench_function("check_rtu_frame", |b| {
+        b.iter(|| black_box(check_frame(black_box(&frame)).is_ok()));
     });
 }
 
@@ -455,7 +456,7 @@ criterion_group!(
     bench_decode_owned_response_dispatch,
     bench_unpack_write_payloads,
 );
-criterion_group!(crc, bench_crc16, bench_verify_crc_frame);
+criterion_group!(crc, bench_crc16, bench_check_rtu_frame);
 criterion_group!(
     mbap,
     bench_mbap_encode_frame,
