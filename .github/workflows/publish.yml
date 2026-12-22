@@ -5,8 +5,8 @@
 # crates.io in dependency order, builds and publishes Python distributions to
 # PyPI through Trusted Publishing, builds CLI binaries for 5 targets, and cuts
 # a GitHub release. Crate publish order matters due to inter-crate path+version
-# deps: types -> codec -> frame -> tcp -> rtu -> tls -> client -> pool ->
-# server -> gateway -> sim -> facade.
+# deps: types -> codec -> registers -> frame -> tcp -> rtu -> tls -> client ->
+# pool -> server -> gateway -> sim -> facade.
 #
 # Security: the only `run:` interpolation is via the GITHUB_REF env var (a
 # trusted tag ref), never `${{ github.event.* }}`.
@@ -99,6 +99,7 @@ jobs:
           for crate in \
             rusty-modbus-types \
             rusty-modbus-codec \
+            rusty-modbus-registers \
             rusty-modbus-frame \
             rusty-modbus-tcp \
             rusty-modbus-rtu \

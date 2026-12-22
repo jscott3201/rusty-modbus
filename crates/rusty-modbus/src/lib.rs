@@ -15,7 +15,9 @@
 //! | `gateway` | no      | TCP ↔ RTU bridge gateway |
 //! | `tls`     | no      | TLS 1.3 transport; with `server`, opt-in identity-only mTLS serving |
 //! | `pool`    | no      | Connection pooling with raw-drop retirement + verdict-gated TCP client reuse |
+//! | `registers` | no    | Typed values from registers and bits, and back |
 //! | `full`    | no      | All features above |
+//! | `serde`   | no      | `serde` for `types` and, if enabled, `registers`; not part of `full` |
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::all, clippy::pedantic)]
@@ -24,6 +26,10 @@
 pub use rusty_modbus_codec as codec;
 pub use rusty_modbus_frame as frame;
 pub use rusty_modbus_types as types;
+
+// Typed register values.
+#[cfg(feature = "registers")]
+pub use rusty_modbus_registers as registers;
 
 // TCP transport + client (default feature).
 #[cfg(feature = "tcp")]

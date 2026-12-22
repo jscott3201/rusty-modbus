@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Added `rusty-modbus-registers`, a `no_std` crate without an allocator that
+  decodes and encodes typed values: integers and floats of 16 to 64 bits, text and
+  bits, in every word and byte order, with masks, scaling, plausible ranges and
+  "not available" markers. The facade has it as `rusty_modbus::registers` behind
+  the new `registers` feature, which `full` includes.
+- Added a `serde` feature to the facade. It turns on `serde` for `types` and, if
+  enabled, for `registers`, and is not part of `full`.
+
+### Changed
+
+- **Breaking:** the `serde` names of `DataTable` are now `coil`, `discrete_input`,
+  `input_register` and `holding_register`, to match the saved form of a point. The
+  old spellings, such as `HoldingRegister`, are no longer read.
+
 ## [0.2.0]
 
 ### Added

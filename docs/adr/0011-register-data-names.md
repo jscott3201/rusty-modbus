@@ -15,7 +15,7 @@ not rename or remove one, or change what one means.
 | `table` | `coil`, `discrete_input`, `input_register`, `holding_register` |
 | `address` | Zero-based, as sent in the request |
 | `data_type` | `bit`, `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f32`, `f64`, `text` |
-| `length` | Registers held by a `text`; required there |
+| `length` | Registers held by a `text`, 1 to 125; required there |
 | `word_order` | `high_word_first` or `low_word_first` |
 | `byte_order` | `high_byte_first` or `low_byte_first` |
 | `mask` | The bits of the raw number that belong to this point, optional |
@@ -33,8 +33,8 @@ changes from `Coil` to `coil` to match, which is a breaking change.
 
 **A description that is not fully understood is refused**, never read in part. That
 covers a name this release does not know, a field that does not apply to the point,
-a `factor` of 0, a number that is not finite, `low` above `high`, and a point that
-runs past address 65535.
+a field without a value, a list in place of named fields, a `factor` of 0, a number
+that is not finite, `low` above `high`, and a point that runs past address 65535.
 
 | Point | Fields that apply besides `table`, `address` and `data_type` |
 |---|---|
@@ -79,8 +79,9 @@ order or for both.
 
 `multiplier` multiplies by the other register's number. `power_of_ten` multiplies by
 ten to that power, and needs an integer type. A power outside -10 to 10, the range
-SunSpec gives its scale factors (§6.4.8), counts as no value. If the other register
-has no value, neither does this point.
+SunSpec gives its scale factors (§6.4.8), counts as no value. So does a `multiplier`
+of 0, which would make every reading the offset, and one that is not finite. If the
+other register has no value, neither does this point.
 
 A read has three results: a good value, an implausible value, or not available.
 They are separate cases of one type, so a caller cannot take a bad value for a
@@ -97,9 +98,10 @@ valid UTF-8 is not available.
 
 ## Writing
 
-Encoding is the same steps backwards. The raw number is rounded to the nearest one,
-and halves round away from zero. An integer point without `scale` takes only an
-integer. `text` is filled up with zero bytes.
+Encoding is the same steps backwards. A raw integer is rounded to the nearest one,
+and halves round away from zero. A raw float is the nearest one that its type holds.
+An integer point without `scale` takes only an integer. `text` is filled up with zero
+bytes.
 
 These are refused:
 
@@ -107,7 +109,8 @@ These are refused:
 - a raw number that the type cannot hold, or that equals `not_available`;
 - a float that is infinite or not a number, and text of more than two bytes for each
   register of `length`;
-- any value while the scale register has none, or holds 0 as a `multiplier`;
+- text that holds a zero byte or ends in a space, because it would not read back;
+- any value while the scale register has none;
 - a point with a mask, because writing the whole register would overwrite the
   other bits.
 
