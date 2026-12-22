@@ -18,6 +18,7 @@ const DEVICE_IDENTIFICATION: u8 = 0x0E;
 ///
 /// Sizes and positions count the bytes after the function code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LengthRule {
     /// Always this many bytes.
     Fixed(u8),
@@ -61,6 +62,7 @@ impl LengthRule {
 
 /// The request whose answer is due.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct PendingRequest<'a> {
     /// The unit that the request went to.
     pub unit_id: u8,
@@ -70,6 +72,19 @@ pub struct PendingRequest<'a> {
     /// than 0x0E. It is not used for any other function, because the protocol gives
     /// the length of those.
     pub answer_length: Option<LengthRule>,
+}
+
+impl<'a> PendingRequest<'a> {
+    /// A request with no rule for its answer. Set
+    /// [`answer_length`](Self::answer_length) if it needs one.
+    #[must_use]
+    pub const fn new(unit_id: u8, pdu: &'a [u8]) -> Self {
+        Self {
+            unit_id,
+            pdu,
+            answer_length: None,
+        }
+    }
 }
 
 /// Finds the size of the request frame at the start of `input`, CRC included.
@@ -184,16 +199,18 @@ fn device_identification_length(data: &[u8]) -> Result<Option<usize>, LengthErro
     let Some(&object_count) = data.get(HEADER_SIZE - 1) else {
         return Ok(None);
     };
-    // Each object has an identifier and a length, even if it has no value.
-    adu_size(1 + HEADER_SIZE + 2 * usize::from(object_count))?;
+    // Each object has an identifier and a length, even if it has no value. A list
+    // that cannot fit with the objects still to come is refused at once.
+    let least_size = |size, objects: u8| adu_size(1 + size + 2 * usize::from(objects));
+    least_size(HEADER_SIZE, object_count)?;
 
     let mut size = HEADER_SIZE;
-    for _ in 0..object_count {
+    for still_to_come in (0..object_count).rev() {
         let Some(&value_size) = data.get(size + 1) else {
             return Ok(None);
         };
         size += 2 + usize::from(value_size);
-        adu_size(1 + size)?;
+        least_size(size, still_to_come)?;
     }
     adu_size(1 + size).map(Some)
 }
@@ -251,11 +268,9 @@ mod tests {
     const UNIT: u8 = 0x11;
 
     fn pending(pdu: &[u8], answer_length: Option<LengthRule>) -> PendingRequest<'_> {
-        PendingRequest {
-            unit_id: UNIT,
-            pdu,
-            answer_length,
-        }
+        let mut request = PendingRequest::new(UNIT, pdu);
+        request.answer_length = answer_length;
+        request
     }
 
     /// A frame with this PDU, and bytes after it that must not matter. The CRC does
@@ -492,6 +507,12 @@ mod tests {
         assert_eq!(response(&objects(1, 245)), too_long(254));
         assert_eq!(response(&objects(123, 0)), Ok(None));
         assert_eq!(response(&objects(124, 0)), too_long(255));
+
+        // The objects still to come need two bytes each.
+        assert_eq!(response(&objects(2, 242)), Ok(None));
+        assert_eq!(response(&objects(2, 243)), too_long(254));
+        let input = [0x11, 0x2B, 0x0E, 1, 1, 0, 0, 0x7B, 0, 0xC8];
+        assert_eq!(response(&input), too_long(453));
 
         for (rule, length) in [
             (LengthRule::Fixed(253), 254),

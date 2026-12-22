@@ -64,11 +64,8 @@ fuzz_target!(|input: &[u8]| {
     if let Some((request, rule, answer)) = split_exchange(input)
         && let [unit_id, pdu @ ..] = &request[..]
     {
-        let pending = PendingRequest {
-            unit_id: *unit_id,
-            pdu,
-            answer_length: Some(rule),
-        };
+        let mut pending = PendingRequest::new(*unit_id, pdu);
+        pending.answer_length = Some(rule);
         check_length(|bytes| response_length(bytes, Some(&pending)), answer);
     }
 });
