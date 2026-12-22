@@ -46,7 +46,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking:** over RTU-over-TCP, and through the gateway, a frame whose length the
   function code does not give now fails with
   `FrameError::IndeterminateRtuOverTcpFrameLength`, as it did in the strict mode:
-  - custom functions;
+  - custom, reserved and unknown functions, such as 0x09;
   - FC 0x08 sub-functions other than 0x0001 to 0x0003, 0x000A to 0x0012 and 0x0014,
     so also 0x0000, Return Query Data;
   - FC 0x2B types other than 0x0E.
@@ -62,7 +62,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   return no error: a time earlier than the last one counts as the last.
   `on_deadline(now)` replaces the deadline tokens, frames are borrowed, and the
   counters are `u32` values that `take_counters` resets. Its timing comes from
-  `ResolvedRtuConfig::timing`.
+  `ResolvedRtuConfig::timing`. `candidate_len()` and `timing()` are gone.
 - An RTU-over-TCP response with the exception bit set is always read as 5 bytes, also
   when its function is a custom one. The strict mode refused those.
 - `RtuConfig::interframe_delay` and `RtuConfig::intercharacter_timeout` round up to

@@ -24,7 +24,7 @@ The codec does not know which request a response answers. It refuses a frame who
 length the function code does not give, in either direction, with
 `IndeterminateRtuOverTcpFrameLength`:
 
-- custom functions;
+- custom, reserved and unknown functions, such as 0x09;
 - FC 0x08 sub-functions other than 0x0001 to 0x0003, 0x000A to 0x0012 and 0x0014, so
   also 0x0000, Return Query Data;
 - FC 0x2B types other than 0x0E.

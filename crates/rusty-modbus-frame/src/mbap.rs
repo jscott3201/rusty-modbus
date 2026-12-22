@@ -316,6 +316,8 @@ mod tests {
             ((1, 6, 5), "InvalidProtocolId(1)"),
             ((0, 1, 0), "InvalidLength { declared: 1, minimum: 2 }"),
             ((0, 255, 254), "LengthOverflow(254)"),
+            // With a wrong protocol as well, the size is what the error names.
+            ((1, 255, 254), "LengthOverflow(254)"),
             ((0, 1, 65_536), "LengthOverflow(65535)"),
             ((0, 0, 5), "InvalidLength { declared: 0, minimum: 2 }"),
             ((0, 1, 5), "InvalidLength { declared: 1, minimum: 2 }"),

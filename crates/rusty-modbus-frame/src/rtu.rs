@@ -77,6 +77,8 @@ pub(crate) fn append_frame(frame: &Frame, dst: &mut BytesMut) -> Result<(), Fram
 
 #[cfg(test)]
 mod tests {
+    use rusty_modbus_types::MAX_RTU_ADU_SIZE;
+
     use super::*;
 
     /// Build a valid RTU frame: [`unit_id`, pdu..., `crc_lo`, `crc_hi`].
@@ -155,6 +157,28 @@ mod tests {
         for pdu in [&[][..], &[3; MAX_PDU_SIZE + 1]] {
             assert!(RtuCodec.encode(frame(pdu), &mut dst).is_err());
             assert_eq!(dst, before);
+        }
+    }
+
+    #[test]
+    fn encode_has_the_rules_of_the_core() {
+        for pdu_len in 0..=MAX_PDU_SIZE + 2 {
+            let pdu = vec![0x41; pdu_len];
+            let frame = Frame {
+                header: FrameHeader::Rtu { unit_id: 0x11 },
+                pdu: bytes::Bytes::from(pdu.clone()),
+            };
+            let mut appended = BytesMut::new();
+            let mut buffer = [0; MAX_RTU_ADU_SIZE + 2];
+
+            let result = append_frame(&frame, &mut appended);
+            match rtu::encode(0x11, &pdu, &mut buffer) {
+                Ok(len) => {
+                    result.unwrap();
+                    assert_eq!(appended, buffer[..len]);
+                }
+                Err(_) => assert!(result.is_err(), "{pdu_len} bytes"),
+            }
         }
     }
 
