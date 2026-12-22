@@ -31,9 +31,10 @@ smaller API when they only need codec, transport, server, or simulator pieces.
 | `rusty-modbus-types` | `no_std` Modbus newtypes, constants, enums, and fixed wire types. |
 | `rusty-modbus-codec` | Sans-IO PDU request/response encode and decode. |
 | `rusty-modbus-registers` | `no_std` typed values from registers and bits, and back. |
-| `rusty-modbus-frame` | MBAP/RTU framing, CRC-16, Tokio codecs, and owned `Bytes` response types. |
+| `rusty-modbus-core` | `no_std` MBAP and RTU framing, CRC-16, RTU timing and the timed RTU assembler, without I/O. |
+| `rusty-modbus-frame` | Tokio codecs for MBAP, RTU and RTU-over-TCP, and owned `Bytes` response types. |
 | `rusty-modbus-tcp` | TCP transport traits and Modbus/TCP transport implementation. |
-| `rusty-modbus-rtu` | Serial RTU and RTU-over-TCP transports, plus timestamp-driven RTU assembly. |
+| `rusty-modbus-rtu` | Serial RTU and RTU-over-TCP transports. |
 | `rusty-modbus-tls` | Modbus/TCP Security TLS transport and role primitives using rustls; not a composed secured server. |
 | `rusty-modbus-client` | Pipelined async client with typed function-code methods. |
 | `rusty-modbus-server` | TCP server and `DataStore`; optional bounded identity-only TLS foundation, not role authorization. |
@@ -60,7 +61,7 @@ by the GitHub release pipeline instead of crates.io.
 | `full` | no | All optional features except `serde` |
 | `serde` | no | `serde` for `rusty_modbus::types` and, if enabled, `rusty_modbus::registers` |
 
-The foundation crates `types`, `codec`, and `frame` are always re-exported by
+The foundation crates `types`, `codec`, `core`, and `frame` are always re-exported by
 the facade crate.
 
 ## Identity-only TLS server
@@ -132,8 +133,8 @@ authorization policy. See [ADR 0010](adr/0010-identity-only-tls-server.md).
 ## Physical RTU configuration
 
 `rusty_modbus_rtu::RtuConfig` and `SerialTransport::open` are the compatibility
-path. Their public fields, 9600/8N1 default, and legacy timing calculations are
-unchanged. Code that requires a Modbus serial character format uses
+path. Their public fields and 9600/8N1 default are unchanged, and their timers
+assume 11 bits per character whatever the fields say. Code that requires a Modbus serial character format uses
 `StrictRtuConfig` with `SerialTransport::open_strict` instead. The strict type
 accepts 8E1, 8O1, and 8N2 and cannot contain a zero baud rate.
 
@@ -143,7 +144,8 @@ and timing mode. Character-calculated values use independent integer
 nanosecond ceiling calculations through 19,200 bit/s. Higher rates use the
 recommended fixed 750 microsecond t1.5 and 1.750 millisecond t3.5 values. The
 strict serial halves expose the same resolved snapshot that supplied the port
-settings and transmit delay.
+settings and transmit delay. `ResolvedRtuConfig::timing` returns t1.5 and t3.5 as
+the timed assembler takes them.
 
 Strict physical sends accept Unit Identifiers 0 through 247 as destinations,
 preserving address zero for broadcast. Strict receives accept responder sources
@@ -151,21 +153,38 @@ preserving address zero for broadcast. Strict receives accept responder sources
 broadcast operation policy, and physical RTU responder support are not part of
 this API.
 
-## RTU frame assembler
+## Protocol core
 
-`rusty_modbus_rtu::RtuFrameAssembler` accepts explicit byte timestamps and
-tokenized t3.5 deadline events. `RtuTiming` validates `0 < t1.5 < t3.5` and can
-be constructed from `ResolvedRtuConfig`. The assembler keeps one fixed
-`MAX_RTU_ADU_SIZE` candidate, enters quarantine after an inter-character gap or
-overlength input, and returns `OwnedRtuAdu` only when a t3.5 boundary closes a
-4-through-256-byte candidate with a valid whole-buffer CRC. Diagnostic counters
-are fixed and saturating.
+`rusty_modbus_core` holds protocol code that does no I/O, for firmware and for the
+Tokio crates alike. It never allocates, reads a clock, takes a lock or writes a log.
+Its rules are in [ADR 0012](adr/0012-protocol-cores-and-rtu-frame-end.md).
 
-Callers are responsible for monotonic per-byte timestamps that preserve wire
-timing. This API is not wired to `SerialTransport` or `AsyncRead`; it cannot
-derive timing concealed within one OS/USB read. The assembler tests and fuzz
-target therefore do not prove physical interoperability or read-chunk
-invariance. PDU function semantics remain the codec's responsibility.
+| Module | Contents |
+|---|---|
+| `time` | `Instant` and `Duration`, both `u64` nanoseconds with saturating arithmetic. |
+| `crc` | `crc16` and `verify_crc`. |
+| `mbap` | `find_frame` and `encode`, on borrowed slices. |
+| `rtu` | `check_frame` and `encode`; `request_length` and `response_length`; `Timing` and `character_time`. |
+| `rtu::assembler` | `Assembler`, which finds the end of a frame by silence. |
+
+`rtu::response_length` takes the pending request if there is one, and uses it only
+for a frame with its unit and function. The request gives the length of the answer to
+FC 0x08 sub-function 0x0000, which repeats it. For a custom function, or an FC 0x2B
+type other than 0x0E, the caller states a `LengthRule`: a fixed size, or the position
+of an 8-bit or 16-bit count. Without the request these answers have no length.
+
+`Assembler` takes each byte with its arrival time. A silence of more than t1.5 and
+less than t3.5, or a 257th byte, discards the frame and ignores input until the line
+has been silent for t3.5. A frame of 4 to 256 bytes with the right CRC comes out as a
+borrowed `Frame`. `next_deadline` says when to call `on_deadline`. Calls return no
+error: a time earlier than the last one counts as the last, and a deadline call with
+nothing due does nothing. `take_counters` returns what happened since the last call.
+
+The caller must supply arrival times that preserve the timing on the wire. The
+assembler is not connected to `SerialTransport`, and it cannot recover timing that is
+hidden in one read of an operating system. Its tests and fuzz target therefore do not
+prove physical interoperability. PDU function semantics remain the codec's
+responsibility.
 
 ## Rust Client
 
@@ -313,27 +332,24 @@ The current capability and evidence inventory includes validation for:
 - PDU length, MBAP framing, RTU CRC, and exception response handling.
 
 RTU-over-TCP is a separately labeled project extension, not Modbus/TCP or
-physical RTU. Bare/default `RtuOverTcpCodec` and
-`RtuOverTcpTransport::connect` use `CrcScanCompatibility`, preserving the first
-CRC-valid-prefix rule. `RtuOverTcpCodec::with_policy` requires an incoming
-`Request`/`Response` direction, while
-`RtuOverTcpTransport::connect_with_framing_policy` fixes incoming direction to
-`Response`. `FunctionAwareStrict` derives one boundary and CRC-checks only there.
+physical RTU. `RtuOverTcpCodec::new` takes the direction of the incoming frames,
+and `RtuOverTcpTransport::connect` reads responses. The codec derives one boundary
+from the function code and counts, and CRC-checks only there.
 
-Strict supports FC 0x01-0x04 request/fixed and response/byte-count forms; fixed
-FC 0x05-0x07, selected fixed-word FC 0x08 diagnostics, and FC 0x0B; byte-count
-FC 0x0C, 0x0F, 0x10, 0x11, 0x14, 0x15, and 0x17 forms; fixed FC 0x16; FC 0x18
-with its 16-bit response count; exception responses for those supported standard
-base functions; and bounded FC 0x2B / MEI 0x0E object sequences. The exact
-request/response lengths are documented on the policy API and in
-[ADR 0004](adr/0004-rtu-over-tcp-framing-policy.md).
+It covers FC 0x01-0x07, 0x0B, 0x0C, 0x0F-0x11, 0x14-0x18, the FC 0x08
+sub-functions with one data word, FC 0x2B / MEI 0x0E, and every exception
+response. The lengths are those of `request_length` and `response_length` in
+`rusty_modbus_core::rtu`.
 
-Strict rejects FC 0x08 Return Query Data, Force Listen Only Mode, unknown
-diagnostic sub-functions, custom/reserved functions, exception-marked requests,
-and non-0x0E MEI forms rather than guessing or compatibility-scanning. Framing
-uses only length fields; length-correct semantic errors remain for typed decode
-and validation. Any framing error is terminal for that connection, and malformed
-input at the 256-byte ADU bound errors without waiting for byte 257.
+It rejects FC 0x08 Return Query Data, Force Listen Only Mode, unknown diagnostic
+sub-functions, custom/reserved functions, exception-marked requests, and non-0x0E
+MEI forms rather than guessing. The codec does not know the pending request yet,
+which would give the length of some of these. Framing uses only length fields;
+length-correct semantic errors remain for typed decode and validation. Any
+framing error is terminal for that connection, and malformed input at the
+256-byte ADU bound errors without waiting for byte 257. See
+[ADR 0004](adr/0004-rtu-over-tcp-framing-policy.md) and
+[ADR 0012](adr/0012-protocol-cores-and-rtu-frame-end.md).
 
 ## Register values
 

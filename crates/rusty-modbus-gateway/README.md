@@ -10,11 +10,11 @@ The [gateway profile](../../docs/conformance/ledger.md#profile-gateway) records
 implemented routing evidence. The current backend uses RTU-over-TCP; a physical
 serial gateway is not implemented.
 
-Each `RouteEntry` selects its RTU-over-TCP response framing policy. Construct
-routes with `RouteEntry::new(range, address)` to retain compatibility framing,
-or chain `with_rtu_over_tcp_framing_policy(FunctionAwareStrict)` to opt in. This
-constructor replaces pre-0.2 struct literals, which now require the policy
-field. Broadcast forwarding remains send-only and encoding is policy-independent.
+A `RouteEntry` maps a range of Unit Identifiers to one RTU-over-TCP address. The
+gateway finds the end of each response from its function code and counts. It does not
+forward a response to FC 0x08 sub-function 0x0000 or to a custom function, because
+their length is not known; the client gets Gateway Target Device Failed To Respond.
+Broadcast forwarding is send-only.
 
 - 📖 [API documentation](https://docs.rs/rusty-modbus-gateway)
 - 📦 [Workspace & examples](https://github.com/jscott3201/rusty-modbus)

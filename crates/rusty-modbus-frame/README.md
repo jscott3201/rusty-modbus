@@ -1,6 +1,6 @@
 # rusty-modbus-frame
 
-Modbus framing — MBAP/RTU codecs, CRC-16, owned Bytes types
+Modbus framing — MBAP/RTU codecs, owned Bytes types
 
 Framing evidence is tracked under the [TCP client](../../docs/conformance/ledger.md#profile-tcp-client),
 [TCP server](../../docs/conformance/ledger.md#profile-tcp-server),
@@ -10,19 +10,23 @@ Framing evidence is tracked under the [TCP client](../../docs/conformance/ledger
 [RTU-over-TCP extension](../../docs/conformance/ledger.md#profile-rtu-over-tcp-extension)
 profiles. RTU-over-TCP does not inherit physical-line or MBAP claims.
 
-## RTU-over-TCP framing policies
+The checks themselves are in `rusty-modbus-core`. This crate wraps them as Tokio
+codecs.
 
-Bare/default `RtuOverTcpCodec` uses the named `CrcScanCompatibility` policy and
-emits the first CRC-valid prefix. `RtuOverTcpCodec::with_policy` can opt into
-`FunctionAwareStrict` with an explicit incoming `Request` or `Response`
-direction. Strict framing derives one boundary for supported self-delimiting
-standard forms and never falls back to CRC scanning. Both policies return a
-terminal error for malformed input at the 256-byte ADU bound; callers must close
-the framed connection rather than attempt resynchronization.
+## RTU-over-TCP framing
 
-See [ADR 0004](../../docs/adr/0004-rtu-over-tcp-framing-policy.md) for supported
-forms, unsupported diagnostics/MEI/custom forms, and the extension evidence
-boundary.
+`RtuOverTcpCodec::new` takes the direction of the incoming frames, `Request` or
+`Response`. The codec finds the length of a frame from its function code and counts,
+and checks the CRC once at that length. It never looks for a length at which the CRC
+happens to match.
+
+It does not know which request a response answers. A response to FC 0x08
+sub-function 0x0000 or to a custom function therefore fails with
+`IndeterminateRtuOverTcpFrameLength`. Every framing error is terminal; callers must
+close the framed connection rather than attempt resynchronization.
+
+See [ADR 0004](../../docs/adr/0004-rtu-over-tcp-framing-policy.md) and
+[ADR 0012](../../docs/adr/0012-protocol-cores-and-rtu-frame-end.md).
 
 - 📖 [API documentation](https://docs.rs/rusty-modbus-frame)
 - 📦 [Workspace & examples](https://github.com/jscott3201/rusty-modbus)

@@ -1,7 +1,7 @@
 //! Modbus frame layer — bridges the `no_std` codec to tokio async.
 //!
 //! Implements `tokio_util::codec::Decoder`/`Encoder` for MBAP (TCP) and RTU framing.
-//! Houses CRC-16/Modbus computation and owned (`'static`) response types backed by `Bytes`.
+//! The framing itself is in `rusty-modbus-core`. Houses owned (`'static`) response types backed by `Bytes`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::all, clippy::pedantic)]

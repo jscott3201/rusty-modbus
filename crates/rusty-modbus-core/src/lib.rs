@@ -1,6 +1,13 @@
-//! Modbus framing and RTU timing as code that does no I/O.
+//! Modbus framing and RTU timing without I/O.
 //!
-//! `no_std` always, no allocator required.
+//! The same code serves firmware and the Tokio crates. It is always `no_std`, never
+//! allocates, and has no clock, lock or log call. The host passes in the bytes that
+//! arrived and the time, and gets back borrowed frames and small error values.
+//!
+//! - [`mbap`]: frames of Modbus over TCP and TLS.
+//! - [`rtu`]: serial frames, their expected length, the timers of a line, and the
+//!   timed [`assembler`](rtu::assembler).
+//! - [`crc`] and [`time`]: what those two are built from.
 
 #![no_std]
 #![forbid(unsafe_code)]

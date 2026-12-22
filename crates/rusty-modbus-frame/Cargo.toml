@@ -8,7 +8,7 @@ authors.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Modbus framing — MBAP/RTU codecs, CRC-16, owned Bytes types"
+description = "Modbus framing — MBAP/RTU codecs, owned Bytes types"
 readme = "README.md"
 
 [dependencies]
