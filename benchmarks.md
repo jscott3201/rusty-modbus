@@ -1325,8 +1325,11 @@ runs, so they show small regressions that a timing hides.
 python3 scripts/read-cost.py
 ```
 
-The script needs Docker. Recorded on 2026-12-22 with Rust 1.100.1, aarch64 and
-Valgrind 3.19.0:
+The script needs Docker. It prints the commit that it measured, and keeps a build
+of about 450 MB for each checkout. To free that space, remove the Docker volume
+`rusty-modbus-read-cost`.
+
+Recorded on 2026-12-22 with Rust 1.100.1, aarch64 and Valgrind 3.19.0:
 
 | Side | Registers | Instructions per read | Allocations per read |
 |---|---:|---:|---:|
