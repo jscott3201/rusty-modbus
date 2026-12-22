@@ -29,4 +29,4 @@ metrics, shutdown limits and remaining profile gaps are in
 
 ## License
 
-Licensed under the [MIT license](LICENSE). MSRV: Rust 1.95.
+Licensed under the [MIT license](LICENSE). MSRV: Rust 1.100.

@@ -58,4 +58,4 @@ one admitted operation.
 
 ## License
 
-Licensed under the [MIT license](LICENSE). MSRV: Rust 1.95.
+Licensed under the [MIT license](LICENSE). MSRV: Rust 1.100.

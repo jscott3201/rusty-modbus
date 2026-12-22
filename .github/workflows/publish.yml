@@ -84,7 +84,7 @@ jobs:
           ref: ${{ needs.validate.outputs.ref }}
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
       - name: verify inter-crate version requirements
         # Final guard before the publish loop: a single path-only dep would
@@ -198,7 +198,7 @@ jobs:
             -o dist/python
             -i ${{ matrix.interpreter }}
           manylinux: "2014"
-          rust-toolchain: "1.95.0"
+          rust-toolchain: "1.100.1"
       - name: assert wheel tag
         env:
           EXPECTED: ${{ matrix.expected }}
@@ -266,7 +266,7 @@ jobs:
           ref: ${{ needs.validate.outputs.ref }}
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.100.1"
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:

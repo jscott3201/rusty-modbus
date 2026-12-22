@@ -872,14 +872,13 @@ impl ConnectionPool {
             if inner.non_priority_total() < self.config.max_connections {
                 inner.charge_active_for(false, addr);
                 None
-            } else if let Some(idx) = find_evictable(inner) {
+            } else {
+                let idx = find_evictable(inner)?;
                 // Evict to stay within the cap, but keep the entry in hand:
                 // rollback restores it unchanged.
                 let evicted = inner.idle.swap_remove(idx);
                 inner.charge_active_for(false, addr);
                 Some(evicted)
-            } else {
-                return None;
             }
         };
 

@@ -92,4 +92,4 @@ and [API details](../../docs/api.md#identity-only-tls-server).
 
 ## License
 
-Licensed under the [MIT license](LICENSE). MSRV: Rust 1.95.
+Licensed under the [MIT license](LICENSE). MSRV: Rust 1.100.

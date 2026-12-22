@@ -436,7 +436,9 @@ impl DataStore for PyDataStore {
         let (read_count, write_count) =
             validate_atomic_read_write_buffers(read_quantity, write_quantity, write_values, out)?;
         let write_values: Vec<u16> = write_values
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
             .collect();
         debug_assert_eq!(write_values.len(), write_count);
@@ -457,7 +459,7 @@ impl DataStore for PyDataStore {
         if values.len() != read_count {
             return Err(ExceptionCode::ServerDeviceFailure);
         }
-        for (chunk, value) in out.chunks_exact_mut(2).zip(values) {
+        for (chunk, value) in out.as_chunks_mut::<2>().0.iter_mut().zip(values) {
             chunk.copy_from_slice(&value.to_be_bytes());
         }
         Ok(read_count)

@@ -23,10 +23,10 @@ CORPUS_DIR = FUZZ_DIR / "corpus"
 MANIFEST_PATH = CORPUS_DIR / "manifest.json"
 TOOLCHAIN_PATH = FUZZ_DIR / "rust-toolchain.toml"
 
-NIGHTLY = "nightly-2026-08-15"
+NIGHTLY = "nightly-2026-09-26"
 CARGO_FUZZ_VERSION = "0.13.2"
-EXPECTED_NIGHTLY_RELEASE = "1.99.0-nightly"
-EXPECTED_NIGHTLY_COMMIT_DATE = "2026-08-14"
+EXPECTED_NIGHTLY_RELEASE = "1.100.0-nightly"
+EXPECTED_NIGHTLY_COMMIT_DATE = "2026-09-25"
 TARGETS = ("pdu_decode", "mbap_stream", "rtu_assembler", "rtu_frame", "rtu_tcp_stream")
 TARGET_FEATURES = {
     "pdu_decode": None,

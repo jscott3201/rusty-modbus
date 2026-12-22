@@ -38,7 +38,7 @@ maturin develop                      # Build + install into venv
 pytest tests/ -v                     # Run Python tests (39 tests)
 ```
 
-MSRV: **Rust 1.95**, Edition 2024, Resolver 3. The toolchain is pinned in `rust-toolchain.toml`.
+MSRV: **Rust 1.100**, Edition 2024, Resolver 3. The toolchain is pinned in `rust-toolchain.toml`.
 
 ## Architecture
 
@@ -100,7 +100,7 @@ Four GitHub Actions workflows model a `feature → dev → main` flow plus tag r
 - **`nightly.yml`** (06:30 UTC daily + push to `main`): clippy + tests on macOS, and a cargo-audit advisory-db drift scan against the pinned `Cargo.lock`.
 - **`publish.yml`** (`v*` tags): validate tag matches version → publish crates sequentially → build CLI binaries for 5 targets → GitHub release.
 
-All CI commands use `--locked` to enforce `Cargo.lock`. The toolchain is pinned to 1.95.0 in both `rust-toolchain.toml` and each workflow. `cargo-deny` enforces supply-chain policy (bans/licenses/sources, incl. a rustls-only TLS posture); `cargo-audit` enforces advisories. Local hooks (`scripts/install-hooks.sh`) mirror the cheap gate. Use `scripts/test-local.sh` for the local nextest + doctest test gate and `scripts/ci-pr.sh` for the full PR mirror.
+All CI commands use `--locked` to enforce `Cargo.lock`. The toolchain is pinned to 1.100.1 in both `rust-toolchain.toml` and each workflow. `cargo-deny` enforces supply-chain policy (bans/licenses/sources, incl. a rustls-only TLS posture); `cargo-audit` enforces advisories. Local hooks (`scripts/install-hooks.sh`) mirror the cheap gate. Use `scripts/test-local.sh` for the local nextest + doctest test gate and `scripts/ci-pr.sh` for the full PR mirror.
 
 Crate publish order matters due to inter-crate dependencies: types → codec → frame → tcp → rtu → tls → pool → client → server → gateway → sim → facade.
 

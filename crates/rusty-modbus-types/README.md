@@ -17,4 +17,4 @@ profiles. The ledger records evidence and gaps by consuming profile.
 
 ## License
 
-Licensed under the [MIT license](LICENSE). MSRV: Rust 1.95.
+Licensed under the [MIT license](LICENSE). MSRV: Rust 1.100.

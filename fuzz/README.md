@@ -10,14 +10,14 @@ feature selects the RTU timing target without enabling physical serial support.
 
 The checked-in pins are:
 
-- `nightly-2026-08-15`, with `rust-src` and `rustfmt`;
+- `nightly-2026-09-26`, with `rust-src` and `rustfmt`;
 - `cargo-fuzz 0.13.2`;
 - the dependency versions in `fuzz/Cargo.lock`.
 
-Install the tools without replacing the repository's stable 1.95.0 toolchain:
+Install the tools without replacing the repository's stable 1.100.1 toolchain:
 
 ```console
-rustup toolchain install nightly-2026-08-15 --profile minimal \
+rustup toolchain install nightly-2026-09-26 --profile minimal \
   --component rust-src --component rustfmt
 cargo install cargo-fuzz --version 0.13.2 --locked
 ```

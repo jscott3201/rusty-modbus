@@ -89,7 +89,7 @@ fn validate_read_file_sub_requests(sub_requests: &[u8]) -> Result<(), DecodeErro
             length: sub_requests.len(),
         });
     }
-    for chunk in sub_requests.chunks_exact(7) {
+    for chunk in sub_requests.as_chunks::<7>().0 {
         FileSubRequest::decode(chunk)?;
     }
     Ok(())
@@ -101,7 +101,7 @@ fn validate_read_file_sub_requests_encode(sub_requests: &[u8]) -> Result<(), Enc
             length: sub_requests.len(),
         });
     }
-    for chunk in sub_requests.chunks_exact(7) {
+    for chunk in sub_requests.as_chunks::<7>().0 {
         validate_file_sub_request_encode(chunk)?;
     }
     Ok(())

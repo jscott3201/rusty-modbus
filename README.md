@@ -355,7 +355,7 @@ Release flow:
    which publishes crates in dependency order, publishes Python distributions
    to PyPI, and builds CLI release binaries.
 
-Minimum Rust version: 1.95 (pinned in `rust-toolchain.toml`)
+Minimum Rust version: 1.100 (pinned in `rust-toolchain.toml`)
 
 ## License
 

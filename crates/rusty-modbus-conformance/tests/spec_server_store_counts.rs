@@ -82,7 +82,7 @@ impl DataStore for BadCountStore {
         out: &mut [u8],
     ) -> Result<usize, ExceptionCode> {
         let limit = self.count.min(out.len() / 2);
-        for chunk in out.chunks_exact_mut(2).take(limit) {
+        for chunk in out.as_chunks_mut::<2>().0.iter_mut().take(limit) {
             chunk.copy_from_slice(&0x1234u16.to_be_bytes());
         }
         Ok(self.count)

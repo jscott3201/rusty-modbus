@@ -53,7 +53,9 @@ fn bench_in_memory_store_register_writes(c: &mut Criterion) {
         |b, value_bytes| {
             b.to_async(&rt).iter(|| async {
                 let values: Vec<u16> = black_box(value_bytes)
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|c| u16::from_be_bytes([c[0], c[1]]))
                     .collect();
                 store.write_registers(0, black_box(&values)).await.unwrap();
@@ -280,7 +282,9 @@ fn bench_in_memory_store_file_record_writes(c: &mut Criterion) {
         |b, value_bytes| {
             b.to_async(&rt).iter(|| async {
                 let values: Vec<u16> = black_box(value_bytes)
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|c| u16::from_be_bytes([c[0], c[1]]))
                     .collect();
                 store
@@ -455,7 +459,7 @@ fn pack_bool_slice(bits: &[bool], out: &mut [u8]) {
 }
 
 fn pack_register_slice(registers: &[u16], out: &mut [u8]) {
-    for (chunk, &value) in out.chunks_exact_mut(2).zip(registers) {
+    for (chunk, &value) in out.as_chunks_mut::<2>().0.iter_mut().zip(registers) {
         chunk.copy_from_slice(&value.to_be_bytes());
     }
 }

@@ -68,4 +68,4 @@ See [`examples/basic.yaml`](examples/basic.yaml) for a complete static device.
 
 ## License
 
-Licensed under the [MIT license](LICENSE). MSRV: Rust 1.95.
+Licensed under the [MIT license](LICENSE). MSRV: Rust 1.100.

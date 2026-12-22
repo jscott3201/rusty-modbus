@@ -233,7 +233,9 @@ fn bench_unpack_write_payloads(c: &mut Criterion) {
     group.bench_function("registers_max_to_vec_u16", |b| {
         b.iter(|| {
             let values: Vec<u16> = black_box(&register_values)
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_be_bytes([c[0], c[1]]))
                 .collect();
             black_box(values);

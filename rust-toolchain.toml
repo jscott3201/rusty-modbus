@@ -2,6 +2,6 @@
 # Bumps are tracked in the repo (see CLAUDE.md / README MSRV). Keep this in
 # sync with `rust-version` in the workspace Cargo.toml and the CI workflows.
 [toolchain]
-channel = "1.95.0"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 profile = "default"
