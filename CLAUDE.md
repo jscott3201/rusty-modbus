@@ -27,6 +27,7 @@ Benchmarks:
 cargo bench -p rusty-modbus-benchmarks --bench codec
 cargo bench -p rusty-modbus-benchmarks --bench tcp_latency
 cargo run -p rusty-modbus-benchmarks --bin stress-test -- --help
+python3 scripts/read-cost.py         # Instructions + allocations per register read (needs Docker)
 ```
 
 Python bindings (excluded from workspace — requires Python dev headers):
@@ -107,6 +108,7 @@ Crate publish order matters due to inter-crate dependencies: types → codec →
 ## Conventions
 
 - All new Rust crates must have `#![forbid(unsafe_code)]` (exception: Python crate)
+- PRs that change the framing, client or server path report `scripts/read-cost.py` counts before and after (see `benchmarks.md`)
 - Zero clippy warnings enforced (`RUSTFLAGS: -Dwarnings` in CI)
 - Async tests use `#[tokio::test]`, not a custom runtime
 - Transport implementations must impl both `TransportSink` and `TransportStream` traits

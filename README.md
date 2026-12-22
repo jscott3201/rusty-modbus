@@ -228,7 +228,7 @@ crates/
   rusty-modbus/             Facade crate with feature flags
   rusty-modbus-conformance/ Requirement-oriented test suite
   rusty-modbus-python/      PyO3 bindings, excluded from the Rust workspace
-benchmarks/                 Criterion benchmarks + stress-test binary
+benchmarks/                 Criterion benchmarks, stress-test and read-cost binaries
 ```
 
 ## Feature Flags

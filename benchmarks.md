@@ -1315,6 +1315,36 @@ of `scripts/bench-local.sh all --quick --noplot` because Cargo runs the library
 bench harness first in package-wide mode, and that harness rejects Criterion's
 `--quick` flag.
 
+## Cost of one register read
+
+Instructions and heap allocations for one FC 0x03 read over TCP, counted
+separately for each side. Unlike the timings below, they barely change between
+runs, so they show small regressions that a timing hides.
+
+```bash
+python3 scripts/read-cost.py
+```
+
+The script needs Docker. Recorded on 2026-12-22 with Rust 1.100.1, aarch64 and
+Valgrind 3.19.0:
+
+| Side | Registers | Instructions per read | Allocations per read |
+|---|---:|---:|---:|
+| client | 1 | 17,381 | 3.00 |
+| client | 125 | 17,497 | 3.00 |
+| server | 1 | 6,767 | 1.00 |
+| server | 125 | 6,987 | 1.00 |
+
+- The client is `ModbusClient` and the server is `ModbusServer` with
+  `InMemoryStore`. Each runs on a single-threaded runtime with one request in
+  flight, against a peer in another process that is not counted.
+- The counts include the Tokio runtime but not the kernel's socket work.
+- Repeated runs differ by a few instructions. Other processors and compilers
+  give other numbers, so run the script on both commits on one machine to
+  compare them.
+- A pull request that changes the framing, client or server path reports these
+  counts before and after. They inform the review and do not block CI.
+
 ## Results
 
 ### Read Holding Registers
