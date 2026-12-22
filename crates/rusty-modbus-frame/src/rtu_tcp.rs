@@ -3,24 +3,26 @@
 //! Carries RTU frames inside a TCP stream. This project extension is neither
 //! Modbus/TCP nor physical RTU. TCP does not keep frame boundaries, so the codec
 //! finds the length of each frame from its function code and counts, with
-//! [`request_length`] or [`response_length`], and checks the CRC once at that
-//! length. It never looks for a length at which the CRC happens to match.
+//! [`request_length`] or [`response_length`](rusty_modbus_core::rtu::response_length),
+//! and checks the CRC once at that length. It never looks for a length at which the
+//! CRC happens to match.
 //!
 //! The codec does not know which request a response answers. A response to FC 0x08
 //! sub-function 0x0000 or to a custom function therefore has no length here, and
 //! neither has a request with a custom function. They fail with
-//! [`FrameError::IndeterminateRtuOverTcpFrameLength`].
+//! [`FrameError::IndeterminateRtuFrameLength`]. A client knows its request, and calls
+//! [`decode_response`] with it.
 //!
 //! Any decode error is terminal for the framed connection. The codec does not
 //! discard bytes or attempt stream resynchronization after an error.
 
 use bytes::BytesMut;
-use rusty_modbus_core::rtu::{check_frame, request_length, response_length};
+use rusty_modbus_core::rtu::request_length;
 use tokio_util::codec::{Decoder, Encoder};
 
 use crate::error::FrameError;
 use crate::frame::Frame;
-use crate::rtu::{append_frame, split_frame};
+use crate::rtu::{append_frame, decode_response, take_frame};
 
 /// Direction of incoming RTU-over-TCP frames.
 ///
@@ -54,16 +56,13 @@ impl Decoder for RtuOverTcpCodec {
     type Error = FrameError;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
-        let length = match self.direction {
-            RtuOverTcpDirection::Request => request_length(src)?,
-            RtuOverTcpDirection::Response => response_length(src, None)?,
-        };
-        let Some(adu_len) = length.filter(|&len| len <= src.len()) else {
-            return Ok(None);
-        };
-
-        check_frame(&src[..adu_len])?;
-        Ok(Some(split_frame(src, adu_len)))
+        match self.direction {
+            RtuOverTcpDirection::Request => {
+                let length = request_length(src)?;
+                take_frame(src, length)
+            }
+            RtuOverTcpDirection::Response => decode_response(src, None),
+        }
     }
 }
 
@@ -358,7 +357,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             err,
-            FrameError::InvalidRtuOverTcpFrameLength {
+            FrameError::InvalidRtuFrameLength {
                 length: 254,
                 maximum: MAX_PDU_SIZE
             }
@@ -367,13 +366,13 @@ mod tests {
         let mut u16_overflow = BytesMut::from(&[1, 0x18, 0, 251][..]);
         assert!(matches!(
             RtuOverTcpCodec::new(RtuOverTcpDirection::Response).decode(&mut u16_overflow),
-            Err(FrameError::InvalidRtuOverTcpFrameLength { length: 254, .. })
+            Err(FrameError::InvalidRtuFrameLength { length: 254, .. })
         ));
 
         let mut mei_overflow = BytesMut::from(&[1, 0x2B, 0x0E, 1, 1, 0, 0, 1, 0, 245][..]);
         assert!(matches!(
             RtuOverTcpCodec::new(RtuOverTcpDirection::Response).decode(&mut mei_overflow),
-            Err(FrameError::InvalidRtuOverTcpFrameLength { length: 254, .. })
+            Err(FrameError::InvalidRtuFrameLength { length: 254, .. })
         ));
 
         let mut raw = make_rtu_frame(1, &[0x03, 2, 0, 1]);
@@ -404,7 +403,7 @@ mod tests {
             let mut buf = BytesMut::from(&raw[..]);
             assert!(matches!(
                 RtuOverTcpCodec::new(direction).decode(&mut buf),
-                Err(FrameError::IndeterminateRtuOverTcpFrameLength {
+                Err(FrameError::IndeterminateRtuFrameLength {
                     function_code: actual
                 }) if actual == function_code
             ));

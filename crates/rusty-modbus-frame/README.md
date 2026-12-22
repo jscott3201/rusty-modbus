@@ -13,6 +13,12 @@ profiles. RTU-over-TCP does not inherit physical-line or MBAP claims.
 The checks themselves are in `rusty-modbus-core`. This crate wraps them as Tokio
 codecs.
 
+## RTU responses
+
+`rtu::decode_response` takes the first response off a buffer. It finds the length from
+the function code, the counts and the pending request, and checks the CRC once at that
+length. The RTU clients in `rusty-modbus-rtu` are built on it.
+
 ## RTU-over-TCP framing
 
 `RtuOverTcpCodec::new` takes the direction of the incoming frames, `Request` or
@@ -20,9 +26,10 @@ codecs.
 and checks the CRC once at that length. It never looks for a length at which the CRC
 happens to match.
 
-The codec does not know which request a response answers. It refuses a frame whose
+The codec does not know which request a response answers. For that, use
+`rtu::decode_response`. The codec refuses a frame whose
 length the function code does not give, in either direction, with
-`IndeterminateRtuOverTcpFrameLength`:
+`IndeterminateRtuFrameLength`:
 
 - custom, reserved and unknown functions, such as 0x09;
 - FC 0x08 sub-functions other than 0x0001 to 0x0003, 0x000A to 0x0012 and 0x0014, so
