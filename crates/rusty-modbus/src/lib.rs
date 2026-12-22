@@ -24,6 +24,7 @@
 
 // Always available — foundation crates.
 pub use rusty_modbus_codec as codec;
+pub use rusty_modbus_core as core;
 pub use rusty_modbus_frame as frame;
 pub use rusty_modbus_types as types;
 

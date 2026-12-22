@@ -45,7 +45,7 @@ MSRV: **Rust 1.100**, Edition 2024, Resolver 3. The toolchain is pinned in `rust
 
 ### Layered Crate Design
 
-The workspace has 15 Rust crates + 1 Python binding crate, organized in dependency layers:
+The workspace has 16 Rust crates + 1 Python binding crate, organized in dependency layers:
 
 ```
 Layer 5: rusty-modbus-python (PyO3 bindings, excluded from workspace)
@@ -56,16 +56,16 @@ Layer 3: client / server / gateway / pool
            ↓
 Layer 2: tcp / rtu / tls (transport implementations)
            ↓
-Layer 1: frame (Tokio codecs, CRC-16, owned Bytes types)
+Layer 1: frame (Tokio codecs, owned Bytes types)
            ↓
-Layer 0: codec (sans-IO, no_std) / registers (typed values, no_std) / types (newtypes, no_std)
+Layer 0: core (framing, CRC-16 and RTU timing, no_std) / codec (sans-IO, no_std) / registers (typed values, no_std) / types (newtypes, no_std)
 ```
 
-**Foundation crates (`types`, `codec`, `registers`) are `no_std` with zero allocator requirement.** `types` and `codec` operate on `&[u8]` slices (decode) and `&mut [u8]` buffers (encode), `registers` on slices of `u16`. This is deliberate — do not add `std` or `alloc` dependencies to them. `scripts/ci-bare-metal.sh` builds them for Cortex-M0+, Cortex-M4F, RISC-V and wasm32; add every new `no_std` crate to its list.
+**Foundation crates (`types`, `codec`, `registers`, `core`) are `no_std` with zero allocator requirement.** `types`, `codec` and `core` operate on `&[u8]` slices (decode) and `&mut [u8]` buffers (encode), `registers` on slices of `u16`. This is deliberate — do not add `std` or `alloc` dependencies to them. `scripts/ci-bare-metal.sh` builds them for Cortex-M0+, Cortex-M4F, RISC-V and wasm32; add every new `no_std` crate to its list.
 
 ### Key Design Patterns
 
-- **Sans-IO codec**: `rusty-modbus-codec` has no I/O or async dependencies. Encode/decode is pure data transformation. Transport-specific framing lives in `rusty-modbus-frame`.
+- **Sans-IO codec**: `rusty-modbus-codec` has no I/O or async dependencies. Encode/decode is pure data transformation. Transport-specific framing lives in `rusty-modbus-core`, and the Tokio codecs that wrap it in `rusty-modbus-frame`. `core` follows the rules in `docs/adr/0012-protocol-cores-and-rtu-frame-end.md`: time is an argument, input cannot fail, and there is no clock, lock or log call.
 - **Transport traits use RPITIT** (native `impl Future` in traits, no `async_trait` crate): `TransportSink::send()` and `TransportStream::recv()` in `rusty-modbus-tcp`. These traits are **not object-safe** due to RPITIT — use generics, not `Box<dyn>`.
 - **Generic client**: `ModbusClient<S: TransportSink + Send + 'static = TcpSink>` supports any transport via the type parameter. `from_transport(sink, stream, config)` constructs from pre-connected halves (used for TLS). Default `TcpSink` keeps existing code backward-compatible.
 - **Pipelined client**: 16-slot transaction ring in `TransactionManager`, background reader task, and nearest-deadline timeout scheduling. Semaphore controls max in-flight logical requests.
@@ -103,7 +103,7 @@ Four GitHub Actions workflows model a `feature → dev → main` flow plus tag r
 
 All CI commands use `--locked` to enforce `Cargo.lock`. The toolchain is pinned to 1.100.1 in both `rust-toolchain.toml` and each workflow. `cargo-deny` enforces supply-chain policy (bans/licenses/sources, incl. a rustls-only TLS posture); `cargo-audit` enforces advisories. Local hooks (`scripts/install-hooks.sh`) mirror the cheap gate. Use `scripts/test-local.sh` for the local nextest + doctest test gate and `scripts/ci-pr.sh` for the full PR mirror.
 
-Crate publish order matters due to inter-crate dependencies: types → codec → registers → frame → tcp → rtu → tls → client → pool → server → gateway → sim → facade. `scripts/check-publish-versions.py` compares the list in `publish.yml` with the real dependencies.
+Crate publish order matters due to inter-crate dependencies: types → codec → registers → core → frame → tcp → rtu → tls → client → pool → server → gateway → sim → facade. `scripts/check-publish-versions.py` compares the list in `publish.yml` with the real dependencies.
 
 ## Conventions
 

@@ -10,7 +10,7 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-crates=(rusty-modbus-types rusty-modbus-codec rusty-modbus-registers)
+crates=(rusty-modbus-types rusty-modbus-codec rusty-modbus-registers rusty-modbus-core)
 targets=(
   thumbv6m-none-eabi          # Cortex-M0 and M0+
   thumbv7em-none-eabihf       # Cortex-M4F

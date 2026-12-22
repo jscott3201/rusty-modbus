@@ -1765,6 +1765,7 @@ dependencies = [
  "bytes",
  "rusty-modbus-client",
  "rusty-modbus-codec",
+ "rusty-modbus-core",
  "rusty-modbus-frame",
  "rusty-modbus-gateway",
  "rusty-modbus-pool",
