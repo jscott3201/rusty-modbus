@@ -1,7 +1,12 @@
 //! Frame-layer error types.
 
+use std::io;
+
 use rusty_modbus_codec::DecodeError;
+use rusty_modbus_core::mbap::MbapError;
 use rusty_modbus_core::rtu::length::LengthError;
+use rusty_modbus_core::rtu::{AduError, EncodeError};
+use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN};
 
 /// Errors that can occur during frame-level decode/encode.
 #[derive(Debug, thiserror::Error)]
@@ -81,11 +86,61 @@ pub enum FrameError {
 
     /// Underlying I/O error.
     #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
 
     /// PDU decode error.
     #[error("decode error: {0}")]
     Decode(#[from] DecodeError),
+}
+
+/// Minimum MBAP length field: Unit Identifier (1) + function code (1).
+const MIN_MBAP_LENGTH: u16 = 2;
+
+impl From<MbapError> for FrameError {
+    fn from(error: MbapError) -> Self {
+        match error {
+            MbapError::InvalidProtocolId(id) => Self::InvalidProtocolId(id),
+            MbapError::LengthTooShort(declared) => Self::InvalidLength {
+                declared,
+                minimum: MIN_MBAP_LENGTH,
+            },
+            MbapError::LengthTooLong(declared) => Self::LengthOverflow(declared),
+            MbapError::LengthMismatch { declared, actual } => {
+                Self::LengthMismatch { declared, actual }
+            }
+            other => unlisted(other),
+        }
+    }
+}
+
+impl From<AduError> for FrameError {
+    fn from(error: AduError) -> Self {
+        match error {
+            AduError::TooShort { .. } => Self::Truncated,
+            AduError::TooLong { length } => Self::PduLengthOverflow {
+                length: length.saturating_sub(1 + RTU_CRC_LEN),
+                maximum: MAX_PDU_SIZE,
+            },
+            AduError::CrcMismatch { expected, actual } => Self::CrcMismatch { expected, actual },
+            other => unlisted(other),
+        }
+    }
+}
+
+impl From<EncodeError> for FrameError {
+    fn from(error: EncodeError) -> Self {
+        match error {
+            EncodeError::EmptyPdu => Self::InvalidPduLength {
+                length: 0,
+                minimum: 1,
+            },
+            EncodeError::PduTooLong { length } => Self::PduLengthOverflow {
+                length,
+                maximum: MAX_PDU_SIZE,
+            },
+            other => unlisted(other),
+        }
+    }
 }
 
 impl From<LengthError> for FrameError {
@@ -99,4 +154,10 @@ impl From<LengthError> for FrameError {
             }
         }
     }
+}
+
+/// Keep an error for which [`FrameError`] has no variant. The core's error enums
+/// are non-exhaustive, and the codecs cannot cause those that end up here.
+fn unlisted(error: impl std::error::Error + Send + Sync + 'static) -> FrameError {
+    FrameError::Io(io::Error::new(io::ErrorKind::InvalidData, error))
 }

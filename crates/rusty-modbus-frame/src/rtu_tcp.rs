@@ -35,18 +35,19 @@
 //! any derived `P>253` are terminal strict errors. This grammar determines
 //! length only; it does not validate quantities, values, or other PDU semantics.
 
-use bytes::{BufMut, BytesMut};
-use rusty_modbus_core::crc::{crc16, crc16_update};
+use bytes::BytesMut;
+use rusty_modbus_core::crc::crc16_update;
+use rusty_modbus_core::rtu;
 use rusty_modbus_core::rtu::length::{Direction, strict_pdu_length};
-use rusty_modbus_types::{MAX_PDU_SIZE, MAX_RTU_ADU_SIZE};
+use rusty_modbus_types::MAX_RTU_ADU_SIZE;
 use tokio_util::codec::{Decoder, Encoder};
 
 use crate::error::FrameError;
-use crate::frame::{Frame, FrameHeader};
+use crate::frame::Frame;
+use crate::rtu::{append_frame, split_frame};
 
 /// Minimum RTU frame size: `unit_id`(1) + FC(1) + CRC(2).
 const MIN_RTU_FRAME: usize = 4;
-const MIN_PDU_LENGTH: usize = 1;
 
 /// RTU-over-TCP codec.
 ///
@@ -136,7 +137,7 @@ impl Encoder<Frame> for RtuOverTcpCodec {
     type Error = FrameError;
 
     fn encode(&mut self, item: Frame, dst: &mut BytesMut) -> Result<(), Self::Error> {
-        encode_frame(&item, dst)
+        append_frame(&item, dst)
     }
 }
 
@@ -144,7 +145,7 @@ impl Encoder<Frame> for ConfiguredRtuOverTcpCodec {
     type Error = FrameError;
 
     fn encode(&mut self, item: Frame, dst: &mut BytesMut) -> Result<(), Self::Error> {
-        encode_frame(&item, dst)
+        append_frame(&item, dst)
     }
 }
 
@@ -207,67 +208,16 @@ fn decode_strict(
         return Ok(None);
     }
 
-    let data_end = adu_len - 2;
-    let expected = crc16(&src[..data_end]);
-    let actual = u16::from_le_bytes([src[data_end], src[data_end + 1]]);
-    if expected != actual {
-        return Err(FrameError::CrcMismatch { expected, actual });
-    }
-
+    rtu::check_frame(&src[..adu_len])?;
     Ok(Some(split_frame(src, adu_len)))
-}
-
-fn split_frame(src: &mut BytesMut, adu_len: usize) -> Frame {
-    let unit_id = src[0];
-    let adu = src.split_to(adu_len).freeze();
-    let pdu = adu.slice(1..adu.len() - 2);
-    Frame {
-        header: FrameHeader::Rtu { unit_id },
-        pdu,
-    }
-}
-
-fn encode_frame(item: &Frame, dst: &mut BytesMut) -> Result<(), FrameError> {
-    let unit_id = match item.header {
-        FrameHeader::Rtu { unit_id } => unit_id,
-        FrameHeader::Mbap(h) => h.unit_id,
-    };
-    validate_outgoing_pdu(item.pdu.len())?;
-
-    // Reserve space: unit_id(1) + PDU + CRC(2).
-    dst.reserve(1 + item.pdu.len() + 2);
-
-    dst.put_u8(unit_id);
-    dst.put_slice(&item.pdu);
-
-    // CRC-16 over [unit_id, pdu...].
-    let crc_start = dst.len() - 1 - item.pdu.len();
-    let crc = crc16(&dst[crc_start..]);
-    dst.put_u16_le(crc);
-
-    Ok(())
-}
-
-fn validate_outgoing_pdu(pdu_len: usize) -> Result<(), FrameError> {
-    if pdu_len < MIN_PDU_LENGTH {
-        return Err(FrameError::InvalidPduLength {
-            length: pdu_len,
-            minimum: MIN_PDU_LENGTH,
-        });
-    }
-    if pdu_len > MAX_PDU_SIZE {
-        return Err(FrameError::PduLengthOverflow {
-            length: pdu_len,
-            maximum: MAX_PDU_SIZE,
-        });
-    }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusty_modbus_core::crc::verify_crc;
+    use crate::frame::FrameHeader;
+    use rusty_modbus_core::crc::{crc16, verify_crc};
+    use rusty_modbus_types::MAX_PDU_SIZE;
 
     /// Build a valid RTU frame: [`unit_id`, pdu..., `crc_lo`, `crc_hi`].
     fn make_rtu_frame(unit_id: u8, pdu: &[u8]) -> Vec<u8> {

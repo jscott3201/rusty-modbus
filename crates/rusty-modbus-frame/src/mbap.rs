@@ -5,19 +5,13 @@
 //! Decoding is zero-copy: the PDU is returned as a frozen [`bytes::Bytes`] handle
 //! sliced directly from the read buffer.
 
-use bytes::{BufMut, Bytes, BytesMut};
-use rusty_modbus_types::{MAX_PDU_SIZE, MBAP_HEADER_LEN, MODBUS_PROTOCOL_ID, MbapHeader};
+use bytes::{Bytes, BytesMut};
+use rusty_modbus_core::mbap::{self, Found};
+use rusty_modbus_types::{MAX_TCP_ADU_SIZE, MBAP_HEADER_LEN, MbapHeader};
 use tokio_util::codec::{Decoder, Encoder};
-use zerocopy::{FromBytes, IntoBytes};
 
 use crate::error::FrameError;
 use crate::frame::{Frame, FrameHeader};
-
-/// Maximum value of the MBAP length field: `MAX_PDU_SIZE` (253) + 1 byte for unit ID.
-#[allow(clippy::cast_possible_truncation)]
-const MAX_MBAP_LENGTH: u16 = MAX_PDU_SIZE as u16 + 1;
-/// Minimum MBAP length field: Unit Identifier (1) + function code (1).
-const MIN_MBAP_LENGTH: u16 = 2;
 
 /// MBAP codec for Modbus/TCP framing.
 ///
@@ -32,58 +26,19 @@ impl Decoder for MbapCodec {
     type Error = FrameError;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
-        // Step 1: need at least the MBAP header to proceed.
-        if src.len() < MBAP_HEADER_LEN {
-            return Ok(None);
-        }
+        let header = match mbap::find_frame(src)? {
+            Found::Frame(frame) => frame.header,
+            Found::Incomplete { missing } => {
+                src.reserve(missing);
+                return Ok(None);
+            }
+        };
 
-        // Step 2: peek at the header fields via zero-copy overlay.
-        let header = *MbapHeader::ref_from_bytes(&src[..MBAP_HEADER_LEN])
-            .map_err(|_| FrameError::Truncated)?;
-
-        // Step 3: validate protocol identifier.
-        let proto = header.protocol_id.get();
-        if proto != MODBUS_PROTOCOL_ID {
-            return Err(FrameError::InvalidProtocolId(proto));
-        }
-
-        // Step 4: validate length field bounds.
-        // The length field includes the unit ID byte, so the PDU portion is length - 1.
-        // Minimum: 2 (unit ID + one-byte function code). A value of 0 or 1 would
-        // leave no complete MODBUS PDU, which always starts with a function code.
-        // Maximum allowed: MAX_PDU_SIZE (253) bytes of PDU + 1 byte unit ID = 254.
-        let length = header.length.get();
-        if length < MIN_MBAP_LENGTH {
-            return Err(FrameError::InvalidLength {
-                declared: length,
-                minimum: MIN_MBAP_LENGTH,
-            });
-        }
-        if length > MAX_MBAP_LENGTH {
-            return Err(FrameError::LengthOverflow(length));
-        }
-
-        // Step 5: compute total ADU size.
-        // The length field counts bytes after itself: unit_id(1) + PDU.
-        // Bytes before the length-field payload: txn_id(2) + proto_id(2) + length(2) = 6.
-        let total = (MBAP_HEADER_LEN - 1) + length as usize;
-
-        // Step 6: wait for the complete frame.
-        if src.len() < total {
-            src.reserve(total - src.len());
-            return Ok(None);
-        }
-
-        // Step 7: split the complete ADU from the buffer — O(1), no copy.
-        let adu = src.split_to(total).freeze();
-
-        // Step 8: slice the PDU (function code + data) — zero-copy via Bytes::slice.
-        let pdu = adu.slice(MBAP_HEADER_LEN..);
-
-        // Step 9: return the decoded frame.
+        // Split the ADU off the buffer and slice the PDU out of it, with no copy.
+        let adu = src.split_to(header.adu_length()).freeze();
         Ok(Some(Frame {
             header: FrameHeader::Mbap(header),
-            pdu,
+            pdu: adu.slice(MBAP_HEADER_LEN..),
         }))
     }
 }
@@ -98,13 +53,7 @@ impl Encoder<Frame> for MbapCodec {
                 return Err(FrameError::InvalidProtocolId(0xFFFF));
             }
         };
-        validate_outgoing_header(header, frame.pdu.len())?;
-
-        dst.reserve(MBAP_HEADER_LEN + frame.pdu.len());
-        dst.put_slice(header.as_bytes());
-        dst.put_slice(&frame.pdu);
-
-        Ok(())
+        append_frame(header, &frame.pdu, dst)
     }
 }
 
@@ -116,56 +65,22 @@ impl Encoder<(MbapHeader, Bytes)> for MbapCodec {
 
     fn encode(&mut self, item: (MbapHeader, Bytes), dst: &mut BytesMut) -> Result<(), Self::Error> {
         let (header, pdu) = item;
-        validate_outgoing_header(header, pdu.len())?;
-
-        dst.reserve(MBAP_HEADER_LEN + pdu.len());
-        dst.put_slice(header.as_bytes());
-        dst.put_slice(&pdu);
-
-        Ok(())
+        append_frame(header, &pdu, dst)
     }
 }
 
-fn validate_outgoing_header(header: MbapHeader, pdu_len: usize) -> Result<(), FrameError> {
-    let proto = header.protocol_id.get();
-    if proto != MODBUS_PROTOCOL_ID {
-        return Err(FrameError::InvalidProtocolId(proto));
-    }
-    if pdu_len > MAX_PDU_SIZE {
-        return Err(FrameError::LengthOverflow(
-            u16::try_from(pdu_len).unwrap_or(u16::MAX),
-        ));
-    }
-
-    let actual = u16::try_from(pdu_len + 1).expect("MAX_PDU_SIZE guarantees u16 length");
-    if actual < MIN_MBAP_LENGTH {
-        return Err(FrameError::InvalidLength {
-            declared: actual,
-            minimum: MIN_MBAP_LENGTH,
-        });
-    }
-
-    let declared = header.length.get();
-    if declared < MIN_MBAP_LENGTH {
-        return Err(FrameError::InvalidLength {
-            declared,
-            minimum: MIN_MBAP_LENGTH,
-        });
-    }
-    if declared > MAX_MBAP_LENGTH {
-        return Err(FrameError::LengthOverflow(declared));
-    }
-    if declared != actual {
-        return Err(FrameError::LengthMismatch { declared, actual });
-    }
-
+fn append_frame(header: MbapHeader, pdu: &[u8], dst: &mut BytesMut) -> Result<(), FrameError> {
+    let mut adu = [0; MAX_TCP_ADU_SIZE];
+    let len = mbap::encode(header, pdu, &mut adu)?;
+    dst.extend_from_slice(&adu[..len]);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bytes::BytesMut;
+    use rusty_modbus_types::MAX_PDU_SIZE;
+    use zerocopy::IntoBytes;
     use zerocopy::network_endian::U16;
 
     /// Build a valid MBAP frame: 7-byte header + PDU bytes.
@@ -347,6 +262,25 @@ mod tests {
 
         let err = codec.decode(&mut buf).unwrap_err();
         assert!(matches!(err, FrameError::InvalidLength { .. }));
+    }
+
+    #[test]
+    fn encode_appends_and_an_error_leaves_the_buffer_as_it_was() {
+        let mut dst = BytesMut::from(&[0xAA, 0xBB][..]);
+        let pdu = Bytes::from_static(&[3, 0, 0, 0, 1]);
+        MbapCodec
+            .encode((MbapHeader::new(7, 1, 5), pdu.clone()), &mut dst)
+            .unwrap();
+        assert_eq!(dst[..2], [0xAA, 0xBB]);
+        assert_eq!(dst[2..], build_frame(7, 1, &pdu));
+
+        let before = dst.clone();
+        let too_long = Bytes::from(vec![3; MAX_PDU_SIZE + 1]);
+        for (stated, pdu) in [(6, pdu), (0, Bytes::new()), (5, too_long)] {
+            let item = (MbapHeader::new(7, 1, stated), pdu);
+            assert!(MbapCodec.encode(item, &mut dst).is_err());
+            assert_eq!(dst, before);
+        }
     }
 
     #[test]

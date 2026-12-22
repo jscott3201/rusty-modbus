@@ -10,4 +10,5 @@
 extern crate alloc;
 
 pub mod crc;
+pub mod mbap;
 pub mod rtu;
