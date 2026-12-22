@@ -82,9 +82,8 @@ fn every_spelling_is_the_one_in_the_adr() {
     ]);
 }
 
-#[test]
-fn a_point_with_every_numeric_field_is_saved_under_the_names_of_the_adr() {
-    let point = Point::new(with(fields(DataType::U16), |it| {
+fn point_with_every_numeric_field() -> Point {
+    Point::new(with(fields(DataType::U16), |it| {
         it.table = DataTable::InputRegister;
         it.address = Address(40);
         it.mask = Some(0x0FFF);
@@ -106,7 +105,12 @@ fn a_point_with_every_numeric_field_is_saved_under_the_names_of_the_adr() {
         it.plausible = Some(Plausible::new(Number::Integer(0), Number::Float(230.1)));
         it.not_available = Some(Number::Integer(65535));
     }))
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn a_point_with_every_numeric_field_is_saved_under_the_names_of_the_adr() {
+    let point = point_with_every_numeric_field();
     let saved = concat!(
         r#"{"table":"input_register","address":40,"data_type":"u16","#,
         r#""word_order":"high_word_first","byte_order":"high_byte_first","mask":4095,"#,
@@ -397,6 +401,26 @@ fn refuses_a_field_without_a_value_in_json() {
         without_value.pointer_mut(parent).unwrap()[field] = json!(null);
         let loaded = load(&without_value);
         assert!(loaded.is_err(), "{path} loads as {loaded:?}");
+    }
+}
+
+/// RON writes an optional field that is there as `Some(..)`. The other formats write
+/// only what is inside.
+#[test]
+fn a_format_that_marks_optional_fields_loads_what_it_saved() {
+    let text = Point::new(with(fields(DataType::Text), |it| it.length = Some(8))).unwrap();
+    for point in [point_with_every_numeric_field(), text] {
+        let saved = ron::to_string(&point).unwrap();
+        assert!(saved.contains("Some("), "{saved}");
+        assert_eq!(ron::from_str::<Point>(&saved), Ok(point), "{saved}");
+
+        let first = saved.find("word_order:Some(high_word_first)").unwrap();
+        let empty = format!(
+            "{}word_order:None{}",
+            &saved[..first],
+            &saved[first + "word_order:Some(high_word_first)".len()..]
+        );
+        assert!(ron::from_str::<Point>(&empty).is_err(), "{empty}");
     }
 }
 

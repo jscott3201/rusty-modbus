@@ -5,6 +5,8 @@
 //! place of named fields, a field without a value, and in a flattened point an
 //! unknown name.
 
+use core::marker::PhantomData;
+
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde::ser::{Serialize, Serializer};
@@ -104,7 +106,24 @@ struct PlausibleForm {
 fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
-    T::deserialize(deserializer).map(Some)
+    struct Given<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Given<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("a value")
+        }
+
+        fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
+            T::deserialize(deserializer)
+        }
+    }
+
+    // Some formats, such as RON, mark an optional value, so ask for one.
+    deserializer
+        .deserialize_option(Given(PhantomData))
+        .map(Some)
 }
 
 /// Saves a description as its form, and reads it back from named fields only.

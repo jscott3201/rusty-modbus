@@ -71,10 +71,11 @@ add to but not change:
 
 A description with an unknown field, a field that does not apply, a field without a
 value, or a number that makes no sense is refused as a whole. A point can also be
-flattened into a larger structure with `#[serde(flatten)]`.
+flattened into a larger structure with `#[serde(flatten)]`, but RON cannot load a
+flattened one.
 
-Saving works with self-describing formats only, such as JSON, YAML and TOML. 64-bit
-integers stay exact. Two features of `serde_json` matter for floats:
+Saving works with self-describing formats only, such as JSON, YAML, TOML and RON.
+64-bit integers stay exact. Two features of `serde_json` matter for floats:
 
 - Without `float_roundtrip`, it may read a float as its neighbour if it has 16 or
   more digits, or is very large or small, such as `1e-30`. A loaded point may then
