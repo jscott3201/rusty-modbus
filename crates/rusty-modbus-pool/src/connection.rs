@@ -63,19 +63,18 @@ impl LeaseInvalidationReason {
     /// transport error; callers must explicitly use [`Self::Cancelled`] when it
     /// makes reuse uncertain.
     ///
-    /// Every current transport error variant is matched explicitly. Adding a
-    /// variant therefore makes this function fail to compile until its behavior
-    /// is deliberately chosen.
+    /// A variant that this version does not know gives [`Self::Transport`].
     #[must_use]
     pub fn suggested_for_transport_error(error: &rusty_modbus_tcp::TransportError) -> Option<Self> {
         match error {
-            rusty_modbus_tcp::TransportError::Io(_)
-            | rusty_modbus_tcp::TransportError::Disconnected => Some(Self::Transport),
             rusty_modbus_tcp::TransportError::Timeout => Some(Self::Timeout),
-            rusty_modbus_tcp::TransportError::Frame(_) => Some(Self::Protocol),
+            rusty_modbus_tcp::TransportError::Frame(_)
+            | rusty_modbus_tcp::TransportError::FrameDropped { .. } => Some(Self::Protocol),
             rusty_modbus_tcp::TransportError::AccessDenied
             | rusty_modbus_tcp::TransportError::TlsHandshake(_)
             | rusty_modbus_tcp::TransportError::AuthorizationDenied { .. } => None,
+            // `Io`, `Disconnected`, and variants that are newer than this code.
+            _ => Some(Self::Transport),
         }
     }
 }

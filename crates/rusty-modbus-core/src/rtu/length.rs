@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN};
+use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN, UNIT_ID_BROADCAST};
 
 const EXCEPTION_BIT: u8 = 0x80;
 /// Unit identifier, function code, exception code and CRC.
@@ -10,6 +10,7 @@ const EXCEPTION_ADU_SIZE: usize = 5;
 
 const DIAGNOSTICS: u8 = 0x08;
 const RETURN_QUERY_DATA: [u8; 2] = [0x00, 0x00];
+const FORCE_LISTEN_ONLY_MODE: [u8; 2] = [0x00, 0x04];
 
 const ENCAPSULATED_INTERFACE: u8 = 0x2B;
 const DEVICE_IDENTIFICATION: u8 = 0x0E;
@@ -83,6 +84,46 @@ impl<'a> PendingRequest<'a> {
             unit_id,
             pdu,
             answer_length: None,
+        }
+    }
+
+    /// Whether an answer is due. A broadcast gets none, and neither does FC 0x08
+    /// sub-function 0x0004.
+    #[must_use]
+    pub fn expects_answer(&self) -> bool {
+        let listen_only = self.pdu.first() == Some(&DIAGNOSTICS)
+            && self.pdu.get(1..3) == Some(&FORCE_LISTEN_ONLY_MODE);
+        self.unit_id != UNIT_ID_BROADCAST && !listen_only
+    }
+
+    /// Checks that [`response_length`] will find the end of the answer, if one is due.
+    ///
+    /// A host that goes by the length calls this first, and does not send a request
+    /// that fails here.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LengthError`] when the answer has no length without a rule from the
+    /// caller, or when the rule allows no frame.
+    pub fn check_answer_length(&self) -> Result<(), LengthError> {
+        if !self.expects_answer() {
+            return Ok(());
+        }
+        let function_code = self.pdu.first().copied().unwrap_or(0);
+        // The answer repeats the request up to its sub-function or type.
+        let repeated = match function_code {
+            DIAGNOSTICS => 3,
+            ENCAPSULATED_INTERFACE => 2,
+            _ => 1,
+        };
+        match self.pdu.get(..repeated) {
+            Some(repeated) if function_code & EXCEPTION_BIT == 0 => {
+                let mut answer = [self.unit_id; 4];
+                let answer = &mut answer[..=repeated.len()];
+                answer[1..].copy_from_slice(repeated);
+                response_length(answer, Some(self)).map(|_| ())
+            }
+            _ => Err(unknown(function_code)),
         }
     }
 }
@@ -480,6 +521,60 @@ mod tests {
                 response_length(&stream(pdu), Some(&pending(pdu, rule))),
                 Ok(Some(pdu.len() + 3))
             );
+        }
+    }
+
+    #[test]
+    fn a_request_is_refused_if_its_answer_has_no_length() {
+        let rule = Some(LengthRule::Fixed(2));
+        let forms: &[(&[u8], bool)] = &[
+            (&[0x01, 0, 0, 0, 1], true),
+            // The address is not taken for a count in the answer.
+            (&[0x03, 0xFF, 0xFF, 0, 1], true),
+            (&[0x07], true),
+            (&[0x08, 0, 0, 1, 2, 3], true),
+            (&[0x08, 0, 1, 0, 0], true),
+            (&[0x08, 0, 5, 0, 0], false),
+            (&[0x08, 0], false),
+            (&[0x18, 0, 1], true),
+            (&[0x2B, 0x0E, 1, 0], true),
+            (&[0x2B], false),
+        ];
+        for &(pdu, known) in forms {
+            for rule in [None, rule] {
+                let expected = if known { Ok(()) } else { Err(unknown(pdu[0])) };
+                assert_eq!(pending(pdu, rule).check_answer_length(), expected);
+            }
+        }
+
+        for pdu in [&[0x41, 1][..], &[0x09], &[0x2B, 0x0D, 1]] {
+            assert_eq!(
+                pending(pdu, None).check_answer_length(),
+                Err(unknown(pdu[0]))
+            );
+            assert_eq!(pending(pdu, rule).check_answer_length(), Ok(()));
+        }
+        assert_eq!(
+            pending(&[0x41], Some(LengthRule::Fixed(253))).check_answer_length(),
+            Err(LengthError::TooLong { length: 254 })
+        );
+        for pdu in [&[0xC1][..], &[]] {
+            assert!(pending(pdu, rule).check_answer_length().is_err());
+        }
+    }
+
+    #[test]
+    fn a_request_without_an_answer_needs_no_length() {
+        for (unit_id, pdu, expected) in [
+            (0, &[0x06, 0, 1, 0, 1][..], false),
+            (0, &[0x41], false),
+            (UNIT, &[0x08, 0, 4, 0, 0], false),
+            (UNIT, &[0x08, 0, 0, 0, 4], true),
+            (UNIT, &[0x06, 0, 4, 0, 0], true),
+        ] {
+            let request = PendingRequest::new(unit_id, pdu);
+            assert_eq!(request.expects_answer(), expected, "{request:02X?}");
+            assert_eq!(request.check_answer_length(), Ok(()));
         }
     }
 

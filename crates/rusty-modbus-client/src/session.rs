@@ -48,7 +48,8 @@ pub enum SessionRetirementReason {
     UnexpectedResponseUnit,
     /// A response carried an unexpected normal or exception function code.
     UnexpectedResponseFunction,
-    /// A matching response PDU was malformed and could not be decoded.
+    /// The transport dropped a bad response frame, or a matching response PDU was
+    /// malformed and could not be decoded.
     MalformedResponse,
     /// A response had no active matching transaction or duplicated a completed response.
     UnknownOrDuplicateResponse,

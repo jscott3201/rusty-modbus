@@ -7,7 +7,7 @@
     "as_of": "2026-09-09",
     "review_seed": "Externally supplied, gitignored forward-plan review matrix read from the local planning bundle on 2026-08-23; historical seed only and not a clean-checkout dependency",
     "requirement_count": 70,
-    "test_count": 56
+    "test_count": 57
   },
   "certification_notice": "This ledger reports repository-scoped evidence for named profiles. It does not state or imply Modbus Organization conformance testing or certification.",
   "documents": [
@@ -2326,19 +2326,22 @@
       "test_ids": [
         "spec_broadcast",
         "spec_rtu_client",
+        "spec_rtu_serial",
         "spec_rtu_transport"
       ],
       "evidence_gap": {
-        "detail": "The strict physical transport validates destination and source address classes, but legacy serial and RTU-over-TCP paths remain permissive.",
+        "detail": "The serial client sends to 0 through 247 only and drops answers from reserved addresses. RTU-over-TCP, which the gateway uses, accepts every address.",
         "owner": "maintainers",
-        "follow_up": "PR-101"
+        "follow_up": "PR-101",
+        "profiles": [
+          "gateway"
+        ]
       },
       "assessments": [
         {
           "profile": "physical-rtu-client",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Strict physical serial validates address classes; the legacy serial path remains permissive."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "physical-rtu-responder",
@@ -2350,7 +2353,7 @@
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The gateway uses RTU over TCP and does not apply the strict physical serial address policy."
+          "reason": "The gateway uses RTU-over-TCP, which does not apply the serial address classes."
         }
       ]
     },
@@ -2490,23 +2493,27 @@
         },
         {
           "path": "crates/rusty-modbus-rtu/src/serial.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-rtu/src/link.rs"
         }
       ],
       "test_ids": [
         "spec_rtu_assembler",
+        "spec_rtu_serial",
         "spec_rtu_transport"
       ],
       "evidence_gap": {
-        "detail": "The timestamp-driven core enforces t3.5 boundaries, but the physical receive path has no trustworthy per-byte timestamp adapter and remains timing-unaware.",
+        "detail": "A request waits for t3.5 of silence since the last byte sent or received. On receive a hosted port cannot measure silence, so the client goes by the expected length, and it does not yet wait for a quiet line after a timeout or a bad frame.",
         "owner": "maintainers",
-        "follow_up": "PR-102, PR-103"
+        "follow_up": "PR-103"
       },
       "assessments": [
         {
           "profile": "physical-rtu-client",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The core handles supplied timestamps, but physical receive is not wired to it and cannot provide receiver t3.5 boundary evidence."
+          "reason": "Requests keep t3.5 of silence before them. The end of an answer comes from its length, because an operating system does not tell when each byte arrived."
         },
         {
           "profile": "physical-rtu-responder",
@@ -2518,7 +2525,7 @@
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The gateway has no physical timestamp adapter and does not use the assembler for receiver t3.5 boundaries."
+          "reason": "The gateway uses RTU-over-TCP, which has no silent intervals."
         }
       ]
     },
@@ -2656,7 +2663,7 @@
         "spec_rtu_transport"
       ],
       "evidence_gap": {
-        "detail": "The strict physical path defaults to 19200/8E1 and rejects non-Modbus character formats, but the compatibility configuration retains its 9600/8N1 default and permissive public fields.",
+        "detail": "The configuration has no default format and always eight data bits, and the timers follow the real character length. It also offers 8N1, which has 10 bits, because many devices use it.",
         "owner": "maintainers",
         "follow_up": "PR-101"
       },
@@ -2665,7 +2672,7 @@
           "profile": "physical-rtu-client",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The strict physical path enforces 8E1, 8O1, or 8N2; the legacy default remains 8N1 for compatibility."
+          "reason": "8E1, 8O1 and 8N2 have 11 bits. 8N1, with 10, can be chosen, and no format is the default."
         },
         {
           "profile": "physical-rtu-responder",
@@ -2677,7 +2684,7 @@
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The gateway does not use the strict physical serial configuration path."
+          "reason": "The gateway does not use the serial configuration."
         }
       ]
     },
@@ -2701,22 +2708,25 @@
         },
         {
           "path": "crates/rusty-modbus-rtu/src/serial.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-rtu/src/link.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/length.rs"
         }
       ],
       "test_ids": [
-        "spec_rtu_framing"
+        "spec_gateway",
+        "spec_rtu_framing",
+        "spec_rtu_serial"
       ],
-      "evidence_gap": {
-        "detail": "The physical receive path treats each available buffer as a candidate frame rather than using RTU timing as the boundary.",
-        "owner": "maintainers",
-        "follow_up": "PR-102"
-      },
+      "evidence_gap": null,
       "assessments": [
         {
           "profile": "physical-rtu-client",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "The physical receive path treats each available buffer as a candidate frame without timing-aware assembly."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "physical-rtu-responder",
@@ -2726,9 +2736,8 @@
         },
         {
           "profile": "gateway",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "The physical receive path treats each available buffer as a candidate frame without timing-aware assembly."
+          "disposition": "supported",
+          "evidence": "implemented"
         }
       ]
     },
@@ -2755,14 +2764,21 @@
         },
         {
           "path": "crates/rusty-modbus-rtu/src/serial.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-rtu/src/link.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/length.rs"
         }
       ],
       "test_ids": [
         "spec_rtu_assembler",
-        "spec_rtu_framing"
+        "spec_rtu_framing",
+        "spec_rtu_serial"
       ],
       "evidence_gap": {
-        "detail": "The timestamp-driven core has bounded noise, CRC, overlength, and recovery evidence, but physical serial recovery is not connected to it.",
+        "detail": "On serial a bad frame fails only its request, and later exchanges work. The client does not yet wait for a quiet line, so the rest of a bad frame that arrives after the next request was sent can spoil that one too.",
         "owner": "maintainers",
         "follow_up": "PR-103"
       },
@@ -2771,7 +2787,7 @@
           "profile": "physical-rtu-client",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Core recovery is deterministic for supplied timestamps; physical serial recovery remains on the existing receive path."
+          "reason": "A bad frame fails only its request. The wait for a quiet line after it is not implemented."
         },
         {
           "profile": "physical-rtu-responder",
@@ -2783,7 +2799,7 @@
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The gateway does not use the timestamp-driven core for physical noise and recovery behavior."
+          "reason": "A bad frame closes the RTU-over-TCP connection of its request. The gateway does not know whether the line behind it is quiet."
         }
       ]
     },
@@ -2807,14 +2823,18 @@
         },
         {
           "path": "crates/rusty-modbus-rtu/src/serial.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-rtu/src/link.rs"
         }
       ],
       "test_ids": [
         "spec_rtu_client",
+        "spec_rtu_serial",
         "spec_rtu_transport"
       ],
       "evidence_gap": {
-        "detail": "Turnaround uses timed delays without an explicit drain or bus-idle confirmation contract.",
+        "detail": "A request waits for t3.5 since the last byte was received or has left the port. The time at which it leaves is worked out from the baud rate, and a USB adapter can hold bytes longer. A wait for a quiet line after a timeout or a bad frame, and a turnaround delay after a broadcast, are not implemented.",
         "owner": "maintainers",
         "follow_up": "PR-103"
       },
@@ -2823,13 +2843,13 @@
           "profile": "physical-rtu-client",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Turnaround is delay-based and does not expose explicit bus-drain confirmation."
+          "reason": "Requests keep t3.5 of silence before them. There is no turnaround delay after a broadcast and no wait for a quiet line after a timeout or a bad frame."
         },
         {
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Turnaround is delay-based and does not expose explicit bus-drain confirmation."
+          "reason": "The gateway uses RTU-over-TCP, which has no silent intervals and no turnaround delay."
         }
       ]
     },
@@ -3740,22 +3760,26 @@
         },
         {
           "path": "crates/rusty-modbus-rtu/src/serial.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-rtu/src/link.rs"
         }
       ],
       "test_ids": [
-        "spec_rtu_assembler"
+        "spec_rtu_assembler",
+        "spec_rtu_serial"
       ],
       "evidence_gap": {
-        "detail": "Synthetic timestamps cover the assembler's timing and noise contracts; physical timestamp fidelity, read-chunk behavior, and turnaround remain unverified.",
+        "detail": "Read chunks, bad frames and the silence before a request are tested on pseudo-terminals and in-memory pipes. Turnaround, the wait for a quiet line and real serial hardware are not verified.",
         "owner": "maintainers",
-        "follow_up": "PR-102, PR-103, PR-702"
+        "follow_up": "PR-103, PR-702"
       },
       "assessments": [
         {
           "profile": "physical-rtu-client",
-          "disposition": "unsupported",
-          "evidence": "not-implemented",
-          "reason": "No physical adapter supplies trustworthy per-byte timestamps, and read-chunk and turnaround behavior remain unverified."
+          "disposition": "compatibility-deviation",
+          "evidence": "implemented",
+          "reason": "Read chunks, bad frames and the silence before a request are tested without hardware. Turnaround and the wait for a quiet line are not implemented."
         },
         {
           "profile": "physical-rtu-responder",
@@ -4361,6 +4385,7 @@
       "id": "spec_gateway",
       "path": "crates/rusty-modbus-conformance/tests/spec_gateway.rs",
       "requirement_ids": [
+        "RTU-008",
         "TCP-008",
         "TCP-012"
       ],
@@ -4487,6 +4512,19 @@
         "RTU-003",
         "RTU-008",
         "RTU-009"
+      ],
+      "category": null
+    },
+    {
+      "id": "spec_rtu_serial",
+      "path": "crates/rusty-modbus-conformance/tests/spec_rtu_serial.rs",
+      "requirement_ids": [
+        "CONF-004",
+        "RTU-001",
+        "RTU-004",
+        "RTU-008",
+        "RTU-009",
+        "RTU-010"
       ],
       "category": null
     },
@@ -4995,7 +5033,7 @@
       "title": "Physical RTU receive framing assumes the available serial buffer is one complete ADU instead of using timing boundaries",
       "priority": "P0",
       "confidence": "Verified source finding / normative gap",
-      "status": "open",
+      "status": "closed",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-102"
@@ -5005,7 +5043,8 @@
         "RTU-008",
         "RTU-009",
         "CONF-004"
-      ]
+      ],
+      "status_reason": "Closed by finding the end of an answer from its expected length, as ADR 0012 decides for hosted ports. spec_rtu_serial covers answers in pieces on a pseudo-terminal and on an in-memory pipe."
     },
     {
       "id": "F-002",
@@ -5020,7 +5059,7 @@
       "requirement_ids": [
         "RTU-007"
       ],
-      "status_reason": "Mitigated by the validated strict physical RTU configuration and timing path; the public legacy configuration remains permissive for compatibility."
+      "status_reason": "Mitigated by one validated configuration with eight data bits, no default, and timers that follow the real character length. 8N1 can still be chosen."
     },
     {
       "id": "F-003",
@@ -5050,7 +5089,8 @@
         "RTU-009",
         "RTU-010",
         "CONF-004"
-      ]
+      ],
+      "status_reason": "Partly closed: a bad frame no longer ends the reader, and a request waits for t3.5 since the last byte sent or received. A wait for a quiet line after a timeout or a bad frame, and a turnaround delay after a broadcast, are still open."
     },
     {
       "id": "F-005",

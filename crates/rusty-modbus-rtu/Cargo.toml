@@ -18,10 +18,10 @@ rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.2.0" }
 rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.2.0", features = ["rtu"] }
 rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.2.0" }
 tokio = { version = "1", features = ["net", "rt", "time", "macros"] }
-tokio-util = { version = "0.7", features = ["codec"] }
+tokio-util = { version = "0.7", features = ["io"] }
 bytes = "1"
+parking_lot = "0.13"
 thiserror = "2"
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 socket2 = { version = "0.6", features = ["all"] }
 tokio-serial = { version = "5", optional = true }
 
@@ -30,7 +30,9 @@ default = ["serial"]
 serial = ["dep:tokio-serial"]
 
 [dev-dependencies]
-tokio = { version = "1", features = ["full"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tokio = { version = "1", features = ["full", "test-util"] }
+tokio-util = { version = "0.7", features = ["codec"] }
 
 [package.metadata.docs.rs]
 all-features = true

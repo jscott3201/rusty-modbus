@@ -10,6 +10,7 @@ use bytes::Bytes;
 use parking_lot::Mutex;
 use rusty_modbus_codec::DecodeError;
 use rusty_modbus_frame::OwnedResponsePdu;
+use rusty_modbus_tcp::TransportError;
 use rusty_modbus_types::{FunctionCode, TransactionId, UnitId};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
@@ -184,7 +185,7 @@ impl TransactionManager {
         ))
     }
 
-    /// Correlate a Modbus/TCP response with an exact pending transaction.
+    /// Correlate a response with an exact pending transaction.
     ///
     /// Verifies that the stored transaction ID matches the response's ID
     /// to prevent stale responses from being delivered to the wrong caller.
@@ -223,7 +224,8 @@ impl TransactionManager {
 
     /// Correlate an RTU response with the oldest outstanding transaction.
     ///
-    /// RTU responses carry no transaction ID, so they cannot be matched by ID.
+    /// This is for a transport that returns responses with an RTU header, which has
+    /// no transaction ID, so they cannot be matched by ID.
     /// Under the RTU half-duplex single-in-flight invariant (enforced by
     /// [`ModbusClient::from_rtu_transport`](crate::ModbusClient::from_rtu_transport))
     /// there is at most one outstanding transaction; if more than one is somehow
@@ -240,15 +242,7 @@ impl TransactionManager {
         response_unit_id: UnitId,
         pdu: Bytes,
     ) -> CompletionOutcome {
-        let mut oldest: Option<(usize, Instant)> = None;
-        for (idx, slot) in self.slots.iter().enumerate() {
-            if let Some(p) = slot.lock().as_ref()
-                && oldest.is_none_or(|(_, t)| p.sent_at < t)
-            {
-                oldest = Some((idx, p.sent_at));
-            }
-        }
-        let Some((idx, _)) = oldest else {
+        let Some(idx) = self.oldest_slot() else {
             self.reuse_safety
                 .retire(SessionRetirementReason::UnknownOrDuplicateResponse);
             return CompletionOutcome::UnknownOrDuplicate;
@@ -283,21 +277,44 @@ impl TransactionManager {
         deliver_response(&self.reuse_safety, pending, response_unit_id, pdu)
     }
 
+    /// Fail one exact pending transaction, whose answer was a bad frame.
+    ///
+    /// The transport has dropped the frame and goes on, so nothing else fails.
+    pub fn fail(&self, txn_id: TransactionId, error: TransportError) {
+        if let Some(pending) = self.take(txn_id) {
+            let _ = pending.sender.send(Err(ClientError::Transport(error)));
+        }
+    }
+
+    fn oldest_slot(&self) -> Option<usize> {
+        let mut oldest: Option<(usize, Instant)> = None;
+        for (idx, slot) in self.slots.iter().enumerate() {
+            if let Some(p) = slot.lock().as_ref()
+                && oldest.is_none_or(|(_, t)| p.sent_at < t)
+            {
+                oldest = Some((idx, p.sent_at));
+            }
+        }
+        oldest.map(|(idx, _)| idx)
+    }
+
     /// Remove one exact pending transaction after a local send failure.
     ///
     /// The caller retains and returns the transport error directly; closing the
     /// response channel here avoids constructing a response-correlation error.
     pub fn remove(&self, txn_id: TransactionId) -> bool {
-        let slot_idx = txn_id.0 as usize % MAX_SLOTS;
-        let mut slot = self.slots[slot_idx].lock();
-        if slot.as_ref().is_none_or(|pending| pending.txn_id != txn_id) {
-            return false;
-        }
+        self.take(txn_id).is_some()
+    }
 
-        slot.take().expect("transaction ID matched above");
-        drop(slot);
-        self.deadline_changed.notify_one();
-        true
+    fn take(&self, txn_id: TransactionId) -> Option<PendingTransaction> {
+        let slot_idx = txn_id.0 as usize % MAX_SLOTS;
+        let pending = self.slots[slot_idx]
+            .lock()
+            .take_if(|pending| pending.txn_id == txn_id);
+        if pending.is_some() {
+            self.deadline_changed.notify_one();
+        }
+        pending
     }
 
     /// Cancel all pending transactions with the given error.
@@ -442,6 +459,8 @@ fn deliver_response(
 
 #[cfg(test)]
 mod tests {
+    use rusty_modbus_frame::FrameError;
+
     use super::*;
 
     type ResponseReceiver = oneshot::Receiver<Result<OwnedResponsePdu, ClientError>>;
@@ -1098,6 +1117,30 @@ mod tests {
             CompletionOutcome::UnknownOrDuplicate
         );
         assert_eq!(manager.pending_count(), 0);
+    }
+
+    #[test]
+    fn a_bad_frame_fails_only_its_own_request() {
+        let manager = TransactionManager::new();
+        let (first_id, mut first) =
+            register_pending(&manager, 1, FunctionCode::ReadHoldingRegisters);
+        let (second_id, mut second) =
+            register_pending(&manager, 1, FunctionCode::ReadHoldingRegisters);
+        let slot_count = u16::try_from(MAX_SLOTS).unwrap();
+
+        // The last two are over, and the second of them had the slot of a pending one.
+        for id in [second_id, second_id, TransactionId(first_id.0 + slot_count)] {
+            manager.fail(id, TransportError::Frame(FrameError::Truncated));
+        }
+
+        assert!(matches!(
+            second.try_recv().unwrap(),
+            Err(ClientError::Transport(TransportError::Frame(
+                FrameError::Truncated
+            )))
+        ));
+        assert_waiting(&mut first);
+        assert_eq!(manager.pending_count(), 1);
     }
 
     #[test]

@@ -225,7 +225,7 @@ fn rtu_tcp_bounds_and_terminal_errors() {
     let mut overflow = BytesMut::from(&[1, 0x14, 252][..]);
     assert!(matches!(
         RtuOverTcpCodec::new(RtuOverTcpDirection::Response).decode(&mut overflow),
-        Err(rusty_modbus_frame::FrameError::InvalidRtuOverTcpFrameLength { .. })
+        Err(rusty_modbus_frame::FrameError::InvalidRtuFrameLength { .. })
     ));
 
     let custom = make_rtu_frame(1, &[0x41, 0, 0]);
@@ -233,7 +233,7 @@ fn rtu_tcp_bounds_and_terminal_errors() {
     assert!(matches!(
         RtuOverTcpCodec::new(RtuOverTcpDirection::Request).decode(&mut custom),
         Err(
-            rusty_modbus_frame::FrameError::IndeterminateRtuOverTcpFrameLength {
+            rusty_modbus_frame::FrameError::IndeterminateRtuFrameLength {
                 function_code: 0x41
             }
         )
@@ -254,7 +254,7 @@ fn rtu_tcp_bounds_and_terminal_errors() {
     assert!(matches!(
         RtuOverTcpCodec::new(RtuOverTcpDirection::Response).decode(&mut query),
         Err(
-            rusty_modbus_frame::FrameError::IndeterminateRtuOverTcpFrameLength {
+            rusty_modbus_frame::FrameError::IndeterminateRtuFrameLength {
                 function_code: 0x08
             }
         )

@@ -1,4 +1,4 @@
-//! RTU-over-TCP transport.
+//! RTU-over-TCP client transport.
 //!
 //! Carries RTU-framed Modbus PDUs over a TCP connection instead of a physical
 //! serial line. This is useful for remote serial bridges and for testing
@@ -7,20 +7,15 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use futures_util::stream::{SplitSink, SplitStream};
-use futures_util::{SinkExt, StreamExt};
+use rusty_modbus_core::rtu::LengthRule;
 use rusty_modbus_frame::frame::Frame;
-use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
 use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
 use rusty_modbus_tcp::{TcpConfig, TransportError};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
-use tokio_util::codec::Framed;
 
 use crate::error::RtuError;
-
-type InnerSink = SplitSink<Framed<TcpStream, RtuOverTcpCodec>, Frame>;
-type InnerStream = SplitStream<Framed<TcpStream, RtuOverTcpCodec>>;
+use crate::link::{self, LinkConfig, LinkSink, LinkStream};
 
 /// RTU-over-TCP transport factory.
 ///
@@ -30,11 +25,6 @@ pub struct RtuOverTcpTransport;
 
 impl RtuOverTcpTransport {
     /// Connect to a remote RTU-over-TCP endpoint and return split halves.
-    ///
-    /// Incoming frames are read as responses. A decoder error is terminal for the
-    /// receive stream; the transport does not discard bytes or attempt to
-    /// resynchronize the connection. See [`rusty_modbus_frame::rtu_tcp`] for the
-    /// responses that have no length and end the stream in this way.
     ///
     /// # Errors
     ///
@@ -51,20 +41,20 @@ impl RtuOverTcpTransport {
 
         configure_socket(&stream, &config)?;
 
-        let codec = RtuOverTcpCodec::new(RtuOverTcpDirection::Response);
-        let framed = Framed::new(stream, codec);
-        let (sink, recv_stream) = framed.split();
+        let (sink, stream) = link::split(stream, link_config(&config));
+        Ok((RtuTcpSink { link: sink }, RtuTcpRecvStream { link: stream }))
+    }
+}
 
-        Ok((
-            RtuTcpSink {
-                inner: sink,
-                write_timeout: config.write_timeout,
-            },
-            RtuTcpRecvStream {
-                inner: recv_stream,
-                read_timeout: config.read_timeout,
-            },
-        ))
+/// TCP has no silent intervals, and loses no bytes. Bad input means that the two ends
+/// disagree about where a frame starts, so the connection cannot be used after it.
+pub(crate) fn link_config(config: &TcpConfig) -> LinkConfig {
+    LinkConfig {
+        silence: Duration::ZERO,
+        character_time: Duration::ZERO,
+        close_on_bad_input: true,
+        send_timeout: config.write_timeout,
+        recv_timeout: config.read_timeout,
     }
 }
 
@@ -86,46 +76,56 @@ fn configure_socket(stream: &TcpStream, config: &TcpConfig) -> Result<(), RtuErr
 // ---------------------------------------------------------------------------
 
 /// Write half of an RTU-over-TCP transport.
+///
+/// One request can wait for its answer at a time. Sending a request gives up the one
+/// before it.
+///
+/// A request whose answer has no known length is refused with
+/// [`TransportError::Frame`], and nothing is sent.
+/// [`send_with_answer_length`](Self::send_with_answer_length) takes the length.
+///
+/// If sending stops partway, the peer still waits for the rest. The next call then
+/// returns [`TransportError::Disconnected`] and closes the connection.
 pub struct RtuTcpSink {
-    inner: InnerSink,
-    write_timeout: Option<Duration>,
+    link: LinkSink<TcpStream>,
+}
+
+impl RtuTcpSink {
+    /// Send a request and state the length of its answer, as a custom function or an
+    /// FC 0x2B type other than 0x0E needs. The rule is not used for other functions.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`send`](TransportSink::send).
+    pub async fn send_with_answer_length(
+        &mut self,
+        frame: Frame,
+        answer_length: LengthRule,
+    ) -> Result<(), TransportError> {
+        self.link.send(frame, Some(answer_length)).await
+    }
 }
 
 impl TransportSink for RtuTcpSink {
     async fn send(&mut self, frame: Frame) -> Result<(), TransportError> {
-        let fut = SinkExt::send(&mut self.inner, frame);
-        if let Some(dur) = self.write_timeout {
-            timeout(dur, fut)
-                .await
-                .map_err(|_| TransportError::Timeout)?
-                .map_err(TransportError::Frame)
-        } else {
-            fut.await.map_err(TransportError::Frame)
-        }
+        self.link.send(frame, None).await
     }
 }
 
 /// Read half of an RTU-over-TCP transport.
+///
+/// It returns the answer to the pending request, however many pieces it arrives in.
+/// Answers from other units are dropped.
+///
+/// A frame with a wrong CRC or without a valid length closes the connection, and so do
+/// bytes that arrive when no request is pending. The transport does not look for the
+/// start of another frame.
 pub struct RtuTcpRecvStream {
-    inner: InnerStream,
-    read_timeout: Option<Duration>,
+    link: LinkStream<TcpStream>,
 }
 
 impl TransportStream for RtuTcpRecvStream {
     async fn recv(&mut self) -> Result<Frame, TransportError> {
-        let fut = self.inner.next();
-        let item = if let Some(dur) = self.read_timeout {
-            timeout(dur, fut)
-                .await
-                .map_err(|_| TransportError::Timeout)?
-        } else {
-            fut.await
-        };
-
-        match item {
-            Some(Ok(frame)) => Ok(frame),
-            Some(Err(e)) => Err(TransportError::Frame(e)),
-            None => Err(TransportError::Disconnected),
-        }
+        self.link.recv().await
     }
 }

@@ -5,14 +5,17 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient};
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
+use rusty_modbus_frame::rtu::append_frame;
 use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
 use rusty_modbus_gateway::{GatewayConfig, ModbusGateway, RouteEntry};
-use rusty_modbus_types::{ExceptionCode, UnitId};
+use rusty_modbus_tcp::{TcpConfig, TcpTransport, TransportConnect, TransportSink, TransportStream};
+use rusty_modbus_types::{ExceptionCode, MbapHeader, UnitId};
 
 use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::codec::Framed;
 
@@ -307,4 +310,71 @@ async fn gateway_rejects_response_with_wrong_function_code() {
         ),
         other => panic!("expected GatewayTargetDeviceFailedToRespond, got {other:?}"),
     }
+}
+
+/// Sends each request PDU to unit 1 through a gateway, and returns the response PDUs and
+/// what the device received.
+async fn exchange_raw(
+    requests: &[&'static [u8]],
+    answers: &[&'static [u8]],
+) -> (Vec<Bytes>, Vec<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let device_addr = listener.local_addr().unwrap();
+    let answers = answers.to_vec();
+    let device = tokio::spawn(async move {
+        let mut received = Vec::new();
+        for answer in answers {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 256];
+            let size = stream.read(&mut request).await.unwrap();
+            request.truncate(size);
+            received.push(request);
+            if size == 0 {
+                continue;
+            }
+            let mut bytes = BytesMut::new();
+            let answer = Frame {
+                header: FrameHeader::Rtu { unit_id: 1 },
+                pdu: Bytes::from_static(answer),
+            };
+            append_frame(&answer, &mut bytes).unwrap();
+            stream.write_all(&bytes).await.unwrap();
+        }
+        received
+    });
+
+    let gateway = ModbusGateway::start(GatewayConfig {
+        tcp_listen: "127.0.0.1:0".parse().unwrap(),
+        routes: vec![RouteEntry::new(1..=10, device_addr)],
+        serial_timeout: Duration::from_secs(2),
+        ..GatewayConfig::default()
+    })
+    .await
+    .unwrap();
+    let (mut sink, mut stream) = TcpTransport::connect(TcpConfig::default(), gateway.local_addr())
+        .await
+        .unwrap();
+
+    let mut responses = Vec::new();
+    for (number, request) in (1..).zip(requests) {
+        let request = Frame {
+            header: FrameHeader::Mbap(MbapHeader::new(number, 1, request.len() as u16)),
+            pdu: Bytes::from_static(request),
+        };
+        sink.send(request).await.unwrap();
+        responses.push(stream.recv().await.unwrap().pdu);
+    }
+    (responses, device.await.unwrap())
+}
+
+#[tokio::test]
+async fn gateway_forwards_return_query_data_but_no_custom_function() {
+    const ECHO: &[u8] = &[0x08, 0, 0, 0xA5, 0x37];
+    let (responses, received) = exchange_raw(&[ECHO, &[0x41, 1, 2]], &[ECHO, ECHO]).await;
+
+    let path_unavailable = ExceptionCode::GatewayPathUnavailable.code();
+    assert_eq!(responses[0], ECHO);
+    assert_eq!(responses[1][..], [0xC1, path_unavailable]);
+    assert_eq!(received[0][1..=ECHO.len()], *ECHO);
+    assert!(received[1].is_empty(), "the custom request was sent");
 }

@@ -1,7 +1,8 @@
 //! Background frame reader task.
 //!
 //! Continuously reads frames from the transport and dispatches them
-//! to pending transactions by matching the MBAP Transaction ID.
+//! to pending transactions by matching the MBAP Transaction ID. The RTU transports
+//! return each response with the header of its request, so this works for them too.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,8 +21,8 @@ use crate::transaction::{CompletionOutcome, TransactionManager};
 ///
 /// Reads frames from the transport stream, looks up the transaction ID,
 /// and completes the pending transaction. Sets `connected` to `false`
-/// when the transport closes or an error occurs. Runs until the transport
-/// closes or the shutdown signal is received.
+/// when the transport closes or an error ends it. Runs until then, or until
+/// the shutdown signal is received.
 pub(crate) fn spawn_reader<R: TransportStream + Send + 'static>(
     mut stream: R,
     txn_mgr: Arc<TransactionManager>,
@@ -52,19 +53,19 @@ pub(crate) fn spawn_reader<R: TransportStream + Send + 'static>(
                             match header {
                                 FrameHeader::Mbap(h) => {
                                     let txn_id = h.transaction_id.get();
-                                    trace!(txn_id, pdu_len, "matching Modbus/TCP response to transaction");
+                                    trace!(txn_id, pdu_len, "matching Modbus response to transaction");
                                     let outcome = txn_mgr.complete_response(
                                         TransactionId(txn_id),
                                         UnitId(h.unit_id),
                                         frame.pdu,
                                     );
-                                    trace_tcp_outcome(txn_id, pdu_len, outcome);
+                                    trace_outcome(txn_id, pdu_len, outcome);
                                 }
                                 FrameHeader::Rtu { unit_id } => {
-                                    // RTU frames carry no transaction ID. The
-                                    // client is single-in-flight for RTU (see
-                                    // ModbusClient::from_rtu_transport), so match
-                                    // the response to the one outstanding request.
+                                    // This transport does not say which request the
+                                    // response is for. The client is single-in-flight
+                                    // for RTU (see ModbusClient::from_rtu_transport),
+                                    // so match it to the one outstanding request.
                                     trace!(pdu_len, "matching RTU response to oldest transaction");
                                     let outcome = txn_mgr.complete_oldest_response(
                                         UnitId(unit_id),
@@ -89,6 +90,18 @@ pub(crate) fn spawn_reader<R: TransportStream + Send + 'static>(
                             // NOTE: `is_connected()` therefore stays true on an
                             // idle — or silently half-open — socket until that
                             // keepalive-driven error arrives.
+                        }
+                        Err(rusty_modbus_tcp::TransportError::FrameDropped { request, error }) => {
+                            debug!(error = %error, "transport dropped a bad response frame");
+                            reuse_safety.retire(SessionRetirementReason::MalformedResponse);
+                            // The client sends each request with an MBAP header. The
+                            // caller may have started another request by now.
+                            if let FrameHeader::Mbap(header) = request {
+                                txn_mgr.fail(
+                                    TransactionId(header.transaction_id.get()),
+                                    rusty_modbus_tcp::TransportError::FrameDropped { request, error },
+                                );
+                            }
                         }
                         Err(rusty_modbus_tcp::TransportError::Disconnected) => {
                             debug!("Modbus reader observed transport disconnect");
@@ -121,33 +134,33 @@ pub(crate) fn spawn_reader<R: TransportStream + Send + 'static>(
     })
 }
 
-fn trace_tcp_outcome(txn_id: u16, pdu_len: usize, outcome: CompletionOutcome) {
+fn trace_outcome(txn_id: u16, pdu_len: usize, outcome: CompletionOutcome) {
     match outcome {
         CompletionOutcome::Delivered => {
-            trace!(txn_id, pdu_len, "delivered Modbus/TCP response");
+            trace!(txn_id, pdu_len, "delivered Modbus response");
         }
         CompletionOutcome::Expired => {
             trace!(
                 txn_id,
-                pdu_len, "discarded Modbus/TCP response at or after request deadline"
+                pdu_len, "discarded Modbus response at or after request deadline"
             );
         }
         CompletionOutcome::UnknownOrDuplicate => {
             trace!(
                 txn_id,
-                pdu_len, "ignored unknown or duplicate Modbus/TCP response"
+                pdu_len, "ignored unknown or duplicate Modbus response"
             );
         }
         CompletionOutcome::UnitMismatch { expected, got } => {
             warn!(
                 txn_id,
-                expected, got, "rejected Modbus/TCP response with unexpected unit ID"
+                expected, got, "rejected Modbus response with unexpected unit ID"
             );
         }
         CompletionOutcome::FunctionRejected { expected, got } => {
             warn!(
                 txn_id,
-                expected, got, "rejected Modbus/TCP response with unexpected function code"
+                expected, got, "rejected Modbus response with unexpected function code"
             );
         }
         CompletionOutcome::CodecRejected(error) => {
@@ -155,7 +168,7 @@ fn trace_tcp_outcome(txn_id: u16, pdu_len: usize, outcome: CompletionOutcome) {
                 txn_id,
                 error = %error,
                 pdu_len,
-                "failed to decode matching Modbus/TCP response PDU"
+                "failed to decode matching Modbus response PDU"
             );
         }
     }

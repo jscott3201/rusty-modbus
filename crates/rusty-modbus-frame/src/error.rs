@@ -9,6 +9,7 @@ use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN};
 
 /// Errors that can occur during frame-level decode/encode.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum FrameError {
     /// MBAP protocol identifier is not 0x0000.
     #[error("invalid MBAP protocol identifier: {0:#06X}")]
@@ -63,17 +64,18 @@ pub enum FrameError {
         actual: u16,
     },
 
-    /// No frame length can be derived for the function form over RTU-over-TCP.
-    #[error("indeterminate RTU-over-TCP length for function code {function_code:#04X}")]
-    IndeterminateRtuOverTcpFrameLength {
-        /// Function code whose request or response grammar is not length-derivable.
+    /// Nothing gives the length of an RTU frame with this function, or with its
+    /// sub-function or type.
+    #[error("indeterminate RTU frame length for function code {function_code:#04X}")]
+    IndeterminateRtuFrameLength {
+        /// Function code of the frame, or of the request whose answer has no length.
         function_code: u8,
     },
 
-    /// A declared RTU-over-TCP frame shape exceeds the RTU PDU bound.
-    #[error("invalid RTU-over-TCP PDU length: {length} (maximum {maximum})")]
-    InvalidRtuOverTcpFrameLength {
-        /// PDU length implied by the frame's count fields.
+    /// An RTU frame says that its PDU is longer than a PDU can be.
+    #[error("invalid RTU frame length: PDU of {length} bytes (maximum {maximum})")]
+    InvalidRtuFrameLength {
+        /// PDU length by the counts in the frame, or by the caller's length rule.
         length: usize,
         /// Maximum legal PDU length.
         maximum: usize,
@@ -143,9 +145,9 @@ impl From<LengthError> for FrameError {
     fn from(error: LengthError) -> Self {
         match error {
             LengthError::Unknown { function_code } => {
-                Self::IndeterminateRtuOverTcpFrameLength { function_code }
+                Self::IndeterminateRtuFrameLength { function_code }
             }
-            LengthError::TooLong { length } => Self::InvalidRtuOverTcpFrameLength {
+            LengthError::TooLong { length } => Self::InvalidRtuFrameLength {
                 length,
                 maximum: MAX_PDU_SIZE,
             },

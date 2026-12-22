@@ -26,6 +26,20 @@ Acknowledge (`0x05`) is terminal. It is returned as
 request and is still processing it. The application owns any completion check;
 the client does not report Acknowledge as success or replay the request.
 
+## RTU
+
+`ModbusClient::from_rtu_transport` sends one request at a time, because an RTU frame has
+no transaction number.
+
+On a serial port, a frame with a wrong CRC or without a valid length fails only the
+request that waits for an answer. The error is `ClientError::Transport` with
+`TransportError::FrameDropped`; the client stays connected and does not retry the
+request. Over RTU-over-TCP the same fault ends the client, and later calls return
+`ClientError::NotConnected`.
+
+The [`rusty-modbus-rtu` README](../rusty-modbus-rtu/README.md) has the rules for the
+answers.
+
 ## Client lifecycle
 
 `shutdown().await` seals admission before draining. Operations admitted before

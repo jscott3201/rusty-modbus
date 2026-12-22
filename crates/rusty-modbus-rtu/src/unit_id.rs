@@ -7,15 +7,12 @@ use std::fmt;
 pub enum RtuUnitIdRole {
     /// Destination of a client request; zero is the broadcast address.
     ClientDestination,
-    /// Source of a responder frame; zero cannot identify a responder.
-    ResponderSource,
 }
 
 impl fmt::Display for RtuUnitIdRole {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ClientDestination => formatter.write_str("client destination (0..=247)"),
-            Self::ResponderSource => formatter.write_str("responder source (1..=247)"),
         }
     }
 }
@@ -23,19 +20,23 @@ impl fmt::Display for RtuUnitIdRole {
 impl RtuUnitIdRole {
     /// Validate a Unit Identifier for this address role.
     ///
-    /// Client destinations accept 0 through 247. Responder sources accept 1
-    /// through 247. This check classifies addresses only; it does not correlate
-    /// a response with an expected peer or restrict which operations broadcast.
+    /// Client destinations accept 0 through 247. This does not restrict which
+    /// operations broadcast.
     ///
     /// # Errors
     ///
     /// Returns [`RtuUnitIdError`] when `unit_id` is outside the role's range.
     pub const fn validate(self, unit_id: u8) -> Result<(), RtuUnitIdError> {
-        match self {
-            Self::ClientDestination if unit_id <= 247 => Ok(()),
-            Self::ResponderSource if unit_id >= 1 && unit_id <= 247 => Ok(()),
-            role => Err(RtuUnitIdError { unit_id, role }),
+        let highest = match self {
+            Self::ClientDestination => 247,
+        };
+        if unit_id > highest {
+            return Err(RtuUnitIdError {
+                unit_id,
+                role: self,
+            });
         }
+        Ok(())
     }
 }
 
@@ -76,20 +77,6 @@ mod tests {
                 .unwrap_err();
             assert_eq!(error.unit_id(), unit_id);
             assert_eq!(error.role(), RtuUnitIdRole::ClientDestination);
-        }
-    }
-
-    #[test]
-    fn responder_source_boundaries() {
-        for unit_id in [1, 247] {
-            assert_eq!(RtuUnitIdRole::ResponderSource.validate(unit_id), Ok(()));
-        }
-        for unit_id in [0, 248, 255] {
-            let error = RtuUnitIdRole::ResponderSource
-                .validate(unit_id)
-                .unwrap_err();
-            assert_eq!(error.unit_id(), unit_id);
-            assert_eq!(error.role(), RtuUnitIdRole::ResponderSource);
         }
     }
 }

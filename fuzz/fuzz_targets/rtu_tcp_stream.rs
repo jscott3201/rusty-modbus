@@ -3,10 +3,14 @@
 
 mod support;
 
+use bytes::BytesMut;
 use libfuzzer_sys::fuzz_target;
+use rusty_modbus_core::crc::crc16;
 use rusty_modbus_core::rtu::{
     LengthError, LengthRule, PendingRequest, request_length, response_length,
 };
+use rusty_modbus_frame::FrameError;
+use rusty_modbus_frame::rtu::decode_response;
 use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
 use rusty_modbus_types::MAX_RTU_ADU_SIZE;
 
@@ -51,6 +55,39 @@ fn check_length(length: impl Fn(&[u8]) -> Result<Option<usize>, LengthError>, in
     }
 }
 
+/// Decodes `answer` one byte at a time, with the CRC right and then wrong.
+fn check_answer(pending: &PendingRequest<'_>, answer: &[u8]) {
+    let Ok(Some(size)) = response_length(answer, Some(pending)) else {
+        return;
+    };
+    let Some(answer) = answer.get(..size) else {
+        return;
+    };
+    let (body, _) = answer.split_at(size - 2);
+    for fault in [0, 1] {
+        let crc = crc16(body) ^ fault;
+        let answer = [body, &crc.to_le_bytes()].concat();
+        if response_length(&answer, Some(pending)) != Ok(Some(size)) {
+            // The stated length is 0, and the CRC took the place of the FC 0x2B type.
+            return;
+        }
+        let mut source = BytesMut::new();
+        for (received, byte) in (1..).zip(&answer) {
+            source.extend_from_slice(&[*byte]);
+            match decode_response(&mut source, Some(pending)) {
+                Ok(None) => assert!(received < size),
+                Ok(Some(frame)) => {
+                    assert_eq!((received, fault), (size, 0));
+                    assert_eq!((frame.unit_id(), &frame.pdu[..]), (body[0], &body[1..]));
+                    assert!(source.is_empty());
+                }
+                Err(FrameError::CrcMismatch { .. }) => assert_eq!((received, fault), (size, 1)),
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+}
+
 fuzz_target!(|input: &[u8]| {
     for direction in [RtuOverTcpDirection::Request, RtuOverTcpDirection::Response] {
         let codec = RtuOverTcpCodec::new(direction);
@@ -67,5 +104,15 @@ fuzz_target!(|input: &[u8]| {
         let mut pending = PendingRequest::new(*unit_id, pdu);
         pending.answer_length = Some(rule);
         check_length(|bytes| response_length(bytes, Some(&pending)), answer);
+        check_answer(&pending, answer);
+
+        // A request that may be sent has an answer with a length.
+        if pending.expects_answer()
+            && pending.check_answer_length().is_ok()
+            && answer.starts_with(&request[..request.len().min(4)])
+        {
+            let length = response_length(answer, Some(&pending));
+            assert!(!matches!(length, Err(LengthError::Unknown { .. })));
+        }
     }
 });
