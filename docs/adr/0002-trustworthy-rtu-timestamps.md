@@ -1,6 +1,6 @@
 # ADR 0002: RTU receive assembly requires trustworthy byte timestamps
 
-Status: accepted
+Status: accepted, amended by [ADR 0012](0012-protocol-cores-and-rtu-frame-end.md)
 
 ## Decision
 
