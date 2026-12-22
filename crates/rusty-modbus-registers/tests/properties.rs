@@ -6,8 +6,8 @@ mod support;
 use proptest::prelude::*;
 use proptest::sample::select;
 use proptest::test_runner::{Config, RngAlgorithm, RngSeed};
-use rusty_modbus_registers::{DataType, Point, PointFields, Reading, Scale, ScaleKind, Value};
-use support::{ORDERS, ordered, scale_from};
+use rusty_modbus_registers::{DataType, Point, Reading, ScaleKind, Value};
+use support::{ORDERS, ordered, scale_from, with};
 
 fn property_config() -> Config {
     Config {
@@ -67,14 +67,7 @@ proptest! {
         offset in select(vec![0.0, -273.15, 40.0]),
         power in -10_i16..=10,
     ) {
-        let point = Point::new(PointFields {
-            scale: Some(Scale {
-                factor,
-                offset: offset * factor,
-                ..scale_from(ScaleKind::PowerOfTen, DataType::I16)
-            }),
-            ..ordered(data_type, order)
-        })
+        let point = Point::new(with(ordered(data_type, order), |it| it.scale = Some(with(scale_from(ScaleKind::PowerOfTen, DataType::I16), |it| { it.factor = factor; it.offset = offset * factor; }))))
         .unwrap();
         let registers = &registers[..point.count().into()];
         // An offset far larger than one raw step would use up the 53 bits.
@@ -96,10 +89,7 @@ proptest! {
         factor in select(vec![1.0, 0.1, -2.5, 1000.0]),
         value in floats(),
     ) {
-        let point = Point::new(PointFields {
-            scale: Some(support::scale_by(factor)),
-            ..ordered(data_type, ORDERS[0])
-        })
+        let point = Point::new(with(ordered(data_type, ORDERS[0]), |it| it.scale = Some(support::scale_by(factor))))
         .unwrap();
         let mut registers = [0; 4];
         let registers = &mut registers[..point.count().into()];
@@ -114,7 +104,7 @@ proptest! {
     }
 
     #[test]
-    fn text_reads_back_without_its_trailing_spaces(
+    fn text_is_refused_or_reads_back_as_it_was(
         order in select(ORDERS.to_vec()),
         length in 1_u16..12,
         text in "[ -~\u{a1}-\u{ff}\u{4e00}-\u{4eff}]{0,24}",
@@ -122,12 +112,13 @@ proptest! {
         let point = support::text(length, order);
         let mut registers = vec![0; length.into()];
         let written = point.encode(Value::Text(&text), &[], &mut registers);
-        prop_assert_eq!(written.is_ok(), text.len() <= usize::from(length) * 2);
+        let fits = text.len() <= usize::from(length) * 2;
+        prop_assert_eq!(written.is_ok(), fits && !text.ends_with(' '));
         if written.is_ok() {
             let mut buffer = [0; 24];
             prop_assert_eq!(
                 point.decode(&registers, &[], &mut buffer),
-                Ok(Reading::Good(Value::Text(text.trim_end_matches(' '))))
+                Ok(Reading::Good(Value::Text(&text)))
             );
         }
     }

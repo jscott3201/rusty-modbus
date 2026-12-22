@@ -6,14 +6,14 @@
 mod support;
 
 use rusty_modbus_registers::{
-    ByteOrder, DataType, Number, Point, PointFields, Reading, Scale, ScaleKind, ScaleRegister,
-    Value, WordOrder,
+    ByteOrder, DataType, Number, Plausible, Point, PointFields, Reading, Scale, ScaleKind,
+    ScaleRegister, Value, WordOrder,
 };
 use rusty_modbus_types::{Address, DataTable};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
-use support::{fields, integers};
+use support::{fields, integers, with};
 
 fn load(json: &serde_json::Value) -> Result<Point, String> {
     serde_json::from_str(&json.to_string()).map_err(|error| error.to_string())
@@ -84,30 +84,28 @@ fn every_spelling_is_the_one_in_the_adr() {
 
 #[test]
 fn a_point_with_every_numeric_field_is_saved_under_the_names_of_the_adr() {
-    let point = Point::new(PointFields {
-        table: DataTable::InputRegister,
-        address: Address(40),
-        mask: Some(0x0FFF),
-        scale: Some(Scale {
-            factor: 0.5,
-            offset: -20.0,
-            from_register: Some(ScaleRegister {
-                kind: ScaleKind::PowerOfTen,
-                table: DataTable::HoldingRegister,
-                address: Address(45),
-                data_type: DataType::I16,
-                word_order: WordOrder::LowWordFirst,
-                byte_order: ByteOrder::LowByteFirst,
-                not_available: Some(Number::Integer(-32768)),
-            }),
-        }),
-        plausible: Some(rusty_modbus_registers::Plausible {
-            low: Number::Integer(0),
-            high: Number::Float(230.1),
-        }),
-        not_available: Some(Number::Integer(65535)),
-        ..fields(DataType::U16)
-    })
+    let point = Point::new(with(fields(DataType::U16), |it| {
+        it.table = DataTable::InputRegister;
+        it.address = Address(40);
+        it.mask = Some(0x0FFF);
+        it.scale = Some(with(Scale::new(), |it| {
+            it.factor = 0.5;
+            it.offset = -20.0;
+            it.from_register = Some(with(
+                ScaleRegister::new(
+                    ScaleKind::PowerOfTen,
+                    DataTable::HoldingRegister,
+                    Address(45),
+                    DataType::I16,
+                    WordOrder::LowWordFirst,
+                    ByteOrder::LowByteFirst,
+                ),
+                |it| it.not_available = Some(Number::Integer(-32768)),
+            ));
+        }));
+        it.plausible = Some(Plausible::new(Number::Integer(0), Number::Float(230.1)));
+        it.not_available = Some(Number::Integer(65535));
+    }))
     .unwrap();
     let saved = concat!(
         r#"{"table":"input_register","address":40,"data_type":"u16","#,
@@ -167,11 +165,10 @@ fn integers_of_64_bits_stay_exact() {
         (DataType::I64, i128::from(i64::MIN), i128::from(i64::MAX)),
     ] {
         for not_available in [low, low + 1, high - 1, high] {
-            let point = Point::new(PointFields {
-                plausible: Some(integers(low + 1, high - 1)),
-                not_available: Some(Number::Integer(not_available)),
-                ..fields(data_type)
-            })
+            let point = Point::new(with(fields(data_type), |it| {
+                it.plausible = Some(integers(low + 1, high - 1));
+                it.not_available = Some(Number::Integer(not_available));
+            }))
             .unwrap();
             let saved = serde_json::to_string(&point).unwrap();
             assert!(saved.contains(&format!(r#""not_available":{not_available}"#)));
@@ -196,11 +193,10 @@ fn a_number_in_a_file_may_be_an_integer_or_a_float() {
     let fields = point.fields();
     assert_eq!(
         fields.scale,
-        Some(Scale {
-            factor: 2.0,
-            offset: 0.0,
-            from_register: None
-        })
+        Some(with(Scale::new(), |it| {
+            it.factor = 2.0;
+            it.offset = 0.0;
+        }))
     );
     assert_eq!(fields.plausible.unwrap().low, Number::Integer(-5));
     assert_eq!(fields.plausible.unwrap().high, Number::Float(5.5));
@@ -358,4 +354,154 @@ fn refuses_what_is_missing_repeated_or_wrong() {
     let repeated = r#"{"table":"coil","address":0,"address":1,"data_type":"bit"}"#;
     let error = serde_json::from_str::<Point>(repeated).unwrap_err();
     assert!(error.to_string().contains("duplicate field"), "{error}");
+}
+
+const REGISTER_YAML: &str = "
+table: holding_register
+address: 0
+data_type: u16
+word_order: high_word_first
+byte_order: high_byte_first
+";
+
+#[test]
+fn refuses_a_field_without_a_value_in_json() {
+    // Each of these loads without the field, or with a value in it.
+    let scaled = |scale| register("u16", json!({"scale": scale}));
+    let from_register = |more| scaled(json!({"from_register": register("i16", more)}));
+    for (point, path) in [
+        (register("u16", json!({})), "/length"),
+        (register("u16", json!({})), "/word_order"),
+        (register("u16", json!({})), "/byte_order"),
+        (register("u16", json!({})), "/mask"),
+        (register("i16", json!({})), "/mask"),
+        (register("u16", json!({})), "/scale"),
+        (register("u16", json!({})), "/plausible"),
+        (register("u16", json!({})), "/not_available"),
+        (register("text", json!({"length": 1})), "/length"),
+        (
+            json!({"table": "coil", "address": 0, "data_type": "bit"}),
+            "/mask",
+        ),
+        (scaled(json!({})), "/scale/factor"),
+        (scaled(json!({})), "/scale/offset"),
+        (scaled(json!({})), "/scale/from_register"),
+        (
+            from_register(json!({"kind": "multiplier"})),
+            "/scale/from_register/not_available",
+        ),
+    ] {
+        load(&point).unwrap();
+        let (parent, field) = path.rsplit_once('/').unwrap();
+        let mut without_value = point;
+        without_value.pointer_mut(parent).unwrap()[field] = json!(null);
+        let loaded = load(&without_value);
+        assert!(loaded.is_err(), "{path} loads as {loaded:?}");
+    }
+}
+
+#[test]
+fn refuses_a_key_without_a_value_in_yaml() {
+    let load = |yaml: &str| serde_yaml_ng::from_str::<Point>(yaml);
+    assert!(load(REGISTER_YAML).is_ok());
+    assert!(load(&format!("{REGISTER_YAML}scale: {{}}\n")).is_ok());
+    for lines in [
+        "length:",
+        "mask:",
+        "scale:",
+        "plausible:",
+        "not_available:",
+        "not_available: ~",
+        "scale:\n  factor:",
+        "scale:\n  offset:",
+        "scale:\n  factor: 0.1\n  from_register:",
+        "plausible:\n  low: 0\n  high:",
+    ] {
+        let point = load(&format!("{REGISTER_YAML}{lines}\n"));
+        assert!(point.is_err(), "{lines:?} loads as {point:?}");
+    }
+    for key in ["word_order", "byte_order"] {
+        let empty = REGISTER_YAML
+            .replace(&format!("{key}: high_word_first"), &format!("{key}:"))
+            .replace(&format!("{key}: high_byte_first"), &format!("{key}:"));
+        assert!(load(&empty).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn a_flattened_point_is_checked_like_any_other() {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Tag {
+        name: String,
+        #[serde(flatten)]
+        point: Point,
+    }
+    let load = |more| {
+        let mut tag = register("i16", more);
+        tag["name"] = json!("power");
+        serde_json::from_str::<Tag>(&tag.to_string()).map_err(|error| error.to_string())
+    };
+
+    let tag = load(json!({"scale": {"factor": 0.5}, "not_available": -32768})).unwrap();
+    assert_eq!(tag.name, "power");
+    assert_eq!(
+        support::read(&tag.point, &[3]),
+        Reading::Good(Value::Float(1.5))
+    );
+    let saved = serde_json::to_string(&tag).unwrap();
+    assert_eq!(serde_json::from_str::<Tag>(&saved).unwrap(), tag);
+
+    for (more, reason) in [
+        (json!({"scail": {"factor": 0.5}}), "unknown field `scail`"),
+        (json!({"scale": {"factr": 0.5}}), "unknown field `factr`"),
+        (json!({"mask": 1}), "`mask` does not apply"),
+        (json!({"not_available": null}), "null"),
+    ] {
+        let error = load(more).expect_err(reason);
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn refuses_a_list_in_place_of_named_fields() {
+    #[track_caller]
+    fn no_list<T: DeserializeOwned + std::fmt::Debug>(list: &serde_json::Value) {
+        let error = serde_json::from_str::<T>(&list.to_string())
+            .expect_err("a list has no names")
+            .to_string();
+        assert!(error.contains("invalid type: sequence"), "{error}");
+    }
+    let from_register = json!([
+        "multiplier",
+        "holding_register",
+        1,
+        "i16",
+        "high_word_first",
+        "high_byte_first",
+        null
+    ]);
+    let point = json!([
+        "holding_register",
+        0,
+        "u16",
+        null,
+        "high_word_first",
+        "high_byte_first",
+        null,
+        null,
+        null,
+        null
+    ]);
+    no_list::<Scale>(&json!([100, 0.1, null]));
+    no_list::<Plausible>(&json!([0, 1]));
+    no_list::<ScaleRegister>(&from_register);
+    no_list::<Point>(&point);
+    no_list::<PointFields>(&point);
+    for field in [
+        json!({"scale": [100, 0.1, null]}),
+        json!({"plausible": [0, 1]}),
+        json!({"scale": {"from_register": from_register}}),
+    ] {
+        refused(&register("u16", field), "invalid type: sequence");
+    }
 }

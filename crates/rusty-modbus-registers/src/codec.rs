@@ -7,7 +7,7 @@ use crate::number::{Number, round};
 use crate::order::Order;
 use crate::point::{DataType, Plausible, Point, ScaleKind};
 
-/// The value of a point.
+/// The value of a point. Exhaustive on purpose, so that a caller handles every kind.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Value<'a> {
     /// The value of a `bit`.
@@ -29,7 +29,8 @@ impl Value<'_> {
     }
 }
 
-/// What a read of a point gives.
+/// What a read of a point gives. Exhaustive on purpose, so that a caller handles every
+/// case.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Reading<'a> {
     /// A good value.
@@ -118,8 +119,7 @@ impl Point {
     /// for a point without one. `registers` is changed only on success.
     ///
     /// The table is not checked for being writable, because a device encodes its input
-    /// registers too. Text is written as given: what follows a zero byte inside it,
-    /// and trailing spaces, do not read back.
+    /// registers too.
     ///
     /// # Errors
     ///
@@ -159,6 +159,9 @@ impl Point {
                         maximum,
                         length: text.len(),
                     });
+                }
+                if text.contains('\0') || text.ends_with(' ') {
+                    return Err(EncodeError::TextReadsBackDifferently);
                 }
                 order.write(text.bytes(), registers);
                 return Ok(());
@@ -273,13 +276,8 @@ impl Point {
             if !self.is_plausible(Number::Float(value)) {
                 return Err(EncodeError::Implausible);
             }
-            // An infinite multiplier would turn every value into a raw 0.
-            let Multiplier { multiply, divide } = multiplier
-                .filter(|multiplier| multiplier.multiply.is_finite())
-                .ok_or(EncodeError::ScaleNotAvailable)?;
-            if multiply == 0.0 {
-                return Err(EncodeError::ScaleIsZero);
-            }
+            let Multiplier { multiply, divide } =
+                multiplier.ok_or(EncodeError::ScaleNotAvailable)?;
             let scale = fields.scale.unwrap_or_default();
             let raw = (value - scale.offset) * divide / multiply / scale.factor;
             if is_integer {
@@ -329,7 +327,14 @@ impl Point {
             return None;
         }
         match (register.kind, raw) {
-            (ScaleKind::Multiplier, raw) => multiplier.multiply = raw.to_f64(),
+            (ScaleKind::Multiplier, raw) => {
+                let number = raw.to_f64();
+                // A 0 would make every value the offset.
+                if number == 0.0 || !number.is_finite() {
+                    return None;
+                }
+                multiplier.multiply = number;
+            }
             (ScaleKind::PowerOfTen, Number::Integer(power)) => {
                 let index = usize::try_from(power.unsigned_abs()).ok()?;
                 let ten = *POWERS_OF_TEN.get(index)?;

@@ -4,11 +4,10 @@
 mod support;
 
 use rusty_modbus_registers::{
-    DataType, EncodeError, Number, Point, PointFields, Reading, Scale, ScaleKind, ScaleRegister,
-    Value,
+    DataType, EncodeError, Number, Point, PointFields, Reading, Scale, ScaleKind, Value,
 };
 use rusty_modbus_types::{Address, DataTable};
-use support::{ORDERS, fields, floats, integers, read, scale_by, scale_from, text};
+use support::{ORDERS, fields, floats, integers, read, scale_by, scale_from, text, with};
 
 /// Encodes a value for a point without a scale register. A refusal must leave the
 /// registers alone.
@@ -32,11 +31,7 @@ fn write_scaled(
 }
 
 fn scaled(data_type: DataType, scale: Scale) -> Point {
-    Point::new(PointFields {
-        scale: Some(scale),
-        ..fields(data_type)
-    })
-    .unwrap()
+    Point::new(with(fields(data_type), |it| it.scale = Some(scale))).unwrap()
 }
 
 #[test]
@@ -76,11 +71,10 @@ fn a_scaled_or_float_point_takes_integers_and_floats_and_nothing_else() {
 fn encoding_is_the_steps_of_decoding_backwards() {
     let point = scaled(
         DataType::I16,
-        Scale {
-            factor: 0.5,
-            offset: -20.0,
-            ..scale_from(ScaleKind::PowerOfTen, DataType::I16)
-        },
+        with(scale_from(ScaleKind::PowerOfTen, DataType::I16), |it| {
+            it.factor = 0.5;
+            it.offset = -20.0;
+        }),
     );
     // (480 + 20) / 10 / 0.5
     assert_eq!(
@@ -228,10 +222,9 @@ fn refuses_a_value_that_is_infinite_or_not_a_number() {
 
 #[test]
 fn refuses_a_value_outside_the_plausible_range() {
-    let point = Point::new(PointFields {
-        plausible: Some(integers(-10, i128::from(i64::MAX) - 1)),
-        ..fields(DataType::I64)
-    })
+    let point = Point::new(with(fields(DataType::I64), |it| {
+        it.plausible = Some(integers(-10, i128::from(i64::MAX) - 1))
+    }))
     .unwrap();
     assert!(write(&point, Value::Integer(-10)).is_ok());
     for integer in [-11, i128::from(i64::MAX)] {
@@ -242,11 +235,10 @@ fn refuses_a_value_outside_the_plausible_range() {
     }
 
     // The example of the ADR, the other way round.
-    let volts = Point::new(PointFields {
-        scale: Some(scale_by(0.1)),
-        plausible: Some(floats(0.0, 230.1)),
-        ..fields(DataType::U16)
-    })
+    let volts = Point::new(with(fields(DataType::U16), |it| {
+        it.scale = Some(scale_by(0.1));
+        it.plausible = Some(floats(0.0, 230.1));
+    }))
     .unwrap();
     assert_eq!(write(&volts, Value::Float(230.1)), Ok(vec![2301]));
     // This would round to 2301 as well.
@@ -259,11 +251,10 @@ fn refuses_a_value_outside_the_plausible_range() {
 #[test]
 fn refuses_a_value_that_would_read_back_outside_the_plausible_range() {
     // 5 rounds to a raw 1, which reads back as 10, and 4 to a raw 0.
-    let tens = Point::new(PointFields {
-        scale: Some(scale_by(10.0)),
-        plausible: Some(integers(4, 6)),
-        ..fields(DataType::U16)
-    })
+    let tens = Point::new(with(fields(DataType::U16), |it| {
+        it.scale = Some(scale_by(10.0));
+        it.plausible = Some(integers(4, 6));
+    }))
     .unwrap();
     for value in [4.0, 5.0, 6.0] {
         assert_eq!(
@@ -272,10 +263,9 @@ fn refuses_a_value_that_would_read_back_outside_the_plausible_range() {
         );
     }
     // Too small for single precision, so it would read back as 0.
-    let tiny = Point::new(PointFields {
-        plausible: Some(floats(1e-50, 1.0)),
-        ..fields(DataType::F32)
-    })
+    let tiny = Point::new(with(fields(DataType::F32), |it| {
+        it.plausible = Some(floats(1e-50, 1.0))
+    }))
     .unwrap();
     assert_eq!(
         write(&tiny, Value::Float(1e-50)),
@@ -285,29 +275,25 @@ fn refuses_a_value_that_would_read_back_outside_the_plausible_range() {
 
 #[test]
 fn refuses_a_raw_number_that_means_not_available() {
-    let with = |fields, number| {
-        Point::new(PointFields {
-            not_available: Some(number),
-            ..fields
-        })
-        .unwrap()
+    let marked = |fields: PointFields, number| {
+        Point::new(with(fields, |it| it.not_available = Some(number))).unwrap()
     };
-    let plain = with(fields(DataType::I16), Number::Integer(-32768));
+    let plain = marked(fields(DataType::I16), Number::Integer(-32768));
     assert_eq!(
         write(&plain, Value::Integer(-32768)),
         Err(EncodeError::EqualsNotAvailable)
     );
-    let tenths = PointFields {
-        scale: Some(scale_by(0.1)),
-        ..fields(DataType::U16)
-    };
+    let tenths = with(fields(DataType::U16), |it| it.scale = Some(scale_by(0.1)));
     // 6553.46 rounds to a raw 65535.
     assert_eq!(
-        write(&with(tenths, Number::Integer(65535)), Value::Float(6553.46)),
+        write(
+            &marked(tenths, Number::Integer(65535)),
+            Value::Float(6553.46)
+        ),
         Err(EncodeError::EqualsNotAvailable)
     );
     // Not the same number in double precision, but the same in single.
-    let single = with(fields(DataType::F32), Number::Float(-9999.9));
+    let single = marked(fields(DataType::F32), Number::Float(-9999.9));
     for value in [-9999.9, -9_999.900_000_001] {
         assert_eq!(
             write(&single, Value::Float(value)),
@@ -332,11 +318,28 @@ fn refuses_text_that_is_too_long_and_fills_up_with_zeros() {
 }
 
 #[test]
+fn refuses_text_that_would_not_read_back() {
+    let point = text(3, ORDERS[0]);
+    for value in ["A\0B", "A\0", "\0", "AB ", " "] {
+        assert_eq!(
+            write(&point, Value::Text(value)),
+            Err(EncodeError::TextReadsBackDifferently),
+            "{value:?}"
+        );
+    }
+    assert_eq!(
+        write(&point, Value::Text(" A B\t")),
+        Ok(vec![0x2041, 0x2042, 0x0900])
+    );
+}
+
+#[test]
 fn refuses_any_value_while_the_scale_register_has_none() {
     let mut scale = scale_from(ScaleKind::PowerOfTen, DataType::I16);
-    scale.from_register = scale.from_register.map(|register| ScaleRegister {
-        not_available: Some(Number::Integer(-32768)),
-        ..register
+    scale.from_register = scale.from_register.map(|register| {
+        with(register, |it| {
+            it.not_available = Some(Number::Integer(-32768))
+        })
     });
     let power = scaled(DataType::I16, scale);
     assert_eq!(write_scaled(&power, Value::Integer(70), &[1]), Ok(vec![7]));
@@ -351,26 +354,11 @@ fn refuses_any_value_while_the_scale_register_has_none() {
         DataType::I16,
         scale_from(ScaleKind::Multiplier, DataType::F32),
     );
-    // Not a number, and infinite.
-    for register in [0x7FC0, 0x7F80, 0xFF80] {
+    // Not a number, infinite, 0 and -0
+    for register in [0x7FC0, 0x7F80, 0xFF80, 0, 0x8000] {
         assert_eq!(
             write_scaled(&multiplier, Value::Integer(0), &[register, 0]),
             Err(EncodeError::ScaleNotAvailable)
-        );
-    }
-}
-
-#[test]
-fn refuses_any_value_while_a_multiplier_is_zero() {
-    let point = scaled(
-        DataType::I16,
-        scale_from(ScaleKind::Multiplier, DataType::F32),
-    );
-    // 0 and -0
-    for register in [0, 0x8000] {
-        assert_eq!(
-            write_scaled(&point, Value::Integer(0), &[register, 0]),
-            Err(EncodeError::ScaleIsZero)
         );
     }
     // A power of 0 is a multiplier of 1.
@@ -388,11 +376,7 @@ fn refuses_a_point_with_a_mask() {
         (DataType::U16, 0xFFFF, Value::Integer(1)),
         (DataType::Bit, 0x0001, Value::Bit(true)),
     ] {
-        let point = Point::new(PointFields {
-            mask: Some(mask),
-            ..fields(data_type)
-        })
-        .unwrap();
+        let point = Point::new(with(fields(data_type), |it| it.mask = Some(mask))).unwrap();
         assert_eq!(write(&point, value), Err(EncodeError::Masked));
     }
 }

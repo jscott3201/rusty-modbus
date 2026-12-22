@@ -4,10 +4,10 @@ mod support;
 
 use rusty_modbus_registers::{
     ByteOrder, DataType, Number, Plausible, Point, PointError, PointFields, Scale, ScaleKind,
-    ScaleRegister, WordOrder,
+    WordOrder,
 };
 use rusty_modbus_types::{Address, DataTable};
-use support::{fields, floats, integers, scale_by, scale_from};
+use support::{fields, floats, integers, scale_by, scale_from, with};
 
 const NUMBERS: [DataType; 8] = [
     DataType::U16,
@@ -31,23 +31,21 @@ fn accepts_each_kind_of_point_with_every_field_that_applies() {
         assert_eq!((point.count(), point.scale_register_count()), (1, 0));
     }
     for table in [DataTable::InputRegister, DataTable::HoldingRegister] {
-        let bit = PointFields {
-            table,
-            mask: Some(0x8000),
-            not_available: Some(Number::Integer(0xFFFF)),
-            ..fields(DataType::Bit)
-        };
+        let bit = with(fields(DataType::Bit), |it| {
+            it.table = table;
+            it.mask = Some(0x8000);
+            it.not_available = Some(Number::Integer(0xFFFF));
+        });
         assert_eq!(Point::new(bit).unwrap().fields(), &bit);
         for data_type in NUMBERS {
             let unsigned = matches!(data_type, DataType::U16 | DataType::U32 | DataType::U64);
-            let number = PointFields {
-                table,
-                mask: unsigned.then_some(0x0FF0),
-                scale: Some(scale_from(ScaleKind::PowerOfTen, DataType::I16)),
-                plausible: Some(integers(0, 100)),
-                not_available: Some(Number::Integer(0)),
-                ..fields(data_type)
-            };
+            let number = with(fields(data_type), |it| {
+                it.table = table;
+                it.mask = unsigned.then_some(0x0FF0);
+                it.scale = Some(scale_from(ScaleKind::PowerOfTen, DataType::I16));
+                it.plausible = Some(integers(0, 100));
+                it.not_available = Some(Number::Integer(0));
+            });
             let point = Point::new(number).unwrap();
             assert_eq!(point.fields(), &number);
             assert_eq!(point.scale_register_count(), 1);
@@ -60,10 +58,9 @@ fn accepts_each_kind_of_point_with_every_field_that_applies() {
 fn counts_the_registers_of_each_type() {
     for (data_type, count) in NUMBERS.into_iter().zip([1, 1, 2, 2, 4, 4, 2, 4]) {
         assert_eq!(Point::new(fields(data_type)).unwrap().count(), count);
-        let scaled = PointFields {
-            scale: Some(scale_from(ScaleKind::Multiplier, data_type)),
-            ..fields(DataType::U16)
-        };
+        let scaled = with(fields(DataType::U16), |it| {
+            it.scale = Some(scale_from(ScaleKind::Multiplier, data_type))
+        });
         assert_eq!(Point::new(scaled).unwrap().scale_register_count(), count);
     }
 }
@@ -71,24 +68,17 @@ fn counts_the_registers_of_each_type() {
 #[test]
 fn refuses_a_point_in_a_register_table_without_both_orders() {
     for data_type in [DataType::U16, DataType::F64, DataType::Text, DataType::Bit] {
-        let complete = PointFields {
-            length: (data_type == DataType::Text).then_some(1),
-            mask: (data_type == DataType::Bit).then_some(1),
-            ..fields(data_type)
-        };
+        let complete = with(fields(data_type), |it| {
+            it.length = (data_type == DataType::Text).then_some(1);
+            it.mask = (data_type == DataType::Bit).then_some(1);
+        });
         assert!(Point::new(complete).is_ok());
         assert_eq!(
-            refused(PointFields {
-                word_order: None,
-                ..complete
-            }),
+            refused(with(complete, |it| it.word_order = None)),
             PointError::Missing("word_order")
         );
         assert_eq!(
-            refused(PointFields {
-                byte_order: None,
-                ..complete
-            }),
+            refused(with(complete, |it| it.byte_order = None)),
             PointError::Missing("byte_order")
         );
     }
@@ -104,12 +94,14 @@ fn refuses_a_text_without_length_and_a_register_bit_without_mask() {
 }
 
 #[test]
-fn refuses_a_length_of_zero() {
-    let empty = PointFields {
-        length: Some(0),
-        ..fields(DataType::Text)
-    };
-    assert_eq!(refused(empty), PointError::OutOfRange("length"));
+fn refuses_a_length_that_one_request_cannot_read() {
+    let text = |length| with(fields(DataType::Text), |it| it.length = Some(length));
+    for length in [1, 125] {
+        assert_eq!(Point::new(text(length)).unwrap().count(), length);
+    }
+    for length in [0, 126, u16::MAX] {
+        assert_eq!(refused(text(length)), PointError::OutOfRange("length"));
+    }
 }
 
 #[test]
@@ -117,53 +109,23 @@ fn refuses_every_other_field_and_type_in_a_bit_table() {
     for table in [DataTable::Coil, DataTable::DiscreteInput] {
         let bit = PointFields::new(table, Address(0), DataType::Bit);
         for (fields, name) in [
+            (with(bit, |it| it.length = Some(1)), "length"),
             (
-                PointFields {
-                    length: Some(1),
-                    ..bit
-                },
-                "length",
-            ),
-            (
-                PointFields {
-                    word_order: Some(WordOrder::HighWordFirst),
-                    ..bit
-                },
+                with(bit, |it| it.word_order = Some(WordOrder::HighWordFirst)),
                 "word_order",
             ),
             (
-                PointFields {
-                    byte_order: Some(ByteOrder::HighByteFirst),
-                    ..bit
-                },
+                with(bit, |it| it.byte_order = Some(ByteOrder::HighByteFirst)),
                 "byte_order",
             ),
+            (with(bit, |it| it.mask = Some(1)), "mask"),
+            (with(bit, |it| it.scale = Some(Scale::default())), "scale"),
             (
-                PointFields {
-                    mask: Some(1),
-                    ..bit
-                },
-                "mask",
-            ),
-            (
-                PointFields {
-                    scale: Some(Scale::default()),
-                    ..bit
-                },
-                "scale",
-            ),
-            (
-                PointFields {
-                    plausible: Some(integers(0, 1)),
-                    ..bit
-                },
+                with(bit, |it| it.plausible = Some(integers(0, 1))),
                 "plausible",
             ),
             (
-                PointFields {
-                    not_available: Some(Number::Integer(1)),
-                    ..bit
-                },
+                with(bit, |it| it.not_available = Some(Number::Integer(1))),
                 "not_available",
             ),
         ] {
@@ -171,7 +133,7 @@ fn refuses_every_other_field_and_type_in_a_bit_table() {
         }
         for data_type in NUMBERS.into_iter().chain([DataType::Text]) {
             assert_eq!(
-                refused(PointFields { data_type, ..bit }),
+                refused(with(bit, |it| it.data_type = data_type)),
                 PointError::DataType("data_type")
             );
         }
@@ -180,42 +142,24 @@ fn refuses_every_other_field_and_type_in_a_bit_table() {
 
 #[test]
 fn refuses_fields_that_do_not_apply_in_a_register_table() {
-    let text = PointFields {
-        length: Some(1),
-        ..fields(DataType::Text)
-    };
-    let bit = PointFields {
-        mask: Some(1),
-        ..fields(DataType::Bit)
-    };
+    let text = with(fields(DataType::Text), |it| it.length = Some(1));
+    let bit = with(fields(DataType::Bit), |it| it.mask = Some(1));
     for not_a_number in [text, bit] {
         assert_eq!(
-            refused(PointFields {
-                scale: Some(Scale::default()),
-                ..not_a_number
-            }),
+            refused(with(not_a_number, |it| it.scale = Some(Scale::default()))),
             PointError::DoesNotApply("scale")
         );
         assert_eq!(
-            refused(PointFields {
-                plausible: Some(integers(0, 1)),
-                ..not_a_number
-            }),
+            refused(with(not_a_number, |it| it.plausible = Some(integers(0, 1)))),
             PointError::DoesNotApply("plausible")
         );
     }
     assert_eq!(
-        refused(PointFields {
-            not_available: Some(Number::Integer(0)),
-            ..text
-        }),
+        refused(with(text, |it| it.not_available = Some(Number::Integer(0)))),
         PointError::DoesNotApply("not_available")
     );
     for data_type in NUMBERS.into_iter().chain([DataType::Bit]) {
-        let with_length = PointFields {
-            length: Some(1),
-            ..fields(data_type)
-        };
+        let with_length = with(fields(data_type), |it| it.length = Some(1));
         assert_eq!(refused(with_length), PointError::DoesNotApply("length"));
     }
     for data_type in [
@@ -225,27 +169,17 @@ fn refuses_fields_that_do_not_apply_in_a_register_table() {
         DataType::F32,
         DataType::F64,
     ] {
-        let masked = PointFields {
-            mask: Some(1),
-            ..fields(data_type)
-        };
+        let masked = with(fields(data_type), |it| it.mask = Some(1));
         assert_eq!(refused(masked), PointError::DoesNotApply("mask"));
     }
-    let masked_text = PointFields {
-        mask: Some(1),
-        ..text
-    };
+    let masked_text = with(text, |it| it.mask = Some(1));
     assert_eq!(refused(masked_text), PointError::DoesNotApply("mask"));
 }
 
 #[test]
 fn refuses_a_mask_that_is_not_one_run_or_does_not_fit() {
     let masked = |data_type, mask| {
-        Point::new(PointFields {
-            mask: Some(mask),
-            ..fields(data_type)
-        })
-        .map(|_| ())
+        Point::new(with(fields(data_type), |it| it.mask = Some(mask))).map(|_| ())
     };
     for mask in [0x0001, 0x8000, 0x0FF0, 0xFFFF] {
         assert_eq!(masked(DataType::U16, mask), Ok(()));
@@ -265,12 +199,7 @@ fn refuses_a_mask_that_is_not_one_run_or_does_not_fit() {
 
 #[test]
 fn refuses_a_factor_of_zero_and_numbers_that_are_not_finite() {
-    let scaled = |scale| {
-        refused(PointFields {
-            scale: Some(scale),
-            ..fields(DataType::U16)
-        })
-    };
+    let scaled = |scale| refused(with(fields(DataType::U16), |it| it.scale = Some(scale)));
     assert_eq!(scaled(scale_by(0.0)), PointError::ZeroFactor);
     assert_eq!(scaled(scale_by(-0.0)), PointError::ZeroFactor);
     for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -279,10 +208,7 @@ fn refuses_a_factor_of_zero_and_numbers_that_are_not_finite() {
             PointError::NotFinite("scale.factor")
         );
         assert_eq!(
-            scaled(Scale {
-                offset: number,
-                ..Scale::default()
-            }),
+            scaled(with(Scale::new(), |it| it.offset = number)),
             PointError::NotFinite("scale.offset")
         );
         for (plausible, name) in [
@@ -290,18 +216,13 @@ fn refuses_a_factor_of_zero_and_numbers_that_are_not_finite() {
             (floats(1.0, number), "plausible.high"),
         ] {
             assert_eq!(
-                refused(PointFields {
-                    plausible: Some(plausible),
-                    ..fields(DataType::F64)
-                }),
+                refused(with(fields(DataType::F64), |it| it.plausible = Some(plausible))),
                 PointError::NotFinite(name)
             );
         }
         assert_eq!(
-            refused(PointFields {
-                not_available: Some(Number::Float(number)),
-                ..fields(DataType::F64)
-            }),
+            refused(with(fields(DataType::F64), |it| it.not_available =
+                Some(Number::Float(number)))),
             PointError::NotFinite("not_available")
         );
     }
@@ -310,10 +231,9 @@ fn refuses_a_factor_of_zero_and_numbers_that_are_not_finite() {
 #[test]
 fn refuses_low_above_high_and_compares_them_exactly() {
     let bounded = |low, high| {
-        Point::new(PointFields {
-            plausible: Some(Plausible { low, high }),
-            ..fields(DataType::U64)
-        })
+        Point::new(with(fields(DataType::U64), |it| {
+            it.plausible = Some(Plausible::new(low, high))
+        }))
         .map(|_| ())
     };
     assert_eq!(bounded(Number::Integer(5), Number::Integer(5)), Ok(()));
@@ -355,10 +275,7 @@ fn refuses_a_point_that_runs_past_the_last_address() {
         (DataType::U32, 65534),
         (DataType::F64, 65532),
     ] {
-        let at = |address| PointFields {
-            address: Address(address),
-            ..fields(data_type)
-        };
+        let at = |address| with(fields(data_type), |it| it.address = Address(address));
         assert!(Point::new(at(last)).is_ok());
         if last < 65535 {
             assert_eq!(
@@ -367,14 +284,15 @@ fn refuses_a_point_that_runs_past_the_last_address() {
             );
         }
     }
-    let text = |address, length| PointFields {
-        address: Address(address),
-        length: Some(length),
-        ..fields(DataType::Text)
+    let text = |address, length| {
+        with(fields(DataType::Text), |it| {
+            it.address = Address(address);
+            it.length = Some(length);
+        })
     };
-    assert!(Point::new(text(1, 65535)).is_ok());
+    assert!(Point::new(text(65411, 125)).is_ok());
     assert_eq!(
-        refused(text(2, 65535)),
+        refused(text(65412, 125)),
         PointError::PastLastAddress("address")
     );
 }
@@ -382,11 +300,10 @@ fn refuses_a_point_that_runs_past_the_last_address() {
 #[test]
 fn refuses_a_not_available_that_the_type_cannot_hold() {
     let sentinel = |data_type, number| {
-        Point::new(PointFields {
-            mask: (data_type == DataType::Bit).then_some(1),
-            not_available: Some(number),
-            ..fields(data_type)
-        })
+        Point::new(with(fields(data_type), |it| {
+            it.mask = (data_type == DataType::Bit).then_some(1);
+            it.not_available = Some(number);
+        }))
         .map(|_| ())
     };
     for (data_type, low, high) in [
@@ -424,13 +341,9 @@ fn refuses_a_not_available_that_the_type_cannot_hold() {
 #[test]
 fn refuses_a_scale_register_that_breaks_a_rule() {
     let check = |register| {
-        Point::new(PointFields {
-            scale: Some(Scale {
-                from_register: Some(register),
-                ..Scale::default()
-            }),
-            ..fields(DataType::I16)
-        })
+        Point::new(with(fields(DataType::I16), |it| {
+            it.scale = Some(with(Scale::new(), |it| it.from_register = Some(register)))
+        }))
         .map(|_| ())
     };
     let register = |kind, data_type| scale_from(kind, data_type).from_register.unwrap();
@@ -441,10 +354,7 @@ fn refuses_a_scale_register_that_breaks_a_rule() {
             assert_eq!(check(register(kind, data_type)), no_such_type);
         }
         for table in [DataTable::Coil, DataTable::DiscreteInput] {
-            let bit_table = ScaleRegister {
-                table,
-                ..register(kind, DataType::I16)
-            };
+            let bit_table = with(register(kind, DataType::I16), |it| it.table = table);
             assert_eq!(check(bit_table), no_such_type);
         }
     }
@@ -457,17 +367,12 @@ fn refuses_a_scale_register_that_breaks_a_rule() {
     }
     let scale_factor = register(ScaleKind::PowerOfTen, DataType::I32);
     assert_eq!(
-        check(ScaleRegister {
-            address: Address(65535),
-            ..scale_factor
-        }),
+        check(with(scale_factor, |it| it.address = Address(65535))),
         Err(PointError::PastLastAddress("scale.from_register.address"))
     );
     assert_eq!(
-        check(ScaleRegister {
-            not_available: Some(Number::Integer(1 << 31)),
-            ..scale_factor
-        }),
+        check(with(scale_factor, |it| it.not_available =
+            Some(Number::Integer(1 << 31)))),
         Err(PointError::OutOfRange("scale.from_register.not_available"))
     );
 }

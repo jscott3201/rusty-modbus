@@ -16,13 +16,14 @@
 //! use rusty_modbus_types::{Address, DataTable};
 //!
 //! // Tenths of a volt in holding register 40.
-//! let voltage = Point::new(PointFields {
-//!     word_order: Some(WordOrder::HighWordFirst),
-//!     byte_order: Some(ByteOrder::HighByteFirst),
-//!     scale: Some(Scale { factor: 0.1, ..Scale::default() }),
-//!     plausible: Some(Plausible { low: Number::Integer(180), high: Number::Integer(260) }),
-//!     ..PointFields::new(DataTable::HoldingRegister, Address(40), DataType::U16)
-//! })?;
+//! let mut fields = PointFields::new(DataTable::HoldingRegister, Address(40), DataType::U16);
+//! fields.word_order = Some(WordOrder::HighWordFirst);
+//! fields.byte_order = Some(ByteOrder::HighByteFirst);
+//! let mut tenths = Scale::new();
+//! tenths.factor = 0.1;
+//! fields.scale = Some(tenths);
+//! fields.plausible = Some(Plausible::new(Number::Integer(180), Number::Integer(260)));
+//! let voltage = Point::new(fields)?;
 //!
 //! // No scale register and no text, so those two slices are empty.
 //! match voltage.decode(&[2300], &[], &mut [])? {
@@ -48,6 +49,8 @@ mod error;
 mod number;
 mod order;
 mod point;
+#[cfg(feature = "serde")]
+mod saved;
 
 pub use codec::{Reading, Value};
 pub use error::{DecodeError, EncodeError, PointError};

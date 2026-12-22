@@ -16,13 +16,14 @@ use rusty_modbus_registers::{
 use rusty_modbus_types::{Address, DataTable};
 
 // Tenths of a volt in holding register 40.
-let voltage = Point::new(PointFields {
-    word_order: Some(WordOrder::HighWordFirst),
-    byte_order: Some(ByteOrder::HighByteFirst),
-    scale: Some(Scale { factor: 0.1, ..Scale::default() }),
-    plausible: Some(Plausible { low: Number::Integer(180), high: Number::Integer(260) }),
-    ..PointFields::new(DataTable::HoldingRegister, Address(40), DataType::U16)
-})?;
+let mut fields = PointFields::new(DataTable::HoldingRegister, Address(40), DataType::U16);
+fields.word_order = Some(WordOrder::HighWordFirst);
+fields.byte_order = Some(ByteOrder::HighByteFirst);
+let mut tenths = Scale::new();
+tenths.factor = 0.1;
+fields.scale = Some(tenths);
+fields.plausible = Some(Plausible::new(Number::Integer(180), Number::Integer(260)));
+let voltage = Point::new(fields)?;
 
 // No scale register and no text, so those two slices are empty.
 match voltage.decode(&[2300], &[], &mut [])? {
@@ -68,10 +69,18 @@ add to but not change:
 }
 ```
 
-A description with an unknown field, a field that does not apply, or a number that
-makes no sense is refused as a whole. 64-bit integers stay exact. `serde_json` can
-read a float of 17 digits as its neighbour unless its `float_roundtrip` feature is
-on, which matters only for the `not_available` of an `f64`.
+A description with an unknown field, a field that does not apply, a field without a
+value, or a number that makes no sense is refused as a whole. A point can also be
+flattened into a larger structure with `#[serde(flatten)]`.
+
+Saving works with self-describing formats only, such as JSON, YAML and TOML. 64-bit
+integers stay exact. Two features of `serde_json` matter for floats:
+
+- Without `float_roundtrip`, it may read a float as its neighbour if it has 16 or
+  more digits, or is very large or small, such as `1e-30`. A loaded point may then
+  not equal the saved one.
+- With `arbitrary_precision`, a float in `plausible` or `not_available` fails to
+  load.
 
 - 📖 [API documentation](https://docs.rs/rusty-modbus-registers)
 - 📦 [Workspace & examples](https://github.com/jscott3201/rusty-modbus)

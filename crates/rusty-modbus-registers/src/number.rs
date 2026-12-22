@@ -4,7 +4,8 @@ use core::cmp::Ordering;
 
 /// A number in a description: a bound of `plausible`, or `not_available`.
 ///
-/// An integer is never turned into a float, so 64-bit integers stay exact.
+/// An integer is never turned into a float, so 64-bit integers stay exact. Exhaustive
+/// on purpose, so that a caller handles both kinds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Number {
     /// An integer. `i128` holds every `u64` and every `i64`.

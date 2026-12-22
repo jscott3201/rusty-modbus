@@ -17,7 +17,7 @@ pub enum PointError {
     /// The number is infinite or not a number.
     NotFinite(&'static str),
     /// The number is not one that the field can hold: a `not_available` that the
-    /// data type cannot hold, an integer over 64 bits, or a `length` of 0.
+    /// data type cannot hold, an integer over 64 bits, or a `length` outside 1 to 125.
     OutOfRange(&'static str),
     /// The registers run past address 65535.
     PastLastAddress(&'static str),
@@ -149,10 +149,10 @@ pub enum EncodeError {
         /// Bytes in the text.
         length: usize,
     },
-    /// The scale register has no usable number at the moment.
+    /// The text holds a zero byte or ends in a space, so it would not read back.
+    TextReadsBackDifferently,
+    /// The scale register has no value at the moment.
     ScaleNotAvailable,
-    /// The scale register is a `multiplier` and holds 0.
-    ScaleIsZero,
 }
 
 impl core::fmt::Display for EncodeError {
@@ -179,8 +179,10 @@ impl core::fmt::Display for EncodeError {
             Self::TextTooLong { maximum, length } => {
                 write!(f, "text too long: {length} bytes (maximum {maximum})")
             }
+            Self::TextReadsBackDifferently => {
+                f.write_str("text with a zero byte or a space at its end would not read back")
+            }
             Self::ScaleNotAvailable => f.write_str("the scale register has no value"),
-            Self::ScaleIsZero => f.write_str("the scale register holds 0"),
         }
     }
 }

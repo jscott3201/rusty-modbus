@@ -4,11 +4,11 @@
 mod support;
 
 use rusty_modbus_registers::{
-    DataType, DecodeError, Number, Plausible, Point, PointFields, Reading, Scale, ScaleKind,
-    ScaleRegister, Value, WordOrder,
+    ByteOrder, DataType, DecodeError, Number, Plausible, Point, PointFields, Reading, Scale,
+    ScaleKind, Value, WordOrder,
 };
 use rusty_modbus_types::{Address, DataTable};
-use support::{ORDERS, fields, floats, integers, ordered, read, scale_by, scale_from, text};
+use support::{ORDERS, fields, floats, integers, ordered, read, scale_by, scale_from, text, with};
 
 /// A value, and its registers in the four orders: ABCD, CDAB, BADC, DCBA.
 type Vector = (DataType, Value<'static>, [&'static [u16]; 4]);
@@ -110,6 +110,15 @@ const TEXT: [[u16; 3]; 4] = [
     [0x0045, 0x4443, 0x4241],
 ];
 
+/// The registers of an `f64`, most significant first.
+fn double(value: f64) -> Vec<u16> {
+    let bytes = value.to_bits().to_be_bytes();
+    let pairs = bytes.chunks(2);
+    pairs
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .collect()
+}
+
 fn decode_text<'t>(registers: &[u16], buffer: &'t mut [u8]) -> Reading<'t> {
     let length = u16::try_from(registers.len()).unwrap();
     text(length, ORDERS[0])
@@ -168,10 +177,9 @@ fn integers_stay_exact_at_both_ends_of_their_type() {
             [0x7FFF, 0xFFFF, 0xFFFF, 0xFFFF],
         ),
     ] {
-        let point = Point::new(PointFields {
-            plausible: Some(integers(low + 1, high - 1)),
-            ..fields(data_type)
-        })
+        let point = Point::new(with(fields(data_type), |it| {
+            it.plausible = Some(integers(low + 1, high - 1))
+        }))
         .unwrap();
         // As floats, each of these ends equals the bound beside it.
         assert_eq!(
@@ -193,10 +201,9 @@ fn integers_stay_exact_at_both_ends_of_their_type() {
 
 #[test]
 fn an_integer_is_compared_with_a_float_bound_exactly() {
-    let point = Point::new(PointFields {
-        plausible: Some(floats(0.5, 2.5)),
-        ..fields(DataType::U16)
-    })
+    let point = Point::new(with(fields(DataType::U16), |it| {
+        it.plausible = Some(floats(0.5, 2.5))
+    }))
     .unwrap();
     assert_eq!(read(&point, &[0]), Reading::Implausible(Value::Integer(0)));
     assert_eq!(read(&point, &[1]), Reading::Good(Value::Integer(1)));
@@ -207,11 +214,7 @@ fn an_integer_is_compared_with_a_float_bound_exactly() {
 #[test]
 fn a_mask_picks_its_bits_after_the_order_is_applied() {
     let masked = |data_type, order, mask| {
-        Point::new(PointFields {
-            mask: Some(mask),
-            ..ordered(data_type, order)
-        })
-        .unwrap()
+        Point::new(with(ordered(data_type, order), |it| it.mask = Some(mask))).unwrap()
     };
     let nibble = masked(DataType::U16, ORDERS[0], 0x0F00);
     assert_eq!(read(&nibble, &[0x1234]), Reading::Good(Value::Integer(2)));
@@ -234,31 +237,28 @@ fn a_mask_picks_its_bits_after_the_order_is_applied() {
 
 #[test]
 fn not_available_is_the_whole_raw_number_before_the_mask() {
-    let low_byte = PointFields {
-        mask: Some(0x00FF),
-        not_available: Some(Number::Integer(0xFFFF)),
-        ..fields(DataType::U16)
-    };
+    let low_byte = with(fields(DataType::U16), |it| {
+        it.mask = Some(0x00FF);
+        it.not_available = Some(Number::Integer(0xFFFF));
+    });
     let point = Point::new(low_byte).unwrap();
     assert_eq!(read(&point, &[0xFFFF]), Reading::NotAvailable);
     assert_eq!(read(&point, &[0x12FF]), Reading::Good(Value::Integer(0xFF)));
 
-    let bit = Point::new(PointFields {
-        data_type: DataType::Bit,
-        mask: Some(1),
-        ..low_byte
-    })
+    let bit = Point::new(with(low_byte, |it| {
+        it.data_type = DataType::Bit;
+        it.mask = Some(1);
+    }))
     .unwrap();
     assert_eq!(read(&bit, &[0xFFFF]), Reading::NotAvailable);
     assert_eq!(read(&bit, &[0x7FFF]), Reading::Good(Value::Bit(true)));
 
     // It comes before the scale and the plausible range as well.
-    let scaled = Point::new(PointFields {
-        scale: Some(scale_by(0.5)),
-        plausible: Some(integers(0, 10)),
-        not_available: Some(Number::Integer(-32768)),
-        ..fields(DataType::I16)
-    })
+    let scaled = Point::new(with(fields(DataType::I16), |it| {
+        it.scale = Some(scale_by(0.5));
+        it.plausible = Some(integers(0, 10));
+        it.not_available = Some(Number::Integer(-32768));
+    }))
     .unwrap();
     assert_eq!(read(&scaled, &[0x8000]), Reading::NotAvailable);
     assert_eq!(
@@ -270,10 +270,9 @@ fn not_available_is_the_whole_raw_number_before_the_mask() {
 #[test]
 fn not_available_of_a_float_is_compared_in_its_own_precision() {
     // -9999.9 is 0xC61C_3F9A in single precision, and a different number in double.
-    let point = Point::new(PointFields {
-        not_available: Some(Number::Float(-9999.9)),
-        ..fields(DataType::F32)
-    })
+    let point = Point::new(with(fields(DataType::F32), |it| {
+        it.not_available = Some(Number::Float(-9999.9))
+    }))
     .unwrap();
     assert_eq!(read(&point, &[0xC61C, 0x3F9A]), Reading::NotAvailable);
     assert_eq!(
@@ -282,10 +281,9 @@ fn not_available_of_a_float_is_compared_in_its_own_precision() {
     );
 
     // -9999 is 0xC0C3_8780_0000_0000 in double precision.
-    let point = Point::new(PointFields {
-        not_available: Some(Number::Integer(-9999)),
-        ..fields(DataType::F64)
-    })
+    let point = Point::new(with(fields(DataType::F64), |it| {
+        it.not_available = Some(Number::Integer(-9999))
+    }))
     .unwrap();
     assert_eq!(read(&point, &[0xC0C3, 0x8780, 0, 0]), Reading::NotAvailable);
 }
@@ -306,10 +304,9 @@ fn a_float_that_is_not_a_number_is_not_available_and_infinity_is_implausible() {
         Reading::Implausible(Value::Float(f64::NEG_INFINITY))
     );
     // A finite raw number whose value is too large.
-    let scaled = Point::new(PointFields {
-        scale: Some(scale_by(10.0)),
-        ..fields(DataType::F64)
-    })
+    let scaled = Point::new(with(fields(DataType::F64), |it| {
+        it.scale = Some(scale_by(10.0))
+    }))
     .unwrap();
     assert_eq!(
         read(&scaled, &[0x7FEF, 0xFFFF, 0xFFFF, 0xFFFF]),
@@ -320,11 +317,10 @@ fn a_float_that_is_not_a_number_is_not_available_and_infinity_is_implausible() {
 #[test]
 fn the_example_of_the_adr_is_plausible() {
     // 2301 * 0.1 is 230.10000000000002.
-    let point = Point::new(PointFields {
-        scale: Some(scale_by(0.1)),
-        plausible: Some(floats(0.0, 230.1)),
-        ..fields(DataType::U16)
-    })
+    let point = Point::new(with(fields(DataType::U16), |it| {
+        it.scale = Some(scale_by(0.1));
+        it.plausible = Some(floats(0.0, 230.1));
+    }))
     .unwrap();
     assert_eq!(
         read(&point, &[2301]),
@@ -339,17 +335,11 @@ fn the_example_of_the_adr_is_plausible() {
 #[test]
 fn a_bound_on_a_float_allows_one_millionth_of_itself() {
     let within = |low, high, value: f64| {
-        let point = Point::new(PointFields {
-            plausible: Some(floats(low, high)),
-            ..fields(DataType::F64)
-        })
+        let point = Point::new(with(fields(DataType::F64), |it| {
+            it.plausible = Some(floats(low, high))
+        }))
         .unwrap();
-        let bits = value.to_bits().to_be_bytes();
-        let registers: Vec<u16> = bits
-            .chunks(2)
-            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-            .collect();
-        matches!(read(&point, &registers), Reading::Good(_))
+        matches!(read(&point, &double(value)), Reading::Good(_))
     };
     assert!(within(-100.0, 100.0, 100.000_09));
     assert!(!within(-100.0, 100.0, 100.000_11));
@@ -369,10 +359,9 @@ fn a_bound_on_a_float_allows_one_millionth_of_itself() {
 #[test]
 fn a_single_precision_value_reaches_its_own_bound() {
     // 230.1 is 0x4366_199A in single precision, which is above 230.1 in double.
-    let point = Point::new(PointFields {
-        plausible: Some(floats(0.0, 230.1)),
-        ..fields(DataType::F32)
-    })
+    let point = Point::new(with(fields(DataType::F32), |it| {
+        it.plausible = Some(floats(0.0, 230.1))
+    }))
     .unwrap();
     assert_eq!(
         read(&point, &[0x4366, 0x199A]),
@@ -383,15 +372,13 @@ fn a_single_precision_value_reaches_its_own_bound() {
 #[test]
 fn a_bound_on_a_scaled_value_allows_one_millionth_of_the_offset() {
     let shifted = |offset| {
-        Point::new(PointFields {
-            scale: Some(Scale {
-                factor: 0.1,
-                offset,
-                from_register: None,
-            }),
-            plausible: Some(integers(0, 0)),
-            ..fields(DataType::I16)
-        })
+        Point::new(with(fields(DataType::I16), |it| {
+            it.scale = Some(with(Scale::new(), |it| {
+                it.factor = 0.1;
+                it.offset = offset;
+            }));
+            it.plausible = Some(integers(0, 0));
+        }))
         .unwrap()
     };
     // 2301 * 0.1 - 230.1 is not exactly 0, and one millionth of the bound is.
@@ -406,15 +393,31 @@ fn a_bound_on_a_scaled_value_allows_one_millionth_of_the_offset() {
 }
 
 #[test]
+fn the_margin_is_the_larger_of_bound_and_offset_and_not_their_sum() {
+    let point = Point::new(with(fields(DataType::F64), |it| {
+        it.scale = Some(with(Scale::new(), |it| it.offset = 100.0));
+        it.plausible = Some(floats(0.0, 100.0));
+    }))
+    .unwrap();
+    // 100.00005 and 100.00015
+    assert!(matches!(read(&point, &double(0.000_05)), Reading::Good(_)));
+    assert!(matches!(
+        read(&point, &double(0.000_15)),
+        Reading::Implausible(_)
+    ));
+}
+
+#[test]
 fn scale_multiplies_by_factor_and_register_and_then_adds_the_offset() {
-    let point = Point::new(PointFields {
-        scale: Some(Scale {
-            factor: 0.5,
-            offset: -20.0,
-            ..scale_from(ScaleKind::PowerOfTen, DataType::I16)
-        }),
-        ..fields(DataType::I16)
-    })
+    let point = Point::new(with(fields(DataType::I16), |it| {
+        it.scale = Some(with(
+            scale_from(ScaleKind::PowerOfTen, DataType::I16),
+            |it| {
+                it.factor = 0.5;
+                it.offset = -20.0;
+            },
+        ))
+    }))
     .unwrap();
     assert_eq!(
         point.decode(&[100], &[1], &mut []),
@@ -424,10 +427,9 @@ fn scale_multiplies_by_factor_and_register_and_then_adds_the_offset() {
 
 #[test]
 fn a_power_of_ten_is_exact_from_minus_10_to_10() {
-    let point = Point::new(PointFields {
-        scale: Some(scale_from(ScaleKind::PowerOfTen, DataType::I16)),
-        ..fields(DataType::U16)
-    })
+    let point = Point::new(with(fields(DataType::U16), |it| {
+        it.scale = Some(scale_from(ScaleKind::PowerOfTen, DataType::I16))
+    }))
     .unwrap();
     let at = |raw, power: i16| {
         point
@@ -449,41 +451,88 @@ fn a_power_of_ten_is_exact_from_minus_10_to_10() {
 #[test]
 fn a_multiplier_is_read_in_its_own_order_and_type() {
     let mut scale = scale_from(ScaleKind::Multiplier, DataType::F32);
-    scale.from_register = scale.from_register.map(|register| ScaleRegister {
-        word_order: WordOrder::LowWordFirst,
-        ..register
-    });
-    let point = Point::new(PointFields {
-        scale: Some(scale),
-        ..fields(DataType::U16)
-    })
-    .unwrap();
+    scale.from_register = scale
+        .from_register
+        .map(|register| with(register, |it| it.word_order = WordOrder::LowWordFirst));
+    let point = Point::new(with(fields(DataType::U16), |it| it.scale = Some(scale))).unwrap();
     let times = |low, high| point.decode(&[10], &[low, high], &mut []).unwrap();
     // 2.5 is 0x4020_0000.
     assert_eq!(times(0, 0x4020), Reading::Good(Value::Float(25.0)));
-    assert_eq!(times(0, 0x7FC0), Reading::NotAvailable);
+}
+
+#[test]
+fn a_multiplier_that_is_zero_or_not_finite_is_no_value() {
+    let point = Point::new(with(fields(DataType::U16), |it| {
+        it.scale = Some(with(
+            scale_from(ScaleKind::Multiplier, DataType::F32),
+            |it| it.offset = 20.0,
+        ))
+    }))
+    .unwrap();
+    // 0, -0, not a number, infinity and minus infinity
+    for high in [0, 0x8000, 0x7FC0, 0x7F80, 0xFF80] {
+        for raw in [0, 10] {
+            assert_eq!(
+                point.decode(&[raw], &[high, 0], &mut []),
+                Ok(Reading::NotAvailable),
+                "{high:04X}"
+            );
+        }
+    }
+    let integer = Point::new(with(fields(DataType::U16), |it| {
+        it.scale = Some(scale_from(ScaleKind::Multiplier, DataType::U16))
+    }))
+    .unwrap();
     assert_eq!(
-        times(0, 0x7F80),
-        Reading::Implausible(Value::Float(f64::INFINITY))
+        integer.decode(&[10], &[0], &mut []),
+        Ok(Reading::NotAvailable)
+    );
+}
+
+#[test]
+fn a_power_is_read_in_its_own_order_and_type() {
+    let scaled = |scale| Point::new(with(fields(DataType::U16), |it| it.scale = Some(scale)));
+    let mut scale = scale_from(ScaleKind::PowerOfTen, DataType::I16);
+    scale.from_register = scale
+        .from_register
+        .map(|register| with(register, |it| it.byte_order = ByteOrder::LowByteFirst));
+    // 0xFFFE is -2.
+    assert_eq!(
+        scaled(scale).unwrap().decode(&[100], &[0xFEFF], &mut []),
+        Ok(Reading::Good(Value::Float(1.0)))
+    );
+    // The lower register alone would be a power of 0.
+    let wide = scaled(scale_from(ScaleKind::PowerOfTen, DataType::U32)).unwrap();
+    assert_eq!(
+        wide.decode(&[100], &[1, 0], &mut []),
+        Ok(Reading::NotAvailable)
     );
 }
 
 #[test]
 fn a_point_has_no_value_while_its_scale_register_has_none() {
     let mut scale = scale_from(ScaleKind::PowerOfTen, DataType::I16);
-    scale.from_register = scale.from_register.map(|register| ScaleRegister {
-        not_available: Some(Number::Integer(1)),
-        ..register
-    });
-    let point = Point::new(PointFields {
-        scale: Some(scale),
-        ..fields(DataType::U16)
-    })
-    .unwrap();
+    scale.from_register = scale
+        .from_register
+        .map(|register| with(register, |it| it.not_available = Some(Number::Integer(1))));
+    let point = Point::new(with(fields(DataType::U16), |it| it.scale = Some(scale))).unwrap();
     assert_eq!(point.decode(&[5], &[1], &mut []), Ok(Reading::NotAvailable));
     assert_eq!(
         point.decode(&[5], &[2], &mut []),
         Ok(Reading::Good(Value::Float(500.0)))
+    );
+
+    // As for a point, this number is compared in single precision.
+    let mut scale = scale_from(ScaleKind::Multiplier, DataType::F32);
+    scale.from_register = scale.from_register.map(|register| {
+        with(register, |it| {
+            it.not_available = Some(Number::Float(-9999.9))
+        })
+    });
+    let point = Point::new(with(fields(DataType::U16), |it| it.scale = Some(scale))).unwrap();
+    assert_eq!(
+        point.decode(&[5], &[0xC61C, 0x3F9A], &mut []),
+        Ok(Reading::NotAvailable)
     );
 }
 
@@ -554,14 +603,10 @@ fn a_slice_of_the_wrong_length_is_an_error() {
 
 #[test]
 fn a_scale_register_cannot_be_left_out_or_made_up() {
-    let scaled = Point::new(PointFields {
-        scale: Some(scale_from(ScaleKind::Multiplier, DataType::F32)),
-        plausible: Some(Plausible {
-            low: Number::Integer(0),
-            high: Number::Float(1e9),
-        }),
-        ..fields(DataType::U16)
-    })
+    let scaled = Point::new(with(fields(DataType::U16), |it| {
+        it.scale = Some(scale_from(ScaleKind::Multiplier, DataType::F32));
+        it.plausible = Some(Plausible::new(Number::Integer(0), Number::Float(1e9)));
+    }))
     .unwrap();
     for scale_register in [&[][..], &[1], &[1, 2, 3]] {
         assert_eq!(

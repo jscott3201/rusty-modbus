@@ -22,55 +22,51 @@ pub fn fields(data_type: DataType) -> PointFields {
 }
 
 pub fn ordered(data_type: DataType, order: (WordOrder, ByteOrder)) -> PointFields {
-    PointFields {
-        word_order: Some(order.0),
-        byte_order: Some(order.1),
-        ..PointFields::new(DataTable::HoldingRegister, Address(0), data_type)
-    }
+    with(
+        PointFields::new(DataTable::HoldingRegister, Address(0), data_type),
+        |it| {
+            it.word_order = Some(order.0);
+            it.byte_order = Some(order.1);
+        },
+    )
 }
 
 pub fn text(length: u16, order: (WordOrder, ByteOrder)) -> Point {
-    Point::new(PointFields {
-        length: Some(length),
-        ..ordered(DataType::Text, order)
-    })
+    Point::new(with(ordered(DataType::Text, order), |it| {
+        it.length = Some(length)
+    }))
     .unwrap()
 }
 
 pub fn scale_by(factor: f64) -> Scale {
-    Scale {
-        factor,
-        ..Scale::default()
-    }
+    with(Scale::new(), |it| it.factor = factor)
 }
 
 pub fn scale_from(kind: ScaleKind, data_type: DataType) -> Scale {
-    Scale {
-        from_register: Some(ScaleRegister {
+    with(Scale::new(), |it| {
+        it.from_register = Some(ScaleRegister::new(
             kind,
-            table: DataTable::HoldingRegister,
-            address: Address(100),
+            DataTable::HoldingRegister,
+            Address(100),
             data_type,
-            word_order: WordOrder::HighWordFirst,
-            byte_order: ByteOrder::HighByteFirst,
-            not_available: None,
-        }),
-        ..Scale::default()
-    }
+            WordOrder::HighWordFirst,
+            ByteOrder::HighByteFirst,
+        ))
+    })
 }
 
 pub fn integers(low: i128, high: i128) -> Plausible {
-    Plausible {
-        low: Number::Integer(low),
-        high: Number::Integer(high),
-    }
+    Plausible::new(Number::Integer(low), Number::Integer(high))
 }
 
 pub fn floats(low: f64, high: f64) -> Plausible {
-    Plausible {
-        low: Number::Float(low),
-        high: Number::Float(high),
-    }
+    Plausible::new(Number::Float(low), Number::Float(high))
+}
+
+/// A description with some fields changed.
+pub fn with<T>(mut description: T, change: impl FnOnce(&mut T)) -> T {
+    change(&mut description);
+    description
 }
 
 /// Decodes a point that has no scale register and is not text.

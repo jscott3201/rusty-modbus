@@ -3,7 +3,7 @@
 use core::cmp::Ordering;
 use core::ops::RangeInclusive;
 
-use rusty_modbus_types::{Address, DataTable};
+use rusty_modbus_types::{Address, DataTable, MAX_READ_REGISTERS};
 
 use crate::error::PointError;
 use crate::number::Number;
@@ -116,20 +116,17 @@ pub enum ByteOrder {
     derive(serde::Serialize, serde::Deserialize),
     serde(rename_all = "snake_case")
 )]
+#[non_exhaustive]
 pub enum ScaleKind {
     /// Multiply by ten to that power, which is an integer from -10 to 10.
     PowerOfTen,
-    /// Multiply by that number.
+    /// Multiply by that number, which is not 0.
     Multiplier,
 }
 
 /// A second register to scale by: `from_register` in a [`Scale`].
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(deny_unknown_fields)
-)]
+#[non_exhaustive]
 pub struct ScaleRegister {
     /// What its number means.
     pub kind: ScaleKind,
@@ -144,31 +141,48 @@ pub struct ScaleRegister {
     /// Which byte of each register comes first.
     pub byte_order: ByteOrder,
     /// The raw number that the device sends when it has no value.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub not_available: Option<Number>,
 }
 
+impl ScaleRegister {
+    /// A scale register without a `not_available`.
+    #[must_use]
+    pub const fn new(
+        kind: ScaleKind,
+        table: DataTable,
+        address: Address,
+        data_type: DataType,
+        word_order: WordOrder,
+        byte_order: ByteOrder,
+    ) -> Self {
+        Self {
+            kind,
+            table,
+            address,
+            data_type,
+            word_order,
+            byte_order,
+            not_available: None,
+        }
+    }
+}
+
 /// How a raw number becomes a value: `raw * factor * from_register + offset`.
-///
-/// The default changes nothing except that the value becomes a float.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(default, deny_unknown_fields)
-)]
+#[non_exhaustive]
 pub struct Scale {
     /// 1 unless given. Not 0.
     pub factor: f64,
     /// 0 unless given.
     pub offset: f64,
     /// A second register to multiply by.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub from_register: Option<ScaleRegister>,
 }
 
-impl Default for Scale {
-    fn default() -> Self {
+impl Scale {
+    /// A scale that changes nothing, except that the value becomes a float.
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             factor: 1.0,
             offset: 0.0,
@@ -177,13 +191,15 @@ impl Default for Scale {
     }
 }
 
+impl Default for Scale {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The believable values. Both bounds are included.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(deny_unknown_fields)
-)]
+#[non_exhaustive]
 pub struct Plausible {
     /// The lowest believable value.
     pub low: Number,
@@ -191,16 +207,19 @@ pub struct Plausible {
     pub high: Number,
 }
 
+impl Plausible {
+    /// Both bounds.
+    #[must_use]
+    pub const fn new(low: Number, high: Number) -> Self {
+        Self { low, high }
+    }
+}
+
 /// The fields of a point, not yet checked. [`Point::new`] checks them.
 ///
-/// With struct update syntax over [`PointFields::new`], code states only the fields
-/// that apply, and still builds when a later release adds a field.
+/// Start from [`PointFields::new`] and set the other fields that apply.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(deny_unknown_fields)
-)]
+#[non_exhaustive]
 pub struct PointFields {
     /// The table that holds the point.
     pub table: DataTable,
@@ -208,27 +227,20 @@ pub struct PointFields {
     pub address: Address,
     /// The type of the raw number.
     pub data_type: DataType,
-    /// Registers held by a text, and required there.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    /// Registers held by a text, 1 to 125. Required there.
     pub length: Option<u16>,
     /// Which register comes first. Required in a register table.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub word_order: Option<WordOrder>,
     /// Which byte of each register comes first. Required in a register table.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub byte_order: Option<ByteOrder>,
     /// The bits of the raw number that belong to this point: one run of adjacent
     /// bits. Required for a `bit` in a register table.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub mask: Option<u64>,
     /// How the raw number becomes a value.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub scale: Option<Scale>,
     /// The believable values.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub plausible: Option<Plausible>,
     /// The raw number that the device sends when it has no value.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub not_available: Option<Number>,
 }
 
@@ -268,7 +280,11 @@ impl Point {
         check_fields_apply(&fields)?;
 
         let point = Self(fields);
-        if point.count() == 0 {
+        // One request cannot read a longer text.
+        if fields
+            .length
+            .is_some_and(|length| !(1..=MAX_READ_REGISTERS).contains(&length))
+        {
             return Err(PointError::OutOfRange("length"));
         }
         check_address(fields.address, point.count(), "address")?;
