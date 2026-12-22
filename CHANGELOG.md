@@ -89,6 +89,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   but the transport still works. It names the request that failed.
 - **Breaking:** `TransportError`, `FrameError`, `RtuConfigError` and `RtuSerialFormat` are
   `#[non_exhaustive]`, so a match on them needs a wildcard arm.
+- **Breaking:** `RtuUnitIdRole::ResponderSource` is gone. A client takes answers only from
+  the unit that it asked.
 - Sending on a serial port returns when the last byte has left, as worked out from the baud
   rate and the character format. It used to flush the port, which blocked the thread on
   Unix and did nothing on Windows. A USB adapter may hold the bytes longer than that.

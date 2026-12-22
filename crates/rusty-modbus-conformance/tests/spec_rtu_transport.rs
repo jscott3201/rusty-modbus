@@ -45,19 +45,12 @@ fn a_baud_rate_of_zero_is_refused() {
 // ── Unit identifiers (serial guide V1.02, §2.2) ────────────────────
 
 #[test]
-fn unit_id_roles_enforce_serial_address_classes() {
+fn a_request_can_go_to_units_0_to_247() {
     for unit_id in [0, 1, 247] {
         assert_eq!(RtuUnitIdRole::ClientDestination.validate(unit_id), Ok(()));
     }
     for unit_id in [248, 255] {
         assert!(RtuUnitIdRole::ClientDestination.validate(unit_id).is_err());
-    }
-
-    for unit_id in [1, 247] {
-        assert_eq!(RtuUnitIdRole::ResponderSource.validate(unit_id), Ok(()));
-    }
-    for unit_id in [0, 248, 255] {
-        assert!(RtuUnitIdRole::ResponderSource.validate(unit_id).is_err());
     }
 }
 
