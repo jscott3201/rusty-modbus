@@ -7,7 +7,20 @@ TCP-to-RTU-over-TCP gatewaying, connection pooling, simulation, packaging, bench
 and a diagnostic CLI.
 
 [![CI](https://github.com/jscott3201/rusty-modbus/actions/workflows/ci.yml/badge.svg)](https://github.com/jscott3201/rusty-modbus/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
+> [!WARNING]
+> **The RTU client and the gateway are not ready for live equipment.** Use them
+> on a test bench only.
+>
+> - After a timeout, an RTU client can return the late answer as the result of
+>   the next request. This affects serial and RTU-over-TCP.
+> - A serial response that arrives in pieces or with a bad CRC ends the client's
+>   connection.
+> - The gateway opens a connection for each request, so requests can overlap on
+>   one RTU line.
+>
+> Modbus TCP matches each response to its request and does not have these faults.
 
 ## Conformance scope
 
@@ -41,7 +54,7 @@ state or imply Modbus Organization conformance testing or certification.
 
 ```toml
 [dependencies]
-rusty-modbus = "0.1"
+rusty-modbus = "0.2"
 tokio = { version = "1", features = ["full"] }
 ```
 
@@ -359,4 +372,7 @@ Minimum Rust version: 1.100 (pinned in `rust-toolchain.toml`)
 
 ## License
 
-MIT
+Licensed under either of these, at your option:
+
+- [MIT license](LICENSE-MIT)
+- [Apache License 2.0](LICENSE-APACHE)

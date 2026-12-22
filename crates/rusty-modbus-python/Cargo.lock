@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-client"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "parking_lot",
@@ -583,14 +583,14 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-codec"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "rusty-modbus-types",
 ]
 
 [[package]]
 name = "rusty-modbus-frame"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "rusty-modbus-codec",
@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-python"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "pyo3",
@@ -618,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-server"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "parking_lot",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-tcp"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-tls"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -669,7 +669,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-types"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "zerocopy",
 ]

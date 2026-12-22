@@ -351,7 +351,7 @@ Enable the opt-in `client` feature to consume a checked-out raw TCP lease as a
 high-level client:
 
 ```toml
-rusty-modbus-pool = { version = "0.1.1", features = ["client"] }
+rusty-modbus-pool = { version = "0.2.0", features = ["client"] }
 ```
 
 ```rust,no_run
@@ -468,4 +468,5 @@ and TCP-013 remains open.
 
 ## License
 
-Licensed under the [MIT license](LICENSE). MSRV: Rust 1.100.
+Licensed under either the [MIT license](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option. MSRV: Rust 1.100.

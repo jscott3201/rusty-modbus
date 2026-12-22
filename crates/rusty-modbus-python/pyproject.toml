@@ -4,9 +4,10 @@ build-backend = "maturin"
 
 [project]
 name = "rusty_modbus"
-version = "0.1.1"
+version = "0.2.0"
 requires-python = ">=3.14"
-license = "MIT"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",

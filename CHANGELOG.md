@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0]
+
 ### Added
 
 - Added opt-in Rust `TlsModbusServer`: bounded sequential identity-only mTLS
@@ -31,6 +33,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Added the `rusty-modbus-sim <CONFIG>` executable. It reports the actual bound
   address and Unit Identifier on stdout, serves until SIGINT/SIGTERM on Unix or
   Ctrl-C elsewhere, and waits for the existing bounded server stop path.
+- Added an explicit framing policy for RTU-over-TCP, `RtuOverTcpFramingPolicy`.
+  The default keeps the previous CRC scan. `FunctionAwareStrict` works out where
+  a frame ends from its function code.
+- Added pooled client sessions. `into_reusable_client` returns a connection to
+  the pool only after a clean shutdown with no request in doubt, and
+  `into_retiring_client` always closes it.
+  `ModbusClient::session_reuse_verdict()` reports the verdict.
+- Added `ConnectionPool::get_with_acquisition_timeout`, which waits a bounded
+  time for capacity. `get` still fails at once when the pool is full.
+- Added `PooledConnection::invalidate` and `LeaseInvalidationReason`, so a caller
+  can retire a connection it no longer trusts.
+- Added `ConnectionPool::metrics()` and `ConnectionPool::shutdown_and_wait()`.
+- Added two pool options for priority devices, both off by default:
+  `PoolConfig::priority_replenishment` keeps one idle connection ready, and
+  `PriorityDevice::probe` checks idle connections with an FC01 to FC04 read.
 
 ### Changed
 
@@ -41,10 +58,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `DecodeError::InvalidRegisterDataLength` /
   `EncodeError::InvalidRegisterDataLength`. Exhaustive Rust matches on these
   error enums must handle the new variants.
+- Added `ClientError::UnexpectedFileRecordSubResponseCount` for FC14 responses
+  with the wrong number of groups. Exhaustive matches must handle it.
+- A raw pooled connection is now closed when it is dropped, instead of returning
+  to the pool. Use `into_reusable_client` to reuse connections.
+- `RouteEntry`, `PoolConfig` and `PriorityDevice` have new public fields, so code
+  that builds them field by field must set those too. `RouteEntry::new` builds a
+  route with the default framing policy.
 - Simulator YAML now rejects unknown or duplicate fields, unsupported update
   modes and faults, invalid direct TCP Unit Identifiers and listen addresses,
   noncanonical static bounds, zero or overflowing blocks, excess initial
   values, and same-table overlaps before runtime state is created.
+- The licence is now `MIT OR Apache-2.0`. Earlier releases were MIT only.
 - The minimum supported Rust version is now 1.100.
 - TLS handshakes now prefer P-384 over X25519 for key exchange, which is the
   default from `rustls` 0.23.48. Handshakes use more CPU time, and a peer that
@@ -88,6 +113,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - FC 0x16 and FC 0x17 now execute through one atomic store callback. The built-in
   `InMemoryStore` holds one write guard across each compound operation, including
   the FC 0x17 post-write read.
+- RTU clients no longer send a broadcast while another request is in flight.
+  Device Identification reads to Unit Identifier 0 are rejected before sending.
+- Cancelling a pool acquisition, or a failed connection attempt, no longer leaks
+  capacity. Pre-connected priority connections now count against their limit.
+- The pool closes an idle TCP connection that has unread data, was closed by the
+  peer or has a socket error, instead of handing it out.
 
 ### Security
 
@@ -191,6 +222,7 @@ stack for Rust.
 - `#![forbid(unsafe_code)]` on all Rust crates (except the PyO3 bindings, where
   the macros generate `unsafe` internally).
 
-[Unreleased]: https://github.com/jscott3201/rusty-modbus/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/jscott3201/rusty-modbus/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jscott3201/rusty-modbus/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/jscott3201/rusty-modbus/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jscott3201/rusty-modbus/releases/tag/v0.1.0
