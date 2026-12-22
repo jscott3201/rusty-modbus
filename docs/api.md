@@ -21,7 +21,7 @@ deviations and evidence gaps.
 
 ## Rust Crates
 
-The Rust workspace uses edition 2024 with MSRV 1.95. The root facade crate is
+The Rust workspace uses edition 2024 with MSRV 1.100. The root facade crate is
 `rusty-modbus`; lower-level crates are also publishable so users can depend on a
 smaller API when they only need codec, transport, server, or simulator pieces.
 

@@ -14,10 +14,7 @@ rusty-modbus-rtu = { path = "../crates/rusty-modbus-rtu" }
 rusty-modbus-tls = { path = "../crates/rusty-modbus-tls" }
 rusty-modbus-client = { path = "../crates/rusty-modbus-client" }
 rusty-modbus-server = { path = "../crates/rusty-modbus-server" }
-rusty-modbus-sim = { path = "../crates/rusty-modbus-sim" }
-rusty-modbus-pool = { path = "../crates/rusty-modbus-pool", features = ["client"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "net"] }
-criterion = { version = "0.8", features = ["async_tokio"] }
 bytes = "1"
 hdrhistogram = "7"
 clap = { version = "4", features = ["derive"] }
@@ -28,6 +25,10 @@ rcgen = "0.14"
 tempfile = "3"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tokio-util = { version = "0.7", features = ["codec"] }
+
+[dev-dependencies]
+rusty-modbus-pool = { path = "../crates/rusty-modbus-pool", features = ["client"] }
+criterion = { version = "0.8", features = ["async_tokio"] }
 
 [[bin]]
 name = "stress-test"

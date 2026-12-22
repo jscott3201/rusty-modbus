@@ -34,4 +34,4 @@ See [ADR 0010](../../docs/adr/0010-identity-only-tls-server.md).
 
 ## License
 
-Licensed under the [MIT license](LICENSE). MSRV: Rust 1.95.
+Licensed under the [MIT license](LICENSE). MSRV: Rust 1.100.

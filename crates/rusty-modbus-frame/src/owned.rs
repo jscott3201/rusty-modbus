@@ -185,7 +185,9 @@ impl OwnedReadHoldingRegistersResponse {
     /// Returns an iterator over all register values.
     pub fn registers(&self) -> impl Iterator<Item = u16> + '_ {
         self.register_data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
     }
 
@@ -241,7 +243,9 @@ impl OwnedReadInputRegistersResponse {
     /// Returns an iterator over all register values.
     pub fn registers(&self) -> impl Iterator<Item = u16> + '_ {
         self.register_data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
     }
 
@@ -301,7 +305,9 @@ impl OwnedReadWriteMultipleRegistersResponse {
     /// Returns an iterator over all register values.
     pub fn registers(&self) -> impl Iterator<Item = u16> + '_ {
         self.register_data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
     }
 

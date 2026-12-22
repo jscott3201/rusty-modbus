@@ -637,7 +637,7 @@ async fn handle_read_file_record<S: DataStore>(
     let mut response = Vec::with_capacity(MAX_PDU_SIZE);
     response.push(FunctionCode::ReadFileRecord.code());
     response.push(0);
-    for chunk in subs.chunks_exact(7) {
+    for chunk in subs.as_chunks::<7>().0 {
         if chunk[0] != 6 {
             // Reference type must be 6 (Figure 24 groups this under 0x02).
             return encode_exception(

@@ -17,4 +17,4 @@ field. Broadcast forwarding remains send-only and encoding is policy-independent
 
 ## License
 
-Licensed under the [MIT license](LICENSE). MSRV: Rust 1.95.
+Licensed under the [MIT license](LICENSE). MSRV: Rust 1.100.

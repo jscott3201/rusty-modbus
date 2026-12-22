@@ -106,7 +106,7 @@ impl ServerMetricsHandle {
     pub(crate) fn record_accept_error(&self) {
         let _ = self
             .accept_errors
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 Some(value.saturating_add(1))
             });
     }

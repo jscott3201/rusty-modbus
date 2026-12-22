@@ -79,7 +79,7 @@ pub(crate) fn unpack_register_values_be(
     }
     for (slot, chunk) in out
         .iter_mut()
-        .zip(value_bytes.chunks_exact(2))
+        .zip(value_bytes.as_chunks::<2>().0)
         .take(quantity)
     {
         *slot = u16::from_be_bytes([chunk[0], chunk[1]]);
@@ -137,7 +137,12 @@ pub(crate) fn pack_registers_be(registers: &[u16], out: &mut [u8]) -> Result<(),
     if out.len() < byte_count {
         return Err(ExceptionCode::IllegalDataValue);
     }
-    for (chunk, &value) in out[..byte_count].chunks_exact_mut(2).zip(registers) {
+    for (chunk, &value) in out[..byte_count]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(registers)
+    {
         chunk.copy_from_slice(&value.to_be_bytes());
     }
     Ok(())
@@ -540,7 +545,9 @@ pub trait DataStore: Send + Sync {
                 return Err(ExceptionCode::IllegalDataValue);
             }
             let values: Vec<u16> = value_bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
                 .collect();
             self.write_file_record(file_number, record_number, &values)

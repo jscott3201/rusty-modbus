@@ -318,6 +318,10 @@ fn check_setup_file_record(file_number: u16, record_number: u16) -> Result<(), S
     Ok(())
 }
 
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "each call must run when its future is awaited, not when the future is made"
+)]
 impl DataStore for InMemoryStore {
     async fn read_coils(
         &self,
@@ -437,7 +441,7 @@ impl DataStore for InMemoryStore {
         let start = address as usize;
         for (slot, chunk) in regs[start..start + quantity]
             .iter_mut()
-            .zip(value_bytes.chunks_exact(2))
+            .zip(value_bytes.as_chunks::<2>().0)
         {
             *slot = u16::from_be_bytes([chunk[0], chunk[1]]);
         }
@@ -476,7 +480,7 @@ impl DataStore for InMemoryStore {
         let write_start = usize::from(write_address);
         for (slot, chunk) in regs[write_start..write_start + write_count]
             .iter_mut()
-            .zip(write_values.chunks_exact(2))
+            .zip(write_values.as_chunks::<2>().0)
         {
             *slot = u16::from_be_bytes([chunk[0], chunk[1]]);
         }
@@ -610,7 +614,10 @@ impl DataStore for InMemoryStore {
         if end > file.len() {
             file.resize(end, 0);
         }
-        for (slot, chunk) in file[start..end].iter_mut().zip(value_bytes.chunks_exact(2)) {
+        for (slot, chunk) in file[start..end]
+            .iter_mut()
+            .zip(value_bytes.as_chunks::<2>().0)
+        {
             *slot = u16::from_be_bytes([chunk[0], chunk[1]]);
         }
         Ok(())
