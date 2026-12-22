@@ -90,7 +90,7 @@ PyO3 0.30 + maturin crate providing `rusty_modbus` Python package. Excluded from
 
 ### Facade Crate Feature Flags
 
-`rusty-modbus` re-exports subcrates behind feature flags. `tcp` is the only default. `full` enables everything. When adding a new subcrate, it must be wired into the facade's `Cargo.toml` features and conditionally re-exported.
+`rusty-modbus` re-exports subcrates behind feature flags. `tcp` is the only default. `full` enables everything except `serde`. When adding a new subcrate, it must be wired into the facade's `Cargo.toml` features and conditionally re-exported.
 
 ## CI Pipeline
 
