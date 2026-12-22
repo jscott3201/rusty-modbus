@@ -4,8 +4,7 @@ use std::io;
 
 use rusty_modbus_codec::DecodeError;
 use rusty_modbus_core::mbap::MbapError;
-use rusty_modbus_core::rtu::length::LengthError;
-use rusty_modbus_core::rtu::{AduError, EncodeError};
+use rusty_modbus_core::rtu::{AduError, EncodeError, LengthError};
 use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN};
 
 /// Errors that can occur during frame-level decode/encode.
@@ -146,12 +145,14 @@ impl From<EncodeError> for FrameError {
 impl From<LengthError> for FrameError {
     fn from(error: LengthError) -> Self {
         match error {
-            LengthError::Indeterminate { function_code } => {
+            LengthError::Unknown { function_code } => {
                 Self::IndeterminateRtuOverTcpFrameLength { function_code }
             }
-            LengthError::InvalidLength { length, maximum } => {
-                Self::InvalidRtuOverTcpFrameLength { length, maximum }
-            }
+            LengthError::TooLong { length } => Self::InvalidRtuOverTcpFrameLength {
+                length,
+                maximum: MAX_PDU_SIZE,
+            },
+            other => unlisted(other),
         }
     }
 }

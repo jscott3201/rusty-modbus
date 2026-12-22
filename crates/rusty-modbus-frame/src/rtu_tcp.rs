@@ -28,8 +28,7 @@
 //! - FC 0x18: request `P=3`, response `P=3+u16_byte_count`.
 //! - FC 0x2B / MEI 0x0E: request `P=4`; response starts at `P=7` and adds
 //!   `2+object_value_length` for each declared object.
-//! - Exception responses use `P=2` when their base function is one of the
-//!   standard functions supported above.
+//! - Exception responses use `P=2`.
 //!
 //! Custom/reserved functions, exception-marked requests, other MEI types, and
 //! any derived `P>253` are terminal strict errors. This grammar determines
@@ -38,7 +37,6 @@
 use bytes::BytesMut;
 use rusty_modbus_core::crc::crc16_update;
 use rusty_modbus_core::rtu;
-use rusty_modbus_core::rtu::length::{Direction, strict_pdu_length};
 use rusty_modbus_types::MAX_RTU_ADU_SIZE;
 use tokio_util::codec::{Decoder, Encoder};
 
@@ -188,25 +186,13 @@ fn decode_strict(
     src: &mut BytesMut,
     direction: RtuOverTcpDirection,
 ) -> Result<Option<Frame>, FrameError> {
-    if src.len() < 2 {
-        return Ok(None);
-    }
-
-    let direction = match direction {
-        RtuOverTcpDirection::Request => Direction::Request,
-        RtuOverTcpDirection::Response => Direction::Response,
+    let length = match direction {
+        RtuOverTcpDirection::Request => rtu::request_length(src)?,
+        RtuOverTcpDirection::Response => rtu::response_length(src, None)?,
     };
-    let Some(pdu_len) = strict_pdu_length(src, direction)? else {
-        if src.len() >= MAX_RTU_ADU_SIZE {
-            return Err(FrameError::Truncated);
-        }
+    let Some(adu_len) = length.filter(|&len| len <= src.len()) else {
         return Ok(None);
     };
-    let adu_len = pdu_len + 3;
-
-    if src.len() < adu_len {
-        return Ok(None);
-    }
 
     rtu::check_frame(&src[..adu_len])?;
     Ok(Some(split_frame(src, adu_len)))
@@ -479,25 +465,8 @@ mod tests {
     }
 
     #[test]
-    fn strict_rejects_custom_exception_while_compatibility_accepts_it() {
-        let raw = make_rtu_frame(1, &[0xE5, 2]);
-        let mut strict_source = BytesMut::from(&raw[..]);
-
-        assert!(matches!(
-            strict(RtuOverTcpDirection::Response).decode(&mut strict_source),
-            Err(FrameError::IndeterminateRtuOverTcpFrameLength {
-                function_code: 0xE5
-            })
-        ));
-        assert_eq!(&strict_source[..], &raw);
-
-        let mut compatibility_source = BytesMut::from(&raw[..]);
-        let frame = RtuOverTcpCodec
-            .decode(&mut compatibility_source)
-            .unwrap()
-            .unwrap();
-        assert_eq!(&frame.pdu[..], &[0xE5, 2]);
-        assert!(compatibility_source.is_empty());
+    fn an_exception_to_a_custom_function_has_a_boundary() {
+        assert_strict_decodes(RtuOverTcpDirection::Response, &[0xE5, 2]);
     }
 
     #[test]

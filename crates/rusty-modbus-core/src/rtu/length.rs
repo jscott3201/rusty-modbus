@@ -1,178 +1,542 @@
-//! Length rules for RTU frames on a byte stream.
+//! The expected length of a frame, for a host that cannot measure silence.
 
-use rusty_modbus_types::MAX_PDU_SIZE;
+use core::fmt;
 
-/// Direction of incoming frames.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Direction {
-    /// Incoming frames are requests.
-    Request,
-    /// Incoming frames are responses.
-    Response,
+use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN};
+
+const EXCEPTION_BIT: u8 = 0x80;
+/// Unit identifier, function code, exception code and CRC.
+const EXCEPTION_ADU_SIZE: usize = 5;
+
+const DIAGNOSTICS: u8 = 0x08;
+const RETURN_QUERY_DATA: [u8; 2] = [0x00, 0x00];
+
+const ENCAPSULATED_INTERFACE: u8 = 0x2B;
+const DEVICE_IDENTIFICATION: u8 = 0x0E;
+
+/// Where a PDU says how long it is.
+///
+/// Sizes and positions count the bytes after the function code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LengthRule {
+    /// Always this many bytes.
+    Fixed(u8),
+    /// The byte at `at` is the number of bytes after it.
+    CountU8 {
+        /// The position of the count.
+        at: u8,
+    },
+    /// The two bytes at `at`, high byte first, are the number of bytes after them.
+    CountU16 {
+        /// The position of the first byte of the count.
+        at: u8,
+    },
 }
 
-/// Why no frame length can be derived.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LengthError {
-    /// No frame length can be derived for the function form.
-    Indeterminate {
-        /// Function code whose request or response grammar is not length-derivable.
-        function_code: u8,
-    },
-    /// The declared frame shape exceeds the RTU PDU bound.
-    InvalidLength {
-        /// PDU length implied by the frame's count fields.
-        length: usize,
-        /// Maximum legal PDU length.
-        maximum: usize,
-    },
+impl LengthRule {
+    /// The size of the frame whose PDU has `data` after the function code, or `None`
+    /// if the count has not arrived.
+    fn adu_size(self, data: &[u8]) -> Result<Option<usize>, LengthError> {
+        let (before, count) = match self {
+            Self::Fixed(size) => (usize::from(size), Some(0)),
+            Self::CountU8 { at } => {
+                let at = usize::from(at);
+                (at + 1, data.get(at).copied().map(usize::from))
+            }
+            Self::CountU16 { at } => {
+                let at = usize::from(at);
+                let count = data.get(at..).and_then(<[u8]>::first_chunk);
+                (at + 2, count.map(|&c| usize::from(u16::from_be_bytes(c))))
+            }
+        };
+        // Even with a count of zero this must fit, so check it before waiting.
+        let least = adu_size(1 + before)?;
+        match count {
+            Some(0) => Ok(Some(least)),
+            Some(count) => adu_size(1 + before + count).map(Some),
+            None => Ok(None),
+        }
+    }
 }
 
-/// Derive the PDU length of the frame at the start of `src`, which holds at
-/// least two bytes. `Ok(None)` means that more bytes are needed.
+/// The request whose answer is due.
+#[derive(Debug, Clone, Copy)]
+pub struct PendingRequest<'a> {
+    /// The unit that the request went to.
+    pub unit_id: u8,
+    /// The function code and data of the request.
+    pub pdu: &'a [u8],
+    /// The length of the answer, for a custom function or a type of FC 0x2B other
+    /// than 0x0E. It is not used for any other function, because the protocol gives
+    /// the length of those.
+    pub answer_length: Option<LengthRule>,
+}
+
+/// Finds the size of the request frame at the start of `input`, CRC included.
+///
+/// `Ok(None)` means that the bytes so far do not tell. More are needed, and it never
+/// happens with 256 bytes or more. A size is from 4 to 256. It says nothing about
+/// the values in the frame, so check the CRC of that many bytes next.
 ///
 /// # Errors
 ///
-/// Returns [`LengthError`] when the function has no known length or the length
-/// exceeds the PDU bound.
+/// Returns [`LengthError`] when no length can be found. The end of the frame is then
+/// unknown.
+pub fn request_length(input: &[u8]) -> Result<Option<usize>, LengthError> {
+    let [_, function_code, data @ ..] = input else {
+        return Ok(None);
+    };
+    let rule = match *function_code {
+        0x01..=0x06 => LengthRule::Fixed(4),
+        0x07 | 0x0B | 0x0C | 0x11 => LengthRule::Fixed(0),
+        DIAGNOSTICS => return diagnostics_length(data, None),
+        0x0F | 0x10 => LengthRule::CountU8 { at: 4 },
+        0x14 | 0x15 => LengthRule::CountU8 { at: 0 },
+        0x16 => LengthRule::Fixed(6),
+        0x17 => LengthRule::CountU8 { at: 8 },
+        0x18 => LengthRule::Fixed(2),
+        ENCAPSULATED_INTERFACE => match data.first() {
+            None => return Ok(None),
+            Some(&DEVICE_IDENTIFICATION) => LengthRule::Fixed(3),
+            Some(_) => return Err(unknown(ENCAPSULATED_INTERFACE)),
+        },
+        other => return Err(unknown(other)),
+    };
+    rule.adu_size(data)
+}
+
+/// Finds the size of the response frame at the start of `input`, CRC included.
 ///
-/// # Panics
+/// `pending` is used only if the frame has its unit and function. The answer to FC
+/// 0x08 sub-function 0x0000 repeats the request, and a custom function has the length
+/// that the caller states, so neither has a length without it.
 ///
-/// Panics when `src` holds fewer than two bytes.
-pub fn strict_pdu_length(src: &[u8], direction: Direction) -> Result<Option<usize>, LengthError> {
-    let function_code = src[1];
-    if function_code & 0x80 != 0 {
-        return match direction {
-            Direction::Response if strict_supports_standard_base_function(function_code & 0x7F) => {
-                Ok(Some(2))
+/// The result is that of [`request_length`].
+///
+/// # Errors
+///
+/// Returns [`LengthError`] when no length can be found. The end of the frame is then
+/// unknown.
+pub fn response_length(
+    input: &[u8],
+    pending: Option<&PendingRequest<'_>>,
+) -> Result<Option<usize>, LengthError> {
+    let [unit_id, function_code, data @ ..] = input else {
+        return Ok(None);
+    };
+    if function_code & EXCEPTION_BIT != 0 {
+        return Ok(Some(EXCEPTION_ADU_SIZE));
+    }
+    let pending = pending.filter(|request| {
+        request.unit_id == *unit_id && request.pdu.first() == Some(function_code)
+    });
+
+    let rule = match *function_code {
+        0x01..=0x04 | 0x0C | 0x11 | 0x14 | 0x15 | 0x17 => LengthRule::CountU8 { at: 0 },
+        0x05 | 0x06 | 0x0B | 0x0F | 0x10 => LengthRule::Fixed(4),
+        0x07 => LengthRule::Fixed(1),
+        DIAGNOSTICS => return diagnostics_length(data, pending),
+        0x16 => LengthRule::Fixed(6),
+        0x18 => LengthRule::CountU16 { at: 0 },
+        ENCAPSULATED_INTERFACE => match data.first() {
+            None => return Ok(None),
+            Some(&DEVICE_IDENTIFICATION) => return device_identification_length(data),
+            // The type is the byte after the function code in the request as well.
+            interface_type => pending
+                .filter(|request| request.pdu.get(1) == interface_type)
+                .and_then(|request| request.answer_length)
+                .ok_or(unknown(ENCAPSULATED_INTERFACE))?,
+        },
+        other => pending
+            .and_then(|request| request.answer_length)
+            .ok_or(unknown(other))?,
+    };
+    rule.adu_size(data)
+}
+
+/// A standard sub-function carries one data word both ways, with two exceptions.
+/// 0x0000 carries any data and is answered with the same. 0x0004 has no answer.
+fn diagnostics_length(
+    data: &[u8],
+    pending: Option<&PendingRequest<'_>>,
+) -> Result<Option<usize>, LengthError> {
+    let Some(sub_function) = data.first_chunk::<2>() else {
+        return Ok(None);
+    };
+    match u16::from_be_bytes(*sub_function) {
+        0x0001..=0x0003 | 0x000A..=0x0012 | 0x0014 => LengthRule::Fixed(4).adu_size(data),
+        0x0000 => match pending {
+            Some(request) if request.pdu.get(1..3) == Some(&RETURN_QUERY_DATA) => {
+                adu_size(request.pdu.len()).map(Some)
             }
-            Direction::Request | Direction::Response => Err(indeterminate(function_code)),
-        };
-    }
-
-    match (function_code, direction) {
-        (0x01..=0x04, Direction::Request)
-        | (0x05 | 0x06, _)
-        | (0x0B | 0x0F | 0x10, Direction::Response) => Ok(Some(5)),
-        (0x01..=0x04 | 0x0C | 0x11 | 0x17, Direction::Response) | (0x14 | 0x15, _) => {
-            pdu_length_from_u8_count(src, 2, 2)
-        }
-        (0x07 | 0x0B | 0x0C | 0x11, Direction::Request) => Ok(Some(1)),
-        (0x07, Direction::Response) => Ok(Some(2)),
-        (0x08, _) => diagnostic_pdu_length(src),
-        (0x0F | 0x10, Direction::Request) => pdu_length_from_u8_count(src, 6, 6),
-        (0x16, _) => Ok(Some(7)),
-        (0x17, Direction::Request) => pdu_length_from_u8_count(src, 10, 10),
-        (0x18, Direction::Request) => Ok(Some(3)),
-        (0x18, Direction::Response) => pdu_length_from_u16_count(src, 3, 2),
-        (0x2B, Direction::Request) => mei_request_pdu_length(src),
-        (0x2B, Direction::Response) => mei_response_pdu_length(src),
-        _ => Err(indeterminate(function_code)),
+            _ => Err(unknown(DIAGNOSTICS)),
+        },
+        _ => Err(unknown(DIAGNOSTICS)),
     }
 }
 
-const fn strict_supports_standard_base_function(function_code: u8) -> bool {
-    matches!(
-        function_code,
-        0x01..=0x08
-            | 0x0B
-            | 0x0C
-            | 0x0F..=0x11
-            | 0x14..=0x18
-            | 0x2B
-    )
-}
+/// FC 0x2B type 0x0E: a list of objects, each with a length of its own.
+fn device_identification_length(data: &[u8]) -> Result<Option<usize>, LengthError> {
+    /// Type, access code, conformity level, two bytes that tell what follows, and the
+    /// number of objects.
+    const HEADER_SIZE: usize = 6;
 
-fn pdu_length_from_u8_count(
-    src: &[u8],
-    base_pdu_len: usize,
-    count_adu_index: usize,
-) -> Result<Option<usize>, LengthError> {
-    let Some(&count) = src.get(count_adu_index) else {
+    let Some(&object_count) = data.get(HEADER_SIZE - 1) else {
         return Ok(None);
     };
-    let length = base_pdu_len + usize::from(count);
-    validate_strict_pdu_length(length)?;
-    Ok(Some(length))
-}
+    // Each object has an identifier and a length, even if it has no value.
+    adu_size(1 + HEADER_SIZE + 2 * usize::from(object_count))?;
 
-fn pdu_length_from_u16_count(
-    src: &[u8],
-    base_pdu_len: usize,
-    count_adu_index: usize,
-) -> Result<Option<usize>, LengthError> {
-    let Some(bytes) = src.get(count_adu_index..count_adu_index + 2) else {
-        return Ok(None);
-    };
-    let count = usize::from(u16::from_be_bytes([bytes[0], bytes[1]]));
-    let length = base_pdu_len + count;
-    validate_strict_pdu_length(length)?;
-    Ok(Some(length))
-}
-
-fn diagnostic_pdu_length(src: &[u8]) -> Result<Option<usize>, LengthError> {
-    let Some(bytes) = src.get(2..4) else {
-        return Ok(None);
-    };
-    let sub_function = u16::from_be_bytes([bytes[0], bytes[1]]);
-
-    // Return Query Data (0x0000) is variable. Force Listen Only Mode (0x0004)
-    // has no normal response. Every other sub-function represented by the
-    // current standard type has exactly one two-byte data word.
-    match sub_function {
-        0x0001..=0x0003 | 0x000A..=0x0012 | 0x0014 => Ok(Some(5)),
-        _ => Err(indeterminate(0x08)),
-    }
-}
-
-fn mei_request_pdu_length(src: &[u8]) -> Result<Option<usize>, LengthError> {
-    let Some(&mei_type) = src.get(2) else {
-        return Ok(None);
-    };
-    if mei_type == 0x0E {
-        Ok(Some(4))
-    } else {
-        Err(indeterminate(0x2B))
-    }
-}
-
-fn mei_response_pdu_length(src: &[u8]) -> Result<Option<usize>, LengthError> {
-    let Some(&mei_type) = src.get(2) else {
-        return Ok(None);
-    };
-    if mei_type != 0x0E {
-        return Err(indeterminate(0x2B));
-    }
-    let Some(&object_count) = src.get(7) else {
-        return Ok(None);
-    };
-
-    let mut pdu_len = 7usize;
-    let minimum = pdu_len + usize::from(object_count) * 2;
-    validate_strict_pdu_length(minimum)?;
-
+    let mut size = HEADER_SIZE;
     for _ in 0..object_count {
-        let object_adu_index = 1 + pdu_len;
-        let Some(header) = src.get(object_adu_index..object_adu_index + 2) else {
+        let Some(&value_size) = data.get(size + 1) else {
             return Ok(None);
         };
-        pdu_len += 2 + usize::from(header[1]);
-        validate_strict_pdu_length(pdu_len)?;
+        size += 2 + usize::from(value_size);
+        adu_size(1 + size)?;
     }
-
-    Ok(Some(pdu_len))
+    adu_size(1 + size).map(Some)
 }
 
-fn validate_strict_pdu_length(length: usize) -> Result<(), LengthError> {
-    if length > MAX_PDU_SIZE {
-        return Err(LengthError::InvalidLength {
-            length,
-            maximum: MAX_PDU_SIZE,
+/// The size of a frame with a PDU of `pdu_size` bytes.
+const fn adu_size(pdu_size: usize) -> Result<usize, LengthError> {
+    if pdu_size > MAX_PDU_SIZE {
+        return Err(LengthError::TooLong { length: pdu_size });
+    }
+    Ok(1 + pdu_size + RTU_CRC_LEN)
+}
+
+const fn unknown(function_code: u8) -> LengthError {
+    LengthError::Unknown { function_code }
+}
+
+/// Why no length can be found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LengthError {
+    /// Nothing gives a length for this function, or for its sub-function or type.
+    Unknown {
+        /// The function code in the frame.
+        function_code: u8,
+    },
+    /// The frame says that its PDU has more than 253 bytes.
+    TooLong {
+        /// The size that the PDU would have at the least.
+        length: usize,
+    },
+}
+
+impl fmt::Display for LengthError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown { function_code } => {
+                write!(f, "no length rule for function code {function_code:#04X}")
+            }
+            Self::TooLong { length } => write!(f, "PDU of {length} bytes is above 253"),
+        }
+    }
+}
+
+impl core::error::Error for LengthError {}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use rusty_modbus_types::MAX_RTU_ADU_SIZE;
+
+    use super::*;
+
+    const UNIT: u8 = 0x11;
+
+    fn pending(pdu: &[u8], answer_length: Option<LengthRule>) -> PendingRequest<'_> {
+        PendingRequest {
+            unit_id: UNIT,
+            pdu,
+            answer_length,
+        }
+    }
+
+    /// A frame with this PDU, and bytes after it that must not matter. The CRC does
+    /// not matter either.
+    fn stream(pdu: &[u8]) -> Vec<u8> {
+        [&[UNIT], pdu, &[0xFF; 300]].concat()
+    }
+
+    /// Checks that `length` finds the end of `pdu` as soon as `known` bytes of it have
+    /// arrived, and asks for more until then.
+    #[track_caller]
+    fn assert_length(
+        pdu: &[u8],
+        known: usize,
+        length: impl Fn(&[u8]) -> Result<Option<usize>, LengthError>,
+    ) {
+        let stream = stream(pdu);
+        for received in 0..stream.len() {
+            let expected = (received > known).then_some(pdu.len() + 3);
+            assert_eq!(
+                length(&stream[..received]),
+                Ok(expected),
+                "{received} bytes of {pdu:02X?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_standard_request_has_a_length() {
+        let forms: &[(&[u8], usize)] = &[
+            (&[0x01, 0, 0, 0, 1], 1),
+            (&[0x02, 0, 0, 0, 1], 1),
+            (&[0x03, 0, 0, 0, 1], 1),
+            (&[0x04, 0, 0, 0, 1], 1),
+            (&[0x05, 0, 0, 0xFF, 0], 1),
+            (&[0x06, 0, 0, 0, 1], 1),
+            (&[0x07], 1),
+            (&[0x08, 0, 1, 0, 0], 3),
+            (&[0x0B], 1),
+            (&[0x0C], 1),
+            (&[0x0F, 0, 0, 0, 8, 1, 0], 6),
+            (&[0x10, 0, 0, 0, 1, 2, 0, 1], 6),
+            (&[0x11], 1),
+            (&[0x14, 3, 0xAA, 0xBB, 0xCC], 2),
+            (&[0x15, 2, 0xAA, 0xBB], 2),
+            (&[0x16, 0, 1, 0xFF, 0, 0, 1], 1),
+            (&[0x17, 0, 0, 0, 1, 0, 2, 0, 1, 2, 0, 3], 10),
+            (&[0x18, 0, 1], 1),
+            (&[0x2B, 0x0E, 1, 0], 2),
+        ];
+        for &(pdu, known) in forms {
+            assert_length(pdu, known, request_length);
+        }
+    }
+
+    #[test]
+    fn every_standard_response_has_a_length_without_the_request() {
+        let forms: &[(&[u8], usize)] = &[
+            (&[0x01, 1, 0], 2),
+            (&[0x02, 1, 0], 2),
+            (&[0x03, 2, 0, 1], 2),
+            (&[0x04, 0], 2),
+            (&[0x05, 0, 0, 0xFF, 0], 1),
+            (&[0x06, 0, 0, 0, 1], 1),
+            (&[0x07, 0], 1),
+            (&[0x08, 0, 2, 0, 0], 3),
+            (&[0x0B, 0, 0, 0, 1], 1),
+            (&[0x0C, 6, 0, 0, 0, 1, 0, 1], 2),
+            (&[0x0F, 0, 0, 0, 8], 1),
+            (&[0x10, 0, 0, 0, 1], 1),
+            (&[0x11, 2, 0xAA, 0xBB], 2),
+            (&[0x14, 2, 0xAA, 0xBB], 2),
+            (&[0x15, 2, 0xAA, 0xBB], 2),
+            (&[0x16, 0, 1, 0xFF, 0, 0, 1], 1),
+            (&[0x17, 2, 0, 1], 2),
+            (&[0x18, 0, 2, 0, 1], 3),
+            (&[0x2B, 0x0E, 1, 1, 0, 0, 0], 7),
+            (&[0x2B, 0x0E, 1, 1, 0, 0, 2, 0, 1, b'a', 1, 1, b'z'], 12),
+        ];
+        for &(pdu, known) in forms {
+            assert_length(pdu, known, |input| response_length(input, None));
+        }
+    }
+
+    #[test]
+    fn every_exception_has_five_bytes() {
+        for function_code in 0x80..=0xFF {
+            let pdu = [function_code, 2];
+            assert_length(&pdu, 1, |input| response_length(input, None));
+            assert_eq!(
+                request_length(&stream(&pdu)),
+                Err(LengthError::Unknown { function_code })
+            );
+        }
+    }
+
+    #[test]
+    fn diagnostics_have_one_data_word_except_for_the_echo() {
+        let one_word = |sub: u16| matches!(sub, 1..=3 | 0x0A..=0x12 | 0x14);
+        for sub_function in 0..=0x20_u16 {
+            let [high, low] = sub_function.to_be_bytes();
+            let input = stream(&[0x08, high, low, 0x12, 0x34]);
+            let expected = if one_word(sub_function) {
+                Ok(Some(8))
+            } else {
+                Err(unknown(0x08))
+            };
+            assert_eq!(request_length(&input), expected, "{sub_function:#06X}");
+            assert_eq!(response_length(&input, None), expected);
+        }
+    }
+
+    #[test]
+    fn the_diagnostic_echo_is_as_long_as_its_request() {
+        for data_size in [0, 1, 2, 7, 250] {
+            let request = [&[0x08, 0, 0][..], &vec![0x5A; data_size]].concat();
+            assert_length(&request, 3, |input| {
+                response_length(input, Some(&pending(&request, None)))
+            });
+        }
+
+        let request = vec![0x08; MAX_PDU_SIZE + 1];
+        let request = [&[0x08, 0, 0], &request[3..]].concat();
+        assert_eq!(
+            response_length(&stream(&request), Some(&pending(&request, None))),
+            Err(LengthError::TooLong { length: 254 })
+        );
+    }
+
+    #[test]
+    fn the_request_counts_only_for_its_unit_function_and_type() {
+        let rule = Some(LengthRule::Fixed(2));
+        let echo = stream(&[0x08, 0, 0, 1, 2]);
+        let custom = stream(&[0x41, 1, 2]);
+        let interface = stream(&[0x2B, 0x0D, 1]);
+
+        assert_eq!(
+            response_length(&custom, Some(&pending(&[0x41], rule))),
+            Ok(Some(6))
+        );
+        assert_eq!(
+            response_length(&interface, Some(&pending(&[0x2B, 0x0D], rule))),
+            Ok(Some(6))
+        );
+
+        let another_unit = |pdu| PendingRequest {
+            unit_id: UNIT + 1,
+            ..pending(pdu, rule)
+        };
+        let cases = [
+            (&echo, another_unit(&[0x08, 0, 0, 1, 2])),
+            (&echo, pending(&[0x08, 0, 1, 1, 2], rule)),
+            (&echo, pending(&[0x08], rule)),
+            (&echo, pending(&[0x41, 0, 0, 1, 2], rule)),
+            (&custom, another_unit(&[0x41])),
+            (&custom, pending(&[0x42], rule)),
+            (&custom, pending(&[], rule)),
+            (&custom, pending(&[0x41], None)),
+            (&interface, another_unit(&[0x2B, 0x0D])),
+            (&interface, pending(&[0x2B, 0x0E], rule)),
+            (&interface, pending(&[0x2B], rule)),
+            (&interface, pending(&[0x2B, 0x0D], None)),
+        ];
+        for (input, request) in cases {
+            assert_eq!(
+                response_length(input, Some(&request)),
+                Err(unknown(input[1])),
+                "{request:02X?}"
+            );
+        }
+        for input in [&echo, &custom, &interface] {
+            assert_eq!(response_length(input, None), Err(unknown(input[1])));
+        }
+    }
+
+    #[test]
+    fn a_custom_answer_has_the_length_that_the_caller_states() {
+        let cases: &[(&[u8], LengthRule, usize)] = &[
+            (&[0x41], LengthRule::Fixed(0), 1),
+            (&[0x41, 9, 9, 9], LengthRule::Fixed(3), 1),
+            (&[0x41, 1, 9], LengthRule::CountU8 { at: 0 }, 2),
+            (&[0x41, 9, 9, 2, 9, 9], LengthRule::CountU8 { at: 2 }, 4),
+            (&[0x41, 0, 1, 9], LengthRule::CountU16 { at: 0 }, 3),
+            (&[0x41, 9, 0, 0], LengthRule::CountU16 { at: 1 }, 4),
+        ];
+        for &(pdu, rule, known) in cases {
+            let request = pending(&[0x41, 7], Some(rule));
+            assert_length(pdu, known, |input| response_length(input, Some(&request)));
+        }
+
+        // An exception ends the wait whatever the rule says.
+        let request = pending(&[0x41], Some(LengthRule::Fixed(9)));
+        assert_length(&[0xC1, 1], 1, |input| {
+            response_length(input, Some(&request))
         });
     }
-    Ok(())
-}
 
-const fn indeterminate(function_code: u8) -> LengthError {
-    LengthError::Indeterminate { function_code }
+    #[test]
+    fn a_rule_for_a_standard_function_is_not_used() {
+        let rule = Some(LengthRule::Fixed(77));
+        for pdu in [
+            &[0x03, 2, 0, 1][..],
+            &[0x08, 0, 1, 0, 0],
+            &[0x2B, 0x0E, 1, 1, 0, 0, 0],
+        ] {
+            assert_eq!(
+                response_length(&stream(pdu), Some(&pending(pdu, rule))),
+                Ok(Some(pdu.len() + 3))
+            );
+        }
+    }
+
+    #[test]
+    fn a_length_above_the_limit_is_an_error_at_once() {
+        let too_long = |length| Err(LengthError::TooLong { length });
+        let response = |input: &[u8]| response_length(input, None);
+
+        assert_eq!(response(&[UNIT, 0x14, 251]), Ok(Some(256)));
+        assert_eq!(response(&[UNIT, 0x14, 252]), too_long(254));
+        assert_eq!(response(&[UNIT, 0x18, 0, 250]), Ok(Some(256)));
+        assert_eq!(response(&[UNIT, 0x18, 0, 251]), too_long(254));
+        assert_eq!(response(&[UNIT, 0x18, 0xFF, 0xFF]), too_long(65_538));
+        assert_eq!(
+            request_length(&[UNIT, 0x10, 0, 0, 0, 1, 247]),
+            Ok(Some(256))
+        );
+        assert_eq!(
+            request_length(&[UNIT, 0x10, 0, 0, 0, 1, 248]),
+            too_long(254)
+        );
+
+        let objects = |count, first| [UNIT, 0x2B, 0x0E, 1, 1, 0, 0, count, 0, first];
+        assert_eq!(response(&objects(1, 244)), Ok(Some(256)));
+        assert_eq!(response(&objects(1, 245)), too_long(254));
+        assert_eq!(response(&objects(123, 0)), Ok(None));
+        assert_eq!(response(&objects(124, 0)), too_long(255));
+
+        for (rule, length) in [
+            (LengthRule::Fixed(253), 254),
+            (LengthRule::CountU8 { at: 252 }, 254),
+            (LengthRule::CountU8 { at: 255 }, 257),
+            (LengthRule::CountU16 { at: 251 }, 254),
+        ] {
+            let request = pending(&[0x41], Some(rule));
+            assert_eq!(
+                response_length(&[UNIT, 0x41], Some(&request)),
+                too_long(length)
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_buffer_always_has_an_answer() {
+        let rules = (0..=u8::MAX).flat_map(|n| {
+            [
+                LengthRule::Fixed(n),
+                LengthRule::CountU8 { at: n },
+                LengthRule::CountU16 { at: n },
+            ]
+        });
+        for rule in rules {
+            let request = pending(&[0x41], Some(rule));
+            let mut input = [0; MAX_RTU_ADU_SIZE];
+            input[..2].copy_from_slice(&[UNIT, 0x41]);
+            assert_ne!(response_length(&input, Some(&request)), Ok(None));
+        }
+
+        for function_code in 0..=u8::MAX {
+            for filler in 0..=u8::MAX {
+                let mut input = [filler; MAX_RTU_ADU_SIZE];
+                input[1] = function_code;
+                for second in [filler, DEVICE_IDENTIFICATION] {
+                    input[2] = second;
+                    for length in [request_length(&input), response_length(&input, None)] {
+                        assert_ne!(length, Ok(None), "{function_code:#04X} {filler:#04X}");
+                        if let Ok(Some(size)) = length {
+                            assert!((4..=MAX_RTU_ADU_SIZE).contains(&size));
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
