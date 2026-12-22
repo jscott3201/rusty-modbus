@@ -2717,6 +2717,7 @@
         }
       ],
       "test_ids": [
+        "spec_gateway",
         "spec_rtu_framing",
         "spec_rtu_serial"
       ],
@@ -4384,6 +4385,7 @@
       "id": "spec_gateway",
       "path": "crates/rusty-modbus-conformance/tests/spec_gateway.rs",
       "requirement_ids": [
+        "RTU-008",
         "TCP-008",
         "TCP-012"
       ],
