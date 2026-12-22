@@ -47,6 +47,9 @@ impl SerialTransport {
     ///
     /// This sets no baud rate or character format on the stream. `config` gives only
     /// the timers.
+    ///
+    /// The bytes have to leave the stream when they are written, because it is never
+    /// flushed.
     pub fn from_stream<T: AsyncRead + AsyncWrite + Unpin>(
         stream: T,
         config: &RtuConfig,
@@ -56,6 +59,7 @@ impl SerialTransport {
             stream,
             LinkConfig {
                 silence: config.t3_5(),
+                character_time: config.character_time(),
                 close_on_bad_input: false,
                 send_timeout: Some(config.response_timeout().saturating_add(config.t3_5())),
                 recv_timeout: Some(config.response_timeout()),
@@ -97,8 +101,13 @@ fn port_builder(path: &str, config: &ResolvedRtuConfig) -> SerialPortBuilder {
 /// - Its answer has no known length. The error is a [`TransportError::Frame`].
 ///   [`send_with_answer_length`](Self::send_with_answer_length) takes the length.
 ///
-/// The time limit for sending is the response timeout and t3.5 together. A line that
-/// does not become silent in that time gives a [`TransportError::Timeout`].
+/// Sending returns when the last byte has left. That time is worked out from the baud rate
+/// and the character format, because asking the driver would block the thread. A USB
+/// adapter may hold the bytes longer than that.
+///
+/// The line has to become silent, and the port has to take the bytes, within the response
+/// timeout and t3.5 together. If not, the error is [`TransportError::Timeout`]. The time
+/// that the bytes take to leave comes on top.
 pub struct SerialSink<T = SerialStream> {
     link: LinkSink<T>,
     config: ResolvedRtuConfig,

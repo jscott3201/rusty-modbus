@@ -15,12 +15,12 @@ use bytes::{Bytes, BytesMut};
 use parking_lot::Mutex;
 use rusty_modbus_core::rtu::{LengthRule, PendingRequest};
 use rusty_modbus_frame::rtu::{append_frame, decode_response};
-use rusty_modbus_frame::{Frame, FrameError};
+use rusty_modbus_frame::{Frame, FrameError, FrameHeader};
 use rusty_modbus_tcp::TransportError;
 use rusty_modbus_types::MAX_RTU_ADU_SIZE;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task::unconstrained;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 use tokio_util::io::poll_read_buf;
 
 /// How often the write half reads in a row. If more is there, other tasks go first.
@@ -32,9 +32,11 @@ const PAUSE: Duration = Duration::from_millis(1);
 pub(crate) struct LinkConfig {
     /// How long the line must be silent before a request.
     pub silence: Duration,
+    /// How long one byte takes to leave after it was written.
+    pub character_time: Duration,
     /// Whether bad input ends the stream. A serial line goes on instead.
     pub close_on_bad_input: bool,
-    /// The time limit for sending, with the wait for silence.
+    /// The time limit for the wait for silence and for writing the request.
     pub send_timeout: Option<Duration>,
     /// The time limit for one call to [`LinkStream::recv`].
     pub recv_timeout: Option<Duration>,
@@ -43,14 +45,14 @@ pub(crate) struct LinkConfig {
 /// Splits `io` into a half that sends requests and one that receives their answers.
 pub(crate) fn split<T>(io: T, config: LinkConfig) -> (LinkSink<T>, LinkStream<T>) {
     let link = Arc::new(Mutex::new(Link {
-        io,
+        io: Some(io),
         silence: config.silence,
+        character_time: config.character_time,
         close_on_bad_input: config.close_on_bad_input,
         pending: None,
         input: BytesMut::with_capacity(2 * MAX_RTU_ADU_SIZE),
         last_byte: None,
         partly_sent: false,
-        closed: false,
         reader: Waker::noop().clone(),
     }));
     let sink = LinkSink {
@@ -74,6 +76,7 @@ pub(crate) struct LinkSink<T> {
 
 impl<T: AsyncRead + AsyncWrite + Unpin> LinkSink<T> {
     /// Sends a request once the line is silent. This gives up the request before it.
+    /// It returns when the last byte has left, by the character time.
     ///
     /// A request whose answer would have no length is refused before anything is sent.
     pub(crate) async fn send(
@@ -84,8 +87,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> LinkSink<T> {
         self.output.clear();
         append_frame(&frame, &mut self.output)?;
         let request = Request {
-            unit_id: frame.unit_id(),
-            pdu: frame.pdu,
+            frame,
             answer_length,
         };
         request
@@ -94,7 +96,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> LinkSink<T> {
             .map_err(FrameError::from)?;
         let mut request = request.pending().expects_answer().then_some(request);
 
-        within(self.timeout, async {
+        let end = within(self.timeout, async {
             loop {
                 // Without a budget of its own, a busy task could be told that no input
                 // is there when there is.
@@ -108,7 +110,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> LinkSink<T> {
             let mut sent = 0;
             poll_fn(|cx| self.link.lock().poll_send(cx, &self.output, &mut sent)).await
         })
-        .await
+        .await?;
+        sleep_until(end).await;
+        Ok(())
     }
 }
 
@@ -140,32 +144,44 @@ async fn within<R>(
 
 /// A request whose answer is due.
 struct Request {
-    unit_id: u8,
-    pdu: Bytes,
+    frame: Frame,
     answer_length: Option<LengthRule>,
 }
 
 impl Request {
     fn pending(&self) -> PendingRequest<'_> {
-        let mut pending = PendingRequest::new(self.unit_id, &self.pdu);
+        let mut pending = PendingRequest::new(self.frame.unit_id(), &self.frame.pdu);
         pending.answer_length = self.answer_length;
         pending
+    }
+
+    /// Gives the answer the header of this request. The caller may have moved on to
+    /// another request before it sees the answer, and can tell by the header.
+    fn answer(&self, pdu: Bytes) -> Frame {
+        let mut header = self.frame.header;
+        if let FrameHeader::Mbap(header) = &mut header {
+            let length = u16::try_from(1 + pdu.len()).unwrap_or(u16::MAX);
+            header.length.set(length);
+        }
+        Frame { header, pdu }
     }
 }
 
 struct Link<T> {
-    io: T,
+    /// The stream, until something ends it.
+    io: Option<T>,
     silence: Duration,
+    character_time: Duration,
     close_on_bad_input: bool,
     /// Set from the moment that sending starts until the answer has come.
     pending: Option<Request>,
     /// What has arrived of the answer.
     input: BytesMut,
-    /// When a byte was last sent or received.
+    /// When the last byte was received or has left. Bytes that were written but are
+    /// still leaving put this into the future.
     last_byte: Option<Instant>,
     /// Whether the last request to be started still has bytes to send.
     partly_sent: bool,
-    closed: bool,
     /// The task that waits for an answer. A stream wakes only the last waker that it
     /// was polled for input with, so the write half has to use this one too.
     reader: Waker,
@@ -180,12 +196,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Link<T> {
             self.close();
         }
         for reads in 0.. {
-            if self.closed {
-                return Err(TransportError::Disconnected);
-            }
             self.drop_unasked()?;
             self.input.clear();
             if reads == READS_PER_TURN {
+                self.pending = None;
                 return Ok(self.silence.max(PAUSE));
             }
             match self.poll_input() {
@@ -195,8 +209,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Link<T> {
         }
         self.pending = None;
 
-        let silence = self.last_byte.map_or(self.silence, |last| last.elapsed());
-        let wait = self.silence.saturating_sub(silence);
+        let wait = self.last_byte.map_or(Duration::ZERO, |last| {
+            (last + self.silence).saturating_duration_since(Instant::now())
+        });
         if wait.is_zero() {
             self.pending = request.take();
             self.partly_sent = true;
@@ -204,33 +219,35 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Link<T> {
         Ok(wait)
     }
 
+    /// Writes the rest of `output`, and returns when its last byte has left.
+    ///
+    /// This does not flush. On a serial port that blocks the thread until the bytes have
+    /// left, or does nothing, depending on the system.
     fn poll_send(
         &mut self,
         cx: &mut Context<'_>,
         output: &[u8],
         sent: &mut usize,
-    ) -> Poll<Result<(), TransportError>> {
+    ) -> Poll<Result<Instant, TransportError>> {
         while *sent < output.len() {
-            let written = ready!(Pin::new(&mut self.io).poll_write(cx, &output[*sent..]))?;
+            let Some(io) = &mut self.io else {
+                return Poll::Ready(Err(TransportError::Disconnected));
+            };
+            let written = ready!(Pin::new(io).poll_write(cx, &output[*sent..]))?;
             if written == 0 {
                 return Poll::Ready(Err(io::Error::from(io::ErrorKind::WriteZero).into()));
             }
+            let characters = u32::try_from(written).unwrap_or(u32::MAX);
+            self.last_byte = Some(self.last_byte_or_now() + self.character_time * characters);
             *sent += written;
-            self.last_byte = Some(Instant::now());
         }
         self.partly_sent = false;
-        // On a serial port this waits until the last byte has left.
-        ready!(Pin::new(&mut self.io).poll_flush(cx))?;
-        self.last_byte = Some(Instant::now());
-        Poll::Ready(Ok(()))
+        Poll::Ready(Ok(self.last_byte_or_now()))
     }
 
     fn poll_answer(&mut self, cx: &mut Context<'_>) -> Poll<Result<Frame, TransportError>> {
         self.reader.clone_from(cx.waker());
         loop {
-            if self.closed {
-                return Poll::Ready(Err(TransportError::Disconnected));
-            }
             self.drop_unasked()?;
             if let Some(answer) = self.take_answer()? {
                 return Poll::Ready(Ok(answer));
@@ -241,38 +258,49 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Link<T> {
 
     /// Reads what is there, for the task that waits for an answer.
     fn poll_input(&mut self) -> Poll<Result<(), TransportError>> {
+        let Some(io) = &mut self.io else {
+            return Poll::Ready(Err(TransportError::Disconnected));
+        };
         self.input.reserve(MAX_RTU_ADU_SIZE);
         let mut cx = Context::from_waker(&self.reader);
-        let received = ready!(poll_read_buf(
-            Pin::new(&mut self.io),
-            &mut cx,
-            &mut self.input
-        ))?;
-        if received == 0 {
-            return Poll::Ready(Err(TransportError::Disconnected));
-        }
-        self.last_byte = Some(Instant::now());
-        Poll::Ready(Ok(()))
+        let error = match ready!(poll_read_buf(Pin::new(io), &mut cx, &mut self.input)) {
+            Ok(1..) => {
+                self.last_byte = Some(self.last_byte_or_now());
+                return Poll::Ready(Ok(()));
+            }
+            Ok(0) => TransportError::Disconnected,
+            Err(error) => error.into(),
+        };
+        self.close();
+        Poll::Ready(Err(error))
+    }
+
+    /// The time of the last byte, if it still has to leave, or else now.
+    fn last_byte_or_now(&self) -> Instant {
+        let now = Instant::now();
+        self.last_byte.map_or(now, |last| last.max(now))
     }
 
     /// Takes the answer out of the input, and drops answers from other units.
     fn take_answer(&mut self) -> Result<Option<Frame>, TransportError> {
         while let Some(request) = &self.pending {
             match decode_response(&mut self.input, Some(&request.pending())) {
-                Ok(Some(frame)) if frame.unit_id() == request.unit_id => {
+                Ok(Some(frame)) if frame.unit_id() == request.frame.unit_id() => {
+                    let answer = request.answer(frame.pdu);
                     self.pending = None;
-                    return Ok(Some(frame));
+                    return Ok(Some(answer));
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => break,
                 Err(error) => {
+                    let request = request.frame.header;
                     // This also drops the input: no request asks for it any more.
                     self.pending = None;
                     if self.close_on_bad_input {
                         self.close();
                         return Err(TransportError::Frame(error));
                     }
-                    return Err(TransportError::FrameDropped(error));
+                    return Err(TransportError::FrameDropped { request, error });
                 }
             }
         }
@@ -293,9 +321,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Link<T> {
         Ok(())
     }
 
-    /// Ends both halves.
+    /// Closes the stream, which ends both halves.
     fn close(&mut self) {
-        self.closed = true;
+        self.io = None;
+        self.pending = None;
+        self.input.clear();
         self.reader.wake_by_ref();
     }
 }
@@ -303,9 +333,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Link<T> {
 #[cfg(test)]
 mod tests {
     use rusty_modbus_core::rtu::encode;
-    use rusty_modbus_frame::FrameHeader;
     use rusty_modbus_tcp::TcpConfig;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
+    use rusty_modbus_types::MbapHeader;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadBuf, duplex};
     use tokio::task::coop;
     use tokio::time::advance;
 
@@ -316,10 +346,23 @@ mod tests {
     const TIMEOUT: Duration = Duration::from_secs(1);
     const SERIAL: LinkConfig = LinkConfig {
         silence: SILENCE,
+        character_time: Duration::from_micros(573),
         close_on_bad_input: false,
         send_timeout: Some(TIMEOUT),
         recv_timeout: Some(TIMEOUT),
     };
+
+    /// A serial line so slow that the clock of the runtime, which counts whole
+    /// milliseconds, has every time exactly. A request for a read takes 80 ms.
+    const SLOW: LinkConfig = LinkConfig {
+        silence: ms(35),
+        character_time: ms(10),
+        ..SERIAL
+    };
+
+    const fn ms(time: u64) -> Duration {
+        Duration::from_millis(time)
+    }
 
     const READ: &[u8] = &[0x03, 0, 0, 0, 1];
     const ECHO: &[u8] = &[0x08, 0, 0, 1, 2, 3];
@@ -343,10 +386,41 @@ mod tests {
         [0x03, 2, 0, value]
     }
 
+    /// A port that must not be flushed.
+    struct Port(DuplexStream);
+
+    impl AsyncRead for Port {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, buffer)
+        }
+    }
+
+    impl AsyncWrite for Port {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, bytes)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            panic!("a serial port blocks the thread here");
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            unreachable!("the link drops the stream");
+        }
+    }
+
     /// Both halves of a link, and the other end of its byte stream.
     struct Line {
-        sink: LinkSink<DuplexStream>,
-        stream: LinkStream<DuplexStream>,
+        sink: LinkSink<Port>,
+        stream: LinkStream<Port>,
         peer: DuplexStream,
     }
 
@@ -357,7 +431,7 @@ mod tests {
 
         fn with_capacity(config: LinkConfig, capacity: usize) -> Self {
             let (io, peer) = duplex(capacity);
-            let (sink, stream) = split(io, config);
+            let (sink, stream) = split(Port(io), config);
             Self { sink, stream, peer }
         }
 
@@ -377,6 +451,17 @@ mod tests {
             self.peer.read_exact(&mut sent).await.unwrap();
             assert_eq!(sent, adu(unit_id, pdu));
             Ok(())
+        }
+
+        /// Sends a request, and returns how long it took until the first byte came out.
+        async fn time_to_send(&mut self) -> Duration {
+            let start = Instant::now();
+            let (sent, time) = tokio::join!(self.sink.send(frame(1, READ), None), async {
+                Self::take_request(&mut self.peer).await;
+                start.elapsed()
+            });
+            sent.unwrap();
+            time
         }
 
         async fn arrive(&mut self, bytes: &[u8]) {
@@ -400,6 +485,20 @@ mod tests {
             assert!(matches!(received, Err(TransportError::Disconnected)));
             let sent = self.sink.send(frame(1, READ), None).await;
             assert!(matches!(sent, Err(TransportError::Disconnected)));
+            self.assert_peer_sees_the_end().await;
+        }
+
+        /// Both halves still exist, so this is not because they were dropped.
+        async fn assert_peer_sees_the_end(&mut self) {
+            let end = timeout(TIMEOUT, self.peer.read(&mut [0])).await;
+            assert_eq!(end.expect("the stream is still open").unwrap(), 0);
+        }
+
+        /// Takes a request for a read from the other end.
+        async fn take_request(peer: &mut DuplexStream) {
+            let mut request = [0; 8];
+            peer.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, adu(1, READ)[..]);
         }
 
         async fn assert_nothing_sent(&mut self) {
@@ -478,7 +577,7 @@ mod tests {
                 }
 
                 let error = line.stream.recv().await.unwrap_err();
-                assert!(matches!(error, TransportError::FrameDropped(_)));
+                assert!(matches!(error, TransportError::FrameDropped { .. }));
                 assert!(format!("{error:?}").contains(expected), "{error:?}");
                 if !together {
                     line.arrive(&adu(1, &value(6))).await;
@@ -502,7 +601,6 @@ mod tests {
             assert!(matches!(error, TransportError::Frame(_)));
             assert!(format!("{error:?}").contains(expected), "{error:?}");
             line.assert_closed().await;
-            line.assert_nothing_sent().await;
         }
     }
 
@@ -521,7 +619,6 @@ mod tests {
         let error = line.send_with(1, READ, None).await.unwrap_err();
         assert!(error.to_string().contains("no RTU request pending"));
         line.assert_closed().await;
-        line.assert_nothing_sent().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -653,41 +750,97 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_request_waits_for_silence_after_the_last_byte_in_or_out() {
-        // The clock of the runtime counts whole milliseconds.
-        let after_silence = SILENCE..SILENCE + Duration::from_millis(2);
-
-        let mut line = Line::new(SERIAL);
-        let start = Instant::now();
-        line.send(READ).await;
-        assert_eq!(start.elapsed(), Duration::ZERO, "the line was silent");
+        let mut line = Line::new(SLOW);
+        assert_eq!(line.time_to_send().await, ms(0), "the line was silent");
+        assert_eq!(line.time_to_send().await, ms(35), "after a request");
 
         advance(TIMEOUT / 2).await;
         line.arrive(&adu(1, &value(5))).await;
         line.assert_answer(&value(5)).await;
-        let start = Instant::now();
-        line.send(READ).await;
-        assert!(after_silence.contains(&start.elapsed()), "after an answer");
-
-        let start = Instant::now();
-        line.send(READ).await;
-        assert!(after_silence.contains(&start.elapsed()), "after a request");
+        assert_eq!(line.time_to_send().await, ms(35), "after an answer");
 
         // A byte in the middle of the wait starts it again.
         let start = Instant::now();
-        let ((), sent) = tokio::join!(
+        let ((), sent, answer) = tokio::join!(
             async {
-                sleep(SILENCE / 2).await;
+                sleep(ms(20)).await;
                 line.peer.write_all(&[0xFF]).await.unwrap();
+                Line::take_request(&mut line.peer).await;
+                assert_eq!(start.elapsed(), ms(20 + 35));
+                line.peer.write_all(&adu(1, &value(5))).await.unwrap();
             },
             line.sink.send(frame(1, READ), None),
+            line.stream.recv(),
         );
         sent.unwrap();
-        assert!(start.elapsed() >= SILENCE / 2 + SILENCE);
+        answer.unwrap();
 
-        advance(SILENCE).await;
+        advance(SLOW.silence).await;
+        assert_eq!(line.time_to_send().await, ms(0), "the line was silent");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sending_ends_when_the_last_byte_has_left() {
+        let mut line = Line::new(SLOW);
         let start = Instant::now();
-        line.sink.send(frame(1, READ), None).await.unwrap();
-        assert_eq!(start.elapsed(), Duration::ZERO, "the line was silent");
+        // The answer can be read before that. An adapter may be faster than its rate.
+        let (sent, answer, ()) = tokio::join!(
+            async {
+                line.sink.send(frame(1, READ), None).await.unwrap();
+                start.elapsed()
+            },
+            async {
+                line.stream.recv().await.unwrap();
+                start.elapsed()
+            },
+            async {
+                Line::take_request(&mut line.peer).await;
+                line.peer.write_all(&adu(1, &value(5))).await.unwrap();
+            },
+        );
+        assert_eq!((sent, answer), (ms(80), ms(0)));
+        assert_eq!(line.time_to_send().await, ms(35));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bytes_that_were_written_late_leave_late() {
+        // The port takes five bytes, and the other three after a pause.
+        for (pause, end) in [(20, 80), (200, 230)] {
+            let mut line = Line::with_capacity(SLOW, 5);
+            let start = Instant::now();
+            let (sent, ()) = tokio::join!(line.sink.send(frame(1, READ), None), async {
+                sleep(ms(pause)).await;
+                Line::take_request(&mut line.peer).await;
+            });
+            sent.unwrap();
+            assert_eq!(start.elapsed(), ms(end));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_waits_for_one_that_was_cancelled_while_it_left() {
+        let mut line = Line::new(SLOW);
+        let start = Instant::now();
+        let cancelled = timeout(ms(30), line.sink.send(frame(1, READ), None)).await;
+        assert!(cancelled.is_err());
+        Line::take_request(&mut line.peer).await;
+
+        let (sent, ()) = tokio::join!(line.sink.send(frame(1, READ), None), async {
+            Line::take_request(&mut line.peer).await;
+            assert_eq!(start.elapsed(), ms(80 + 35));
+        });
+        sent.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_time_limit_does_not_count_the_time_to_leave() {
+        let mut line = Line::new(LinkConfig {
+            send_timeout: Some(ms(40)),
+            ..SLOW
+        });
+        for _ in 0..2 {
+            line.send(READ).await;
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -720,15 +873,14 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_answer_to_a_request_that_was_given_up_is_dropped() {
-        let mut line = Line::new(SERIAL);
+        let mut line = Line::new(SLOW);
         line.send(READ).await;
 
         // It comes while the next request waits for the line to be silent.
         let late = async {
-            sleep(SILENCE / 2).await;
+            sleep(SLOW.silence / 2).await;
             line.peer.write_all(&adu(1, &value(6))).await.unwrap();
-            let mut request = [0; 8];
-            line.peer.read_exact(&mut request).await.unwrap();
+            Line::take_request(&mut line.peer).await;
             line.peer.write_all(&adu(1, &value(5))).await.unwrap();
         };
         let ((), sent, answer) = tokio::join!(
@@ -755,11 +907,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_waiting_reader_still_wakes_after_a_request_starts() {
         let mut line = Line::new(SERIAL);
-        let start = Instant::now();
         let reader = tokio::spawn(async move { line.stream.recv().await });
         tokio::task::yield_now().await;
 
         line.sink.send(frame(1, READ), None).await.unwrap();
+        let start = Instant::now();
         line.peer.write_all(&adu(1, &value(5))).await.unwrap();
         assert_eq!(reader.await.unwrap().unwrap().pdu[..], value(5));
         assert_eq!(start.elapsed(), Duration::ZERO);
@@ -784,16 +936,109 @@ mod tests {
                 let received = reader.await.unwrap();
                 assert!(matches!(received, Err(TransportError::Disconnected)));
                 assert_eq!(start.elapsed(), Duration::ZERO);
+                let end = timeout(TIMEOUT, line.peer.read(&mut [0])).await;
+                assert_eq!(end.expect("the stream is still open").unwrap(), 0);
             } else {
-                let mut request = [0; 8];
-                let (sent, _) = tokio::join!(
-                    line.sink.send(frame(1, READ), None),
-                    line.peer.read_exact(&mut request),
-                );
-                sent.unwrap();
-                assert_eq!(request, adu(1, READ)[..]);
+                line.time_to_send().await;
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_was_written_in_two_parts_leaves_tcp_open() {
+        let mut line = Line::with_capacity(tcp(), 5);
+        for _ in 0..3 {
+            line.time_to_send().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_the_peer_left_no_room_for_closes_tcp() {
+        let mut line = Line::with_capacity(tcp(), 8);
+        line.sink.send(frame(1, READ), None).await.unwrap();
+        let sent = line.sink.send(frame(1, READ), None).await;
+        assert!(matches!(sent, Err(TransportError::Timeout)));
+
+        // That one counts as sent in part, although no byte of it went out.
+        Line::take_request(&mut line.peer).await;
+        let sent = line.sink.send(frame(1, READ), None).await;
+        assert!(matches!(sent, Err(TransportError::Disconnected)));
+        line.assert_closed().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_and_a_bad_frame_have_the_header_of_their_request() {
+        let mbap = FrameHeader::Mbap(MbapHeader::new(7, 1, 5));
+        for config in [SERIAL, tcp()] {
+            let mut line = Line::new(config);
+            let mut request = frame(1, READ);
+            request.header = mbap;
+            line.sink.send(request.clone(), None).await.unwrap();
+            line.arrive(&adu(1, &value(5))).await;
+            let answer = line.stream.recv().await.unwrap();
+            let FrameHeader::Mbap(header) = answer.header else {
+                panic!("{answer:?}");
+            };
+            assert_eq!((header.transaction_id.get(), header.unit_id), (7, 1));
+            assert_eq!(usize::from(header.pdu_length()), answer.pdu.len());
+            Line::take_request(&mut line.peer).await;
+
+            line.send(READ).await;
+            line.arrive(&adu(1, &value(5))).await;
+            let answer = line.stream.recv().await.unwrap();
+            assert!(matches!(answer.header, FrameHeader::Rtu { unit_id: 1 }));
+        }
+
+        let mut line = Line::new(SERIAL);
+        let mut request = frame(1, READ);
+        request.header = mbap;
+        line.sink.send(request, None).await.unwrap();
+        line.arrive(&bad_frames()[0].0).await;
+        let error = line.stream.recv().await.unwrap_err();
+        let TransportError::FrameDropped { request, .. } = error else {
+            panic!("{error:?}");
+        };
+        let FrameHeader::Mbap(header) = request else {
+            panic!("{request:?}");
+        };
+        assert_eq!(header.transaction_id.get(), 7);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_line_keeps_no_bytes() {
+        let mut line = Line::new(SERIAL);
+        let ((), nothing) = tokio::join!(
+            async {
+                for _ in 0..1_000 {
+                    line.peer.write_all(&[0xFF; 100]).await.unwrap();
+                }
+            },
+            line.stream.recv(),
+        );
+        assert!(matches!(nothing, Err(TransportError::Timeout)));
+        let held = line.stream.link.lock().input.capacity();
+        assert!(held <= 4 * MAX_RTU_ADU_SIZE, "{held}");
+        line.assert_works().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_was_given_up_gets_no_answer_out_of_a_long_input() {
+        // The write half cannot read all of this in one turn.
+        let late = adu(1, &value(6)).repeat(READS_PER_TURN * MAX_RTU_ADU_SIZE);
+        let mut line = Line::with_capacity(SERIAL, late.len());
+        line.send(READ).await;
+        line.arrive(&late).await;
+
+        let ((), sent, answer) = tokio::join!(
+            async {
+                Line::take_request(&mut line.peer).await;
+                line.peer.write_all(&adu(1, &value(5))).await.unwrap();
+            },
+            line.sink.send(frame(1, READ), None),
+            line.stream.recv(),
+        );
+        sent.unwrap();
+        assert_eq!(answer.unwrap().pdu[..], value(5));
     }
 
     #[tokio::test(start_paused = true)]

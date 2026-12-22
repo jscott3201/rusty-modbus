@@ -5,6 +5,7 @@ use rusty_modbus_tcp::TransportError;
 
 /// Why an RTU configuration is not valid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum RtuConfigError {
     /// A baud rate of zero cannot be used for timing calculations or a serial port.
     #[error("RTU baud rate must be greater than zero")]

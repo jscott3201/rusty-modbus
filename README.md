@@ -15,8 +15,6 @@ and a diagnostic CLI.
 >
 > - After a timeout, an RTU client can return the late answer as the result of
 >   the next request. This affects serial and RTU-over-TCP.
-> - A serial response that arrives in pieces or with a bad CRC ends the client's
->   connection.
 > - The gateway opens a connection for each request, so requests can overlap on
 >   one RTU line.
 >

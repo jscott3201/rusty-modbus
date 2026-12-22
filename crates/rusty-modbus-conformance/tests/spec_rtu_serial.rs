@@ -5,15 +5,21 @@
 //! and nothing else.
 
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
-use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient};
+use bytes::Bytes;
+use rusty_modbus_client::{
+    ClientConfig, ClientError, ModbusClient, SessionRetirementReason, SessionReuseVerdict,
+};
 use rusty_modbus_core::crc::crc16;
-use rusty_modbus_frame::FrameError;
+use rusty_modbus_frame::{Frame, FrameError, FrameHeader};
 use rusty_modbus_rtu::{RtuConfig, RtuSerialFormat, SerialTransport};
 use rusty_modbus_tcp::{TransportError, TransportSink, TransportStream};
 use rusty_modbus_types::UnitId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
+use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep};
 
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -70,9 +76,6 @@ async fn read<S: TransportSink>(client: &ModbusClient<S>) -> Result<Vec<u16>, Cl
 }
 
 /// On a real port: the operating system's buffers and wake-ups are in the path.
-///
-/// Sending waits until the bytes have left the port. On macOS that is when the other end
-/// has read them, so the device needs a thread of its own.
 #[cfg(unix)]
 mod pseudo_terminal {
     use rusty_modbus_rtu::SerialSink;
@@ -119,7 +122,7 @@ mod pseudo_terminal {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn an_answer_in_two_pieces_is_one_answer() {
         let port = port(|mut line, number| async move {
             let answer = answer(1, number);
@@ -134,7 +137,7 @@ mod pseudo_terminal {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn a_wrong_crc_fails_only_its_request() {
         let port = port(|mut line, number| async move {
             let mut answer = answer(1, number);
@@ -152,7 +155,7 @@ mod pseudo_terminal {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn an_answer_from_no_valid_unit_is_dropped() {
         for other in [0, 248] {
             let port = port(move |mut line, number| async move {
@@ -217,7 +220,8 @@ async fn each_kind_of_bad_frame_fails_only_its_request() {
         });
 
         let error = read(&client).await.unwrap_err();
-        let ClientError::Transport(TransportError::FrameDropped(fault)) = error else {
+        let ClientError::Transport(TransportError::FrameDropped { error: fault, .. }) = error
+        else {
             panic!("{error:?} after {bad:02X?}");
         };
         match bad[1] {
@@ -229,10 +233,48 @@ async fn each_kind_of_bad_frame_fails_only_its_request() {
             _ => assert!(matches!(fault, FrameError::InvalidRtuFrameLength { .. })),
         }
         assert!(client.is_connected());
+        assert_eq!(
+            client.session_reuse_verdict(),
+            SessionReuseVerdict::Retire(SessionRetirementReason::MalformedResponse)
+        );
         for number in 2..=3 {
             assert_eq!(read(&client).await.unwrap(), [number]);
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_write_with_a_bad_answer_reaches_the_device_once() {
+    let requests = Arc::new(AtomicU8::new(0));
+    let (line, port) = duplex(1024);
+    spawn_device(line, {
+        let requests = Arc::clone(&requests);
+        move |mut line, number| {
+            requests.store(number, Ordering::Relaxed);
+            async move {
+                let mut echo = frame(1, &[0x06, 0, 7, 0, 1]);
+                echo[7] ^= 1;
+                line.write_all(&echo).await.unwrap();
+                line
+            }
+        }
+    });
+    let (sink, stream) = SerialTransport::from_stream(port, &config());
+    let config = ClientConfig::default();
+    assert!(config.retry.max_retries > 0);
+    let client = ModbusClient::from_rtu_transport(sink, stream, config);
+
+    // The device may have done it.
+    let error = client.write_single_register(UnitId(1), 7, 1).await;
+    assert!(
+        matches!(
+            error,
+            Err(ClientError::Transport(TransportError::FrameDropped { .. }))
+        ),
+        "{error:?}"
+    );
+    sleep(10 * TIMEOUT).await;
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -267,6 +309,93 @@ async fn a_client_whose_device_is_silent_works_when_it_answers_again() {
     }
 }
 
+/// A write half that says when the second request starts. The client has registered it
+/// by then.
+struct Announcing<S> {
+    sink: S,
+    requests: u8,
+    second_request: Option<oneshot::Sender<()>>,
+}
+
+impl<S: TransportSink> TransportSink for Announcing<S> {
+    async fn send(&mut self, frame: Frame) -> Result<(), TransportError> {
+        self.requests += 1;
+        if self.requests == 2 {
+            self.second_request.take().unwrap().send(()).unwrap();
+            // The client's reader goes first.
+            sleep(Duration::from_millis(1)).await;
+        }
+        self.sink.send(frame).await
+    }
+}
+
+/// A read half that keeps its first result until the second request starts.
+struct Holding<R> {
+    stream: R,
+    second_request: Option<oneshot::Receiver<()>>,
+}
+
+impl<R: TransportStream> TransportStream for Holding<R> {
+    async fn recv(&mut self) -> Result<Frame, TransportError> {
+        let result = self.stream.recv().await;
+        if let Some(second_request) = self.second_request.take() {
+            second_request.await.unwrap();
+        }
+        result
+    }
+}
+
+/// A client that gets what `first` makes of the first answer when it has given up the
+/// first request and has started the second.
+fn client_with_a_late_result(first: fn(Vec<u8>) -> Vec<u8>) -> ModbusClient<impl TransportSink> {
+    let (line, port) = duplex(1024);
+    spawn_device(line, move |mut line, number| async move {
+        let answer = answer(1, number);
+        let bytes = if number == 1 { first(answer) } else { answer };
+        line.write_all(&bytes).await.unwrap();
+        line
+    });
+    let (sink, stream) = SerialTransport::from_stream(port, &config());
+    let (announce, second_request) = oneshot::channel();
+    client((
+        Announcing {
+            sink,
+            requests: 0,
+            second_request: Some(announce),
+        },
+        Holding {
+            stream,
+            second_request: Some(second_request),
+        },
+    ))
+}
+
+async fn assert_first_times_out_and_others_get_their_own(client: ModbusClient<impl TransportSink>) {
+    let error = read(&client).await.unwrap_err();
+    assert!(
+        matches!(error, ClientError::RetriesExhausted { .. }),
+        "{error:?}"
+    );
+    for number in 2..=3 {
+        assert_eq!(read(&client).await.unwrap(), [number]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_is_taken_late_is_not_the_next_answer() {
+    let client = client_with_a_late_result(|answer| answer);
+    assert_first_times_out_and_others_get_their_own(client).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bad_frame_that_is_taken_late_does_not_fail_the_next_request() {
+    let client = client_with_a_late_result(|mut answer| {
+        answer[6] ^= 1;
+        answer
+    });
+    assert_first_times_out_and_others_get_their_own(client).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_request_waits_until_the_line_was_silent_for_t3_5() {
     let delay = TIMEOUT / 10;
@@ -281,6 +410,32 @@ async fn a_request_waits_until_the_line_was_silent_for_t3_5() {
         let start = Instant::now();
         read(&client).await.unwrap();
         assert!(start.elapsed() >= silence + delay);
+    }
+}
+
+/// The wait for silence alone takes longer than the response timeout here, and so does the
+/// time that a request takes to leave.
+#[tokio::test(start_paused = true)]
+async fn a_slow_line_has_time_to_send_and_to_become_silent() {
+    let response_timeout = Duration::from_millis(5);
+    let config = RtuConfig::new(1_200, RtuSerialFormat::EightNoneTwo, response_timeout).unwrap();
+    let resolved = config.resolve();
+    let time_to_leave = 8 * resolved.character_time();
+    assert!(resolved.t3_5() > response_timeout);
+
+    let (_line, port) = duplex(1024);
+    let (mut sink, _stream) = SerialTransport::from_stream(port, &config);
+    let start = Instant::now();
+    for requests in 1..=3 {
+        let request = Frame {
+            header: FrameHeader::Rtu { unit_id: 1 },
+            pdu: Bytes::from_static(&[0x03, 0, 0, 0, 1]),
+        };
+        sink.send(request).await.unwrap();
+        let earliest = requests * time_to_leave + (requests - 1) * resolved.t3_5();
+        let late = start.elapsed().checked_sub(earliest).unwrap();
+        // The clock of the runtime counts whole milliseconds.
+        assert!(late < Duration::from_millis(8), "{late:?}");
     }
 }
 

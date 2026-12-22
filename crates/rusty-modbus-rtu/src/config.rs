@@ -32,6 +32,7 @@ pub enum StopBits {
 /// The serial guide asks for 11 bits per character, which 8N1 does not have. Many
 /// devices use it all the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RtuSerialFormat {
     /// Even parity and one stop bit (8E1), 11 bits. The default of the serial guide.
     EightEvenOne,
@@ -56,6 +57,11 @@ pub struct RtuConfig {
 
 impl RtuConfig {
     /// Construct an RTU configuration.
+    ///
+    /// `response_timeout` limits the wait for an answer when the transport is used on its
+    /// own. In `ModbusClient`, `ClientConfig::timeout` does that, and it counts from the
+    /// start of the request. In both cases `response_timeout` and t3.5 together limit how
+    /// long a request waits until the line is silent.
     ///
     /// # Errors
     ///
@@ -85,7 +91,8 @@ impl RtuConfig {
         self.serial_format
     }
 
-    /// Return the maximum time to wait for a response.
+    /// Return the time limit for one wait for an answer, when the transport is used on its
+    /// own. In `ModbusClient`, `ClientConfig::timeout` limits it.
     #[must_use]
     pub const fn response_timeout(&self) -> Duration {
         self.response_timeout
@@ -149,7 +156,8 @@ impl ResolvedRtuConfig {
         self.stop_bits
     }
 
-    /// Return the maximum time to wait for a response.
+    /// Return the time limit for one wait for an answer, when the transport is used on its
+    /// own. In `ModbusClient`, `ClientConfig::timeout` limits it.
     #[must_use]
     pub const fn response_timeout(&self) -> Duration {
         self.response_timeout

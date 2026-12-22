@@ -9,6 +9,7 @@ use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN};
 
 /// Errors that can occur during frame-level decode/encode.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum FrameError {
     /// MBAP protocol identifier is not 0x0000.
     #[error("invalid MBAP protocol identifier: {0:#06X}")]

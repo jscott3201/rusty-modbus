@@ -137,7 +137,7 @@ transport for `ModbusClient::from_rtu_transport`. `RtuConfig::new` needs a baud 
 character format and a response timeout, and refuses a baud rate of zero. Nothing has a
 default. The formats are 8E1, 8O1, 8N2 and 8N1. 8N1 is not in the serial guide, but many
 devices use it. `SerialTransport::from_stream` takes a byte stream that is already open
-instead of a path.
+instead of a path. It never flushes the stream.
 
 `RtuConfig::resolve` returns a `ResolvedRtuConfig` with the parity and stop bits, the
 response timeout, the character time, t1.5, t3.5 and the timing mode. Through 19,200
@@ -155,7 +155,9 @@ asked is dropped, and that includes 0 and 248 to 255. There is no physical RTU r
 The serial and RTU-over-TCP clients work alike, on one request at a time. The request is
 pending from the moment its sending starts. The end of its answer comes from the function
 code, the counts and the request, and the CRC is checked once at that length, so an answer
-can arrive in any number of pieces.
+can arrive in any number of pieces. The answer has the header that its request was sent
+with, and `TransportError::FrameDropped` names that header too. `ModbusClient` uses the
+transaction number in it, so what arrived before a request was sent is never its answer.
 
 | Event | Serial | RTU-over-TCP |
 |---|---|---|
@@ -167,9 +169,18 @@ can arrive in any number of pieces.
 `send_with_answer_length` on `SerialSink` and `RtuTcpSink` takes a `LengthRule` for a
 custom function or an FC 0x2B type other than 0x0E. `ModbusClient` has no call for these.
 
+A connection that closes does so at once, also while both halves still exist.
+
 On serial a request goes out after t3.5 of silence since the last byte sent or received.
-Waiting for silence and sending together can take the response timeout and t3.5, and then
-give `TransportError::Timeout`.
+Waiting for silence and writing the request can take the response timeout and t3.5
+together, and then give `TransportError::Timeout`. Sending returns when the last byte has
+left. That is worked out as the time of writing plus one character time for each byte,
+because asking the driver would block the thread. A USB adapter may hold the bytes longer
+than that.
+
+The response timeout of `RtuConfig` also limits one call to `recv`. In `ModbusClient`,
+`ClientConfig::timeout` limits the wait for an answer. It counts from the start of the
+request, so it has to cover the silence and the sending too.
 
 The client does not yet wait for a quiet line after a timeout or a bad frame. A late
 answer that starts after the next request was sent is taken for the answer to it.

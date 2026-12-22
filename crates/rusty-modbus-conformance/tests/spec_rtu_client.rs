@@ -183,7 +183,8 @@ async fn a_bad_frame_closes_rtu_over_tcp() {
         let mut bad = adu(1, &[0x03, 2, 0, 1]);
         bad[6] ^= 1;
         stream.write_all(&bad).await.unwrap();
-        // Nothing more comes from the client.
+        // The end comes while the client still exists, so a bridge that takes one
+        // connection is free again.
         stream.read(&mut request).await.unwrap()
     });
 
@@ -207,6 +208,7 @@ async fn a_bad_frame_closes_rtu_over_tcp() {
         .await
         .unwrap_err();
     assert!(matches!(error, ClientError::NotConnected), "{error:?}");
+    let received = tokio::time::timeout(Duration::from_secs(5), device).await;
+    assert_eq!(received.expect("the connection is open").unwrap(), 0);
     drop(client);
-    assert_eq!(device.await.unwrap(), 0);
 }

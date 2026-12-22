@@ -51,6 +51,7 @@ impl RtuOverTcpTransport {
 pub(crate) fn link_config(config: &TcpConfig) -> LinkConfig {
     LinkConfig {
         silence: Duration::ZERO,
+        character_time: Duration::ZERO,
         close_on_bad_input: true,
         send_timeout: config.write_timeout,
         recv_timeout: config.read_timeout,
@@ -84,7 +85,7 @@ fn configure_socket(stream: &TcpStream, config: &TcpConfig) -> Result<(), RtuErr
 /// [`send_with_answer_length`](Self::send_with_answer_length) takes the length.
 ///
 /// If sending stops partway, the peer still waits for the rest. The next call then
-/// returns [`TransportError::Disconnected`] and ends the connection.
+/// returns [`TransportError::Disconnected`] and closes the connection.
 pub struct RtuTcpSink {
     link: LinkSink<TcpStream>,
 }
@@ -116,7 +117,7 @@ impl TransportSink for RtuTcpSink {
 /// It returns the answer to the pending request, however many pieces it arrives in.
 /// Answers from other units are dropped.
 ///
-/// A frame with a wrong CRC or without a valid length ends the connection, and so do
+/// A frame with a wrong CRC or without a valid length closes the connection, and so do
 /// bytes that arrive when no request is pending. The transport does not look for the
 /// start of another frame.
 pub struct RtuTcpRecvStream {

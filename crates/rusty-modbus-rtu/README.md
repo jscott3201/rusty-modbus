@@ -20,6 +20,10 @@ character length and are rounded up to whole nanoseconds. Both halves return the
 `ResolvedRtuConfig` that the port was opened with.
 
 `SerialTransport::from_stream` takes a byte stream that is already open instead of a path.
+It never flushes the stream.
+
+The response timeout limits one wait for an answer when you use the two halves yourself. In
+`ModbusClient`, `ClientConfig::timeout` does that.
 
 Enable the crate's `serial` feature for physical ports. Through the `rusty-modbus`
 facade, use `rtu-serial`; the smaller `rtu` feature does not pull in `tokio-serial`.
@@ -33,6 +37,9 @@ Serial and RTU-over-TCP clients share these rules:
   The CRC is checked once, at that length. It does not matter how many pieces the answer
   arrives in.
 - An answer from another unit is dropped, and the wait goes on.
+- An answer has the header that its request was sent with, and so has
+  `TransportError::FrameDropped`. If another request has started by then, the header tells
+  the two apart.
 - A request whose answer has no known length is not sent. The error is
   `FrameError::IndeterminateRtuFrameLength`. These are custom, reserved and unknown
   functions, such as 0x09, FC 0x2B types other than 0x0E, and FC 0x08 sub-functions other
@@ -46,7 +53,11 @@ They differ in the rest:
 | Wrong CRC, or no valid length | The request fails with `TransportError::FrameDropped`, and the next one works | The connection closes |
 | Bytes with no request pending | Dropped | The connection closes |
 | Before a request | t3.5 of silence since the last byte sent or received | No wait |
+| Sending returns | When the last byte has left, by the baud rate | When the bytes are written |
 | Units | 0 to 247 | 0 to 255 |
+
+A USB adapter may hold bytes longer than the baud rate says. The silence before the next
+request is then shorter on the line by that time.
 
 A serial line is not yet given time to become quiet after a timeout or a bad frame. The
 rest of a late answer can then still reach the next request.

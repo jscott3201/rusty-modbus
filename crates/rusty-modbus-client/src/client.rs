@@ -220,16 +220,21 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
 
     /// Create a client over an RTU transport (RTU-over-TCP or serial).
     ///
-    /// RTU is half-duplex: exactly one request may be outstanding at a time, and
-    /// RTU frames carry no transaction ID. This constructor therefore forces
-    /// `max_in_flight = 1`, and the reader matches each RTU response to the
-    /// single outstanding request. Use [`from_transport`](Self::from_transport)
-    /// for Modbus/TCP, which supports full 16-slot pipelining.
+    /// RTU is half-duplex: exactly one request may be outstanding at a time. This
+    /// constructor therefore forces `max_in_flight = 1`. Use
+    /// [`from_transport`](Self::from_transport) for Modbus/TCP, which supports full
+    /// 16-slot pipelining.
     ///
     /// The transport finds the end of each response and keeps the silence before each
-    /// request. When it reports [`TransportError::FrameDropped`], the outstanding
-    /// request fails with that error and the client goes on. Any other error, except a
+    /// request. When it reports [`TransportError::FrameDropped`], the request that this
+    /// names fails with that error and the client goes on. Any other error, except a
     /// timeout, ends the client.
+    ///
+    /// An RTU frame carries no transaction ID, so only the transport knows which request
+    /// a response belongs to. It has to return the response with the header that the
+    /// request was sent with, as the transports of `rusty-modbus-rtu` do. A response
+    /// with [`FrameHeader::Rtu`] goes to the request that is outstanding when the client
+    /// sees it, which can be a later one.
     pub fn from_rtu_transport<R: TransportStream + Send + 'static>(
         sink: S,
         stream: R,

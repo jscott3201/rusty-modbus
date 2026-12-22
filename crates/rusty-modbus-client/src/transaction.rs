@@ -185,7 +185,7 @@ impl TransactionManager {
         ))
     }
 
-    /// Correlate a Modbus/TCP response with an exact pending transaction.
+    /// Correlate a response with an exact pending transaction.
     ///
     /// Verifies that the stored transaction ID matches the response's ID
     /// to prevent stale responses from being delivered to the wrong caller.
@@ -224,7 +224,8 @@ impl TransactionManager {
 
     /// Correlate an RTU response with the oldest outstanding transaction.
     ///
-    /// RTU responses carry no transaction ID, so they cannot be matched by ID.
+    /// This is for a transport that returns responses with an RTU header, which has
+    /// no transaction ID, so they cannot be matched by ID.
     /// Under the RTU half-duplex single-in-flight invariant (enforced by
     /// [`ModbusClient::from_rtu_transport`](crate::ModbusClient::from_rtu_transport))
     /// there is at most one outstanding transaction; if more than one is somehow
@@ -276,17 +277,11 @@ impl TransactionManager {
         deliver_response(&self.reuse_safety, pending, response_unit_id, pdu)
     }
 
-    /// Fail the oldest outstanding transaction, whose answer was a bad frame.
+    /// Fail one exact pending transaction, whose answer was a bad frame.
     ///
     /// The transport has dropped the frame and goes on, so nothing else fails.
-    pub fn fail_oldest(&self, error: TransportError) {
-        self.reuse_safety
-            .retire(SessionRetirementReason::MalformedResponse);
-        let pending = self
-            .oldest_slot()
-            .and_then(|idx| self.slots[idx].lock().take());
-        if let Some(pending) = pending {
-            self.deadline_changed.notify_one();
+    pub fn fail(&self, txn_id: TransactionId, error: TransportError) {
+        if let Some(pending) = self.take(txn_id) {
             let _ = pending.sender.send(Err(ClientError::Transport(error)));
         }
     }
@@ -308,16 +303,18 @@ impl TransactionManager {
     /// The caller retains and returns the transport error directly; closing the
     /// response channel here avoids constructing a response-correlation error.
     pub fn remove(&self, txn_id: TransactionId) -> bool {
-        let slot_idx = txn_id.0 as usize % MAX_SLOTS;
-        let mut slot = self.slots[slot_idx].lock();
-        if slot.as_ref().is_none_or(|pending| pending.txn_id != txn_id) {
-            return false;
-        }
+        self.take(txn_id).is_some()
+    }
 
-        slot.take().expect("transaction ID matched above");
-        drop(slot);
-        self.deadline_changed.notify_one();
-        true
+    fn take(&self, txn_id: TransactionId) -> Option<PendingTransaction> {
+        let slot_idx = txn_id.0 as usize % MAX_SLOTS;
+        let pending = self.slots[slot_idx]
+            .lock()
+            .take_if(|pending| pending.txn_id == txn_id);
+        if pending.is_some() {
+            self.deadline_changed.notify_one();
+        }
+        pending
     }
 
     /// Cancel all pending transactions with the given error.
@@ -1123,31 +1120,27 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_frame_fails_only_the_oldest_request() {
-        let bad_frame = || {
-            TransportError::FrameDropped(FrameError::CrcMismatch {
-                expected: 1,
-                actual: 2,
-            })
-        };
+    fn a_bad_frame_fails_only_its_own_request() {
         let manager = TransactionManager::new();
-        let (_, mut first) = register_pending(&manager, 1, FunctionCode::ReadHoldingRegisters);
-        // The clock may not have moved between the two.
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        let (_, mut second) = register_pending(&manager, 1, FunctionCode::ReadHoldingRegisters);
+        let (first_id, mut first) =
+            register_pending(&manager, 1, FunctionCode::ReadHoldingRegisters);
+        let (second_id, mut second) =
+            register_pending(&manager, 1, FunctionCode::ReadHoldingRegisters);
+        let slot_count = u16::try_from(MAX_SLOTS).unwrap();
 
-        manager.fail_oldest(bad_frame());
+        // The last two are over, and the second of them had the slot of a pending one.
+        for id in [second_id, second_id, TransactionId(first_id.0 + slot_count)] {
+            manager.fail(id, TransportError::Frame(FrameError::Truncated));
+        }
+
         assert!(matches!(
-            first.try_recv().unwrap(),
-            Err(ClientError::Transport(TransportError::FrameDropped(_)))
+            second.try_recv().unwrap(),
+            Err(ClientError::Transport(TransportError::Frame(
+                FrameError::Truncated
+            )))
         ));
-        assert!(second.try_recv().is_err());
+        assert_waiting(&mut first);
         assert_eq!(manager.pending_count(), 1);
-
-        manager.fail_oldest(bad_frame());
-        assert!(matches!(second.try_recv(), Ok(Err(_))));
-        manager.fail_oldest(bad_frame());
-        assert_eq!(manager.pending_count(), 0);
     }
 
     #[test]

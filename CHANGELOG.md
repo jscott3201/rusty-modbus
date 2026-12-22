@@ -83,9 +83,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   counted 11.
 - **Breaking:** the RTU halves, serial and RTU-over-TCP, work on one request at a time.
   Sending a request gives up the one before it, and the read half returns only answers
-  to the pending request. The connection closes when both halves are dropped.
+  to the pending request, with the header that the request was sent with. A fault that
+  ends the connection closes it at once, also while both halves still exist.
 - **Breaking:** `TransportError` has a new variant, `FrameDropped`: the frame was bad,
-  but the transport still works.
+  but the transport still works. It names the request that failed.
+- **Breaking:** `TransportError`, `FrameError`, `RtuConfigError` and `RtuSerialFormat` are
+  `#[non_exhaustive]`, so a match on them needs a wildcard arm.
+- Sending on a serial port returns when the last byte has left, as worked out from the baud
+  rate and the character format. It used to flush the port, which blocked the thread on
+  Unix and did nothing on Windows. A USB adapter may hold the bytes longer than that.
 - **Breaking:** `FrameError::IndeterminateRtuOverTcpFrameLength` and
   `FrameError::InvalidRtuOverTcpFrameLength` are now `IndeterminateRtuFrameLength` and
   `InvalidRtuFrameLength`, because serial clients return them too.
@@ -107,6 +113,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A serial client drops bytes that arrive when no request is pending, and waits until the
   line has been silent for t3.5 since the last byte sent or received. It used to count
   only from the last byte sent.
+- An RTU client no longer returns an answer that came before a timeout, but was not yet
+  handled, as the result of the next request.
 
 ### Removed
 
