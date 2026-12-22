@@ -7,6 +7,10 @@
 //! about the gaps on the line. The read half therefore finds the end of an answer by
 //! its expected length, with the pending request, and never by time. The write half
 //! waits until the line has been silent for t3.5 since the last byte, sent or received.
+//!
+//! RTU has no request number. After a fault, the write half therefore waits until the line
+//! has been silent for the quiet time, so that an answer that is late is not taken for the
+//! next one.
 
 use std::io;
 
@@ -59,10 +63,11 @@ impl SerialTransport {
             stream,
             LinkConfig {
                 silence: config.t3_5(),
+                quiet: Some(config.quiet_time()),
+                turnaround: config.turnaround_time(),
                 character_time: config.character_time(),
-                close_on_bad_input: false,
-                send_timeout: Some(config.response_timeout().saturating_add(config.t3_5())),
-                recv_timeout: Some(config.response_timeout()),
+                write_timeout: Some(config.response_timeout()),
+                response_timeout: Some(config.response_timeout()),
             },
         );
         (
@@ -91,8 +96,22 @@ fn port_builder(path: &str, config: &ResolvedRtuConfig) -> SerialPortBuilder {
 
 /// Write half of a serial transport.
 ///
-/// One request can wait for its answer at a time. Sending a request gives up the one
-/// before it.
+/// One request can wait for its answer at a time, until the answer has come or the response
+/// timeout has ended. The next request waits for that, and then for one of these:
+///
+/// - After an answer, t3.5 of silence.
+/// - After a fault, silence for the quiet time. It counts from the last byte, or from the
+///   end of the response timeout of the failed request if that is later. Faults are no
+///   answer in time, a bad frame, a frame that does not answer the request, a request that
+///   was not sent to its end, and bytes that no request has asked for.
+/// - After a request that gets no answer, the turnaround time. These are broadcasts and
+///   FC 0x08 sub-function 0x0004.
+///
+/// An answer that the read half has not taken when the next request goes out is dropped.
+///
+/// A request waits for that no longer than the response timeout and the quiet time
+/// together. Then it fails with [`TransportError::LineBusy`], and nothing was sent. This
+/// does not make the wait of the next request longer.
 ///
 /// A request is refused, and nothing is sent, in these cases:
 ///
@@ -105,9 +124,9 @@ fn port_builder(path: &str, config: &ResolvedRtuConfig) -> SerialPortBuilder {
 /// and the character format, because asking the driver would block the thread. A USB
 /// adapter may hold the bytes longer than that.
 ///
-/// The line has to become silent, and the port has to take the bytes, within the response
-/// timeout and t3.5 together. If not, the error is [`TransportError::Timeout`]. The time
-/// that the bytes take to leave comes on top.
+/// The port has to take the bytes within the response timeout and the time that they need
+/// to leave. If not, the error is [`TransportError::Timeout`], and the request counts as
+/// sent in part.
 pub struct SerialSink<T = SerialStream> {
     link: LinkSink<T>,
     config: ResolvedRtuConfig,
@@ -158,8 +177,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> TransportSink for SerialSink<T> {
 /// Answers from other units are dropped, and so is all that arrives when no request is
 /// pending.
 ///
-/// A frame with a wrong CRC or without a valid length ends the wait for the answer with
-/// [`TransportError::FrameDropped`]. The transport then goes on with the next request.
+/// The wait for an answer ends with [`TransportError::NoAnswer`] when the response timeout
+/// ends, and with [`TransportError::FrameDropped`] after a frame with a wrong CRC, without a
+/// valid length, or that does not answer the request. Both name the request, and the
+/// transport goes on. With no request pending, the wait has no limit.
 pub struct SerialRecvStream<T = SerialStream> {
     link: LinkStream<T>,
     config: ResolvedRtuConfig,

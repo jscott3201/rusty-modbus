@@ -152,22 +152,21 @@ async fn rtu_over_tcp_response_ends_where_its_byte_count_says() {
 
 #[tokio::test]
 async fn rtu_over_tcp_disconnect_detection() {
-    let addr = start_rtu_tcp_echo_server().await;
-    let config = TcpConfig {
-        connect_timeout: Duration::from_secs(2),
-        read_timeout: Some(Duration::from_secs(1)),
-        ..TcpConfig::default()
-    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (_sink, mut stream) = RtuOverTcpTransport::connect(addr, TcpConfig::default())
+        .await
+        .unwrap();
+    let (peer, _) = listener.accept().await.unwrap();
 
-    let (_sink, mut stream) = RtuOverTcpTransport::connect(addr, config).await.unwrap();
-
-    // Don't send anything — server will close after accept.
-    // Give server time to close.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    // recv should return Timeout or Disconnected.
-    let result = stream.recv().await;
-    assert!(result.is_err(), "expected error, got {result:?}");
+    // The reader sees the end of the connection without a request.
+    let reader = tokio::spawn(async move { stream.recv().await });
+    drop(peer);
+    let result = reader.await.unwrap();
+    assert!(
+        matches!(result, Err(TransportError::Disconnected)),
+        "{result:?}"
+    );
 }
 
 #[tokio::test]

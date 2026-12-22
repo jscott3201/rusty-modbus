@@ -1,5 +1,7 @@
 //! RTU transport error types.
 
+use std::time::Duration;
+
 use rusty_modbus_frame::FrameError;
 use rusty_modbus_tcp::TransportError;
 
@@ -10,6 +12,15 @@ pub enum RtuConfigError {
     /// A baud rate of zero cannot be used for timing calculations or a serial port.
     #[error("RTU baud rate must be greater than zero")]
     ZeroBaudRate,
+
+    /// The quiet time is shorter than t3.5, the silence that any request needs before it.
+    #[error("RTU quiet time {quiet_time:?} is shorter than t3.5, {t3_5:?}")]
+    QuietTimeTooShort {
+        /// The quiet time that was asked for.
+        quiet_time: Duration,
+        /// t3.5 at the baud rate and character format of the line.
+        t3_5: Duration,
+    },
 }
 
 /// Errors that can occur during RTU transport operations.

@@ -220,18 +220,7 @@ async fn forward_to_backend(
     }
 
     if let Ok(Ok(rtu_response)) = time::timeout(serial_timeout, rtu_stream.recv()).await {
-        // The transport returns only responses from the addressed unit. One with
-        // another function code answers another request, and the TCP client could
-        // not tell. An exception sets fc | 0x80, so compare modulo that bit.
-        let resp_fc = rtu_response.pdu.first().copied().unwrap_or(0);
-        if (resp_fc & 0x7F) != fc {
-            return translator::make_exception_frame(
-                txn_id,
-                unit_id,
-                fc,
-                ExceptionCode::GatewayTargetDeviceFailedToRespond.code(),
-            );
-        }
+        // The transport has checked that this answers the request.
         translator::rtu_to_mbap(&rtu_response, txn_id, unit_id)
     } else {
         translator::make_exception_frame(
