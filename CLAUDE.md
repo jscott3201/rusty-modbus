@@ -60,7 +60,7 @@ Layer 1: frame (Tokio codecs, CRC-16, owned Bytes types)
 Layer 0: codec (sans-IO, no_std) / types (newtypes, no_std)
 ```
 
-**Foundation crates (`types`, `codec`) are `no_std` with zero allocator requirement.** They operate on `&[u8]` slices (decode) and `&mut [u8]` buffers (encode). This is deliberate — do not add `std` or `alloc` dependencies to them.
+**Foundation crates (`types`, `codec`) are `no_std` with zero allocator requirement.** They operate on `&[u8]` slices (decode) and `&mut [u8]` buffers (encode). This is deliberate — do not add `std` or `alloc` dependencies to them. `scripts/ci-bare-metal.sh` builds them for Cortex-M0+, Cortex-M4F, RISC-V and wasm32; add every new `no_std` crate to its list.
 
 ### Key Design Patterns
 
@@ -95,8 +95,8 @@ PyO3 0.30 + maturin crate providing `rusty_modbus` Python package. Excluded from
 
 Four GitHub Actions workflows model a `feature → dev → main` flow plus tag releases:
 
-- **`ci.yml`** (PRs → `dev`): fmt, clippy (`-D warnings`), nextest + doctests on Linux, and cargo-deny (only when dependency manifests change). The everyday fast gate.
-- **`release.yml`** (PRs → `main`): the comprehensive pre-release gate — fmt, clippy + nextest/doctests across Linux/macOS/Windows, feature-flag combination checks (facade no-default/full/all-features + no_std foundation), cargo-deny (`bans licenses sources`), and cargo-audit.
+- **`ci.yml`** (PRs → `dev`): fmt, clippy (`-D warnings`), nextest + doctests on Linux, `scripts/ci-bare-metal.sh`, and cargo-deny (only when dependency manifests change). The everyday fast gate.
+- **`release.yml`** (PRs → `main`): the comprehensive pre-release gate — fmt, clippy + nextest/doctests across Linux/macOS/Windows, feature-flag combination checks (facade no-default/full/all-features), `scripts/ci-bare-metal.sh`, cargo-deny (`bans licenses sources`), and cargo-audit.
 - **`nightly.yml`** (06:30 UTC daily + push to `main`): clippy + tests on macOS, and a cargo-audit advisory-db drift scan against the pinned `Cargo.lock`.
 - **`publish.yml`** (`v*` tags): validate tag matches version → publish crates sequentially → build CLI binaries for 5 targets → GitHub release.
 

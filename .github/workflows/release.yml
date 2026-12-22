@@ -115,10 +115,8 @@ jobs:
           cargo check -p rusty-modbus --no-default-features --locked
           cargo check -p rusty-modbus --features full --locked
           cargo check -p rusty-modbus --all-features --locked
-      - name: no_std foundation builds without std
-        run: |
-          cargo check -p rusty-modbus-types --no-default-features --locked
-          cargo check -p rusty-modbus-codec --no-default-features --locked
+      - name: no_std crates build for bare-metal and wasm32 targets
+        run: scripts/ci-bare-metal.sh
       - name: publishable crates pin inter-crate versions
         # Catches the path-only-dependency publish failure before a release is
         # ever tagged (publish.yml re-checks it right before the publish loop).
