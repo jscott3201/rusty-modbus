@@ -6,8 +6,8 @@
 
 use std::time::Duration;
 
-use rusty_modbus_frame::{crc16, verify_crc};
-use rusty_modbus_rtu::{
+use rusty_modbus_core::crc::{crc16, verify_crc};
+use rusty_modbus_core::rtu::assembler::{
     AssemblerDiscardReason, AssemblerError, AssemblerOutcome, AssemblerRecovery, AssemblerState,
     RtuFrameAssembler, RtuTimestamp, RtuTiming,
 };

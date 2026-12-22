@@ -5,7 +5,8 @@
 )]
 
 use bytes::BytesMut;
-use rusty_modbus_frame::{Frame, FrameError, FrameHeader, verify_crc};
+use rusty_modbus_core::crc::verify_crc;
+use rusty_modbus_frame::{Frame, FrameError, FrameHeader};
 use rusty_modbus_types::MAX_PDU_SIZE;
 use tokio_util::codec::{Decoder, Encoder};
 

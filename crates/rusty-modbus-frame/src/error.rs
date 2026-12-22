@@ -1,6 +1,7 @@
 //! Frame-layer error types.
 
 use rusty_modbus_codec::DecodeError;
+use rusty_modbus_core::rtu::length::LengthError;
 
 /// Errors that can occur during frame-level decode/encode.
 #[derive(Debug, thiserror::Error)]
@@ -85,4 +86,17 @@ pub enum FrameError {
     /// PDU decode error.
     #[error("decode error: {0}")]
     Decode(#[from] DecodeError),
+}
+
+impl From<LengthError> for FrameError {
+    fn from(error: LengthError) -> Self {
+        match error {
+            LengthError::Indeterminate { function_code } => {
+                Self::IndeterminateRtuOverTcpFrameLength { function_code }
+            }
+            LengthError::InvalidLength { length, maximum } => {
+                Self::InvalidRtuOverTcpFrameLength { length, maximum }
+            }
+        }
+    }
 }

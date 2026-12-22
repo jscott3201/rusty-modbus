@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 
 use libfuzzer_sys::fuzz_target;
-use rusty_modbus_frame::verify_crc;
-use rusty_modbus_rtu::{
+use rusty_modbus_core::crc::verify_crc;
+use rusty_modbus_core::rtu::assembler::{
     AssemblerDeadline, AssemblerError, AssemblerOutcome, AssemblerState, RtuFrameAssembler,
     RtuTimestamp, RtuTiming,
 };

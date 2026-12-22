@@ -5,14 +5,13 @@
 //! times and timestamps reconstructed from an operating-system buffer do not
 //! satisfy that contract.
 
-use std::fmt;
-use std::time::Duration;
+use core::fmt;
+use core::time::Duration;
 
-use rusty_modbus_frame::verify_crc;
 use rusty_modbus_types::MAX_RTU_ADU_SIZE;
 use thiserror::Error;
 
-use crate::ResolvedRtuConfig;
+use crate::crc::verify_crc;
 
 const MIN_RTU_ADU_SIZE: usize = 4;
 
@@ -110,14 +109,6 @@ impl RtuTiming {
     #[must_use]
     pub const fn t3_5(self) -> Duration {
         Duration::from_nanos(self.t3_5_nanos)
-    }
-}
-
-impl TryFrom<&ResolvedRtuConfig> for RtuTiming {
-    type Error = RtuTimingError;
-
-    fn try_from(config: &ResolvedRtuConfig) -> Result<Self, Self::Error> {
-        Self::new(config.t1_5(), config.t3_5())
     }
 }
 
@@ -345,8 +336,7 @@ impl State {
 /// does not invalidate a candidate. Candidate validation checks the RTU ADU
 /// envelope and whole-candidate CRC, not PDU function semantics.
 ///
-/// The assembler is not connected to [`SerialTransport`](crate::SerialTransport)
-/// or any async runtime. Its fixed candidate and output storage avoid heap
+/// The assembler is not connected to a serial port or any async runtime. Its fixed candidate and output storage avoid heap
 /// allocation during event processing.
 pub struct RtuFrameAssembler {
     timing: RtuTiming,
@@ -393,17 +383,6 @@ impl RtuFrameAssembler {
                 quarantine_recoveries: 0,
             },
         }
-    }
-
-    /// Construct an assembler from a resolved strict RTU configuration.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RtuTimingError`] if the resolved intervals cannot be represented
-    /// by the assembler. Values produced by the current strict configuration
-    /// resolver satisfy these bounds.
-    pub fn from_resolved(config: &ResolvedRtuConfig) -> Result<Self, RtuTimingError> {
-        RtuTiming::try_from(config).map(Self::new)
     }
 
     /// Return the validated timing used by this assembler.
@@ -644,12 +623,12 @@ fn saturating_increment(counter: &mut u64) {
 
 #[cfg(test)]
 mod tests {
-    use std::mem::size_of;
-
-    use rusty_modbus_frame::crc16;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use core::mem::size_of;
 
     use super::*;
-    use crate::{RtuSerialFormat, StrictRtuConfig};
+    use crate::crc::crc16;
 
     const T1_5: u64 = 10;
     const T3_5: u64 = 20;
@@ -718,23 +697,6 @@ mod tests {
             RtuTiming::new(Duration::from_nanos(1), Duration::from_secs(u64::MAX)),
             Err(RtuTimingError::T3_5OutOfRange)
         );
-    }
-
-    #[test]
-    fn timing_converts_directly_from_resolved_config() {
-        let resolved = StrictRtuConfig::new(
-            19_200,
-            RtuSerialFormat::EightEvenOne,
-            Duration::from_secs(1),
-        )
-        .unwrap()
-        .resolve();
-        let timing = RtuTiming::try_from(&resolved).unwrap();
-        let assembler = RtuFrameAssembler::from_resolved(&resolved).unwrap();
-
-        assert_eq!(timing.t1_5(), resolved.t1_5());
-        assert_eq!(timing.t3_5(), resolved.t3_5());
-        assert_eq!(assembler.timing(), timing);
     }
 
     #[test]

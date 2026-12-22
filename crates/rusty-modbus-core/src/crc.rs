@@ -34,7 +34,9 @@ pub fn crc16(data: &[u8]) -> u16 {
     crc
 }
 
-pub(crate) fn crc16_update(crc: u16, byte: u8) -> u16 {
+/// Add one byte to a running CRC.
+#[must_use]
+pub fn crc16_update(crc: u16, byte: u8) -> u16 {
     let index = (crc ^ u16::from(byte)) & 0xFF;
     (crc >> 8) ^ CRC_TABLE[index as usize]
 }

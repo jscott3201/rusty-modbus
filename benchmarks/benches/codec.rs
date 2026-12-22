@@ -9,7 +9,7 @@ use rusty_modbus_codec::request::{
 };
 use rusty_modbus_codec::response::{ReadCoilsResponse, ReadHoldingRegistersResponse};
 use rusty_modbus_codec::{RequestPdu, ResponsePdu, decode_request, decode_response};
-use rusty_modbus_frame::crc::{crc16, verify_crc};
+use rusty_modbus_core::crc::{crc16, verify_crc};
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_frame::mbap::MbapCodec;
 use rusty_modbus_frame::owned::OwnedResponsePdu;
@@ -282,7 +282,7 @@ fn bench_verify_crc_frame(c: &mut Criterion) {
     let frame = [&data[..], &crc.to_le_bytes()].concat();
 
     c.bench_function("verify_crc_frame", |b| {
-        b.iter(|| black_box(rusty_modbus_frame::crc::verify_crc(black_box(&frame))));
+        b.iter(|| black_box(rusty_modbus_core::crc::verify_crc(black_box(&frame))));
     });
 }
 

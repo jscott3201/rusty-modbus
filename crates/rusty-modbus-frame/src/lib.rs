@@ -6,7 +6,6 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::all, clippy::pedantic)]
 
-pub mod crc;
 pub mod error;
 pub mod frame;
 pub mod mbap;
@@ -16,7 +15,6 @@ pub mod rtu;
 #[cfg(feature = "rtu")]
 pub mod rtu_tcp;
 
-pub use crc::{crc16, verify_crc};
 pub use error::FrameError;
 pub use frame::{Frame, FrameHeader, RtuFrameMeta};
 pub use mbap::MbapCodec;

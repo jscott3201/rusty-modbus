@@ -36,10 +36,11 @@
 //! length only; it does not validate quantities, values, or other PDU semantics.
 
 use bytes::{BufMut, BytesMut};
+use rusty_modbus_core::crc::{crc16, crc16_update};
+use rusty_modbus_core::rtu::length::{Direction, strict_pdu_length};
 use rusty_modbus_types::{MAX_PDU_SIZE, MAX_RTU_ADU_SIZE};
 use tokio_util::codec::{Decoder, Encoder};
 
-use crate::crc::{crc16, crc16_update};
 use crate::error::FrameError;
 use crate::frame::{Frame, FrameHeader};
 
@@ -190,13 +191,16 @@ fn decode_strict(
         return Ok(None);
     }
 
+    let direction = match direction {
+        RtuOverTcpDirection::Request => Direction::Request,
+        RtuOverTcpDirection::Response => Direction::Response,
+    };
     let Some(pdu_len) = strict_pdu_length(src, direction)? else {
         if src.len() >= MAX_RTU_ADU_SIZE {
             return Err(FrameError::Truncated);
         }
         return Ok(None);
     };
-    validate_strict_pdu_length(pdu_len)?;
     let adu_len = pdu_len + 3;
 
     if src.len() < adu_len {
@@ -211,151 +215,6 @@ fn decode_strict(
     }
 
     Ok(Some(split_frame(src, adu_len)))
-}
-
-fn strict_pdu_length(
-    src: &[u8],
-    direction: RtuOverTcpDirection,
-) -> Result<Option<usize>, FrameError> {
-    let function_code = src[1];
-    if function_code & 0x80 != 0 {
-        return match direction {
-            RtuOverTcpDirection::Response
-                if strict_supports_standard_base_function(function_code & 0x7F) =>
-            {
-                Ok(Some(2))
-            }
-            RtuOverTcpDirection::Request | RtuOverTcpDirection::Response => {
-                Err(indeterminate(function_code))
-            }
-        };
-    }
-
-    match (function_code, direction) {
-        (0x01..=0x04, RtuOverTcpDirection::Request)
-        | (0x05 | 0x06, _)
-        | (0x0B | 0x0F | 0x10, RtuOverTcpDirection::Response) => Ok(Some(5)),
-        (0x01..=0x04 | 0x0C | 0x11 | 0x17, RtuOverTcpDirection::Response) | (0x14 | 0x15, _) => {
-            pdu_length_from_u8_count(src, 2, 2)
-        }
-        (0x07 | 0x0B | 0x0C | 0x11, RtuOverTcpDirection::Request) => Ok(Some(1)),
-        (0x07, RtuOverTcpDirection::Response) => Ok(Some(2)),
-        (0x08, _) => diagnostic_pdu_length(src),
-        (0x0F | 0x10, RtuOverTcpDirection::Request) => pdu_length_from_u8_count(src, 6, 6),
-        (0x16, _) => Ok(Some(7)),
-        (0x17, RtuOverTcpDirection::Request) => pdu_length_from_u8_count(src, 10, 10),
-        (0x18, RtuOverTcpDirection::Request) => Ok(Some(3)),
-        (0x18, RtuOverTcpDirection::Response) => pdu_length_from_u16_count(src, 3, 2),
-        (0x2B, RtuOverTcpDirection::Request) => mei_request_pdu_length(src),
-        (0x2B, RtuOverTcpDirection::Response) => mei_response_pdu_length(src),
-        _ => Err(indeterminate(function_code)),
-    }
-}
-
-const fn strict_supports_standard_base_function(function_code: u8) -> bool {
-    matches!(
-        function_code,
-        0x01..=0x08
-            | 0x0B
-            | 0x0C
-            | 0x0F..=0x11
-            | 0x14..=0x18
-            | 0x2B
-    )
-}
-
-fn pdu_length_from_u8_count(
-    src: &[u8],
-    base_pdu_len: usize,
-    count_adu_index: usize,
-) -> Result<Option<usize>, FrameError> {
-    let Some(&count) = src.get(count_adu_index) else {
-        return Ok(None);
-    };
-    let length = base_pdu_len + usize::from(count);
-    validate_strict_pdu_length(length)?;
-    Ok(Some(length))
-}
-
-fn pdu_length_from_u16_count(
-    src: &[u8],
-    base_pdu_len: usize,
-    count_adu_index: usize,
-) -> Result<Option<usize>, FrameError> {
-    let Some(bytes) = src.get(count_adu_index..count_adu_index + 2) else {
-        return Ok(None);
-    };
-    let count = usize::from(u16::from_be_bytes([bytes[0], bytes[1]]));
-    let length = base_pdu_len + count;
-    validate_strict_pdu_length(length)?;
-    Ok(Some(length))
-}
-
-fn diagnostic_pdu_length(src: &[u8]) -> Result<Option<usize>, FrameError> {
-    let Some(bytes) = src.get(2..4) else {
-        return Ok(None);
-    };
-    let sub_function = u16::from_be_bytes([bytes[0], bytes[1]]);
-
-    // Return Query Data (0x0000) is variable. Force Listen Only Mode (0x0004)
-    // has no normal response. Every other sub-function represented by the
-    // current standard type has exactly one two-byte data word.
-    match sub_function {
-        0x0001..=0x0003 | 0x000A..=0x0012 | 0x0014 => Ok(Some(5)),
-        _ => Err(indeterminate(0x08)),
-    }
-}
-
-fn mei_request_pdu_length(src: &[u8]) -> Result<Option<usize>, FrameError> {
-    let Some(&mei_type) = src.get(2) else {
-        return Ok(None);
-    };
-    if mei_type == 0x0E {
-        Ok(Some(4))
-    } else {
-        Err(indeterminate(0x2B))
-    }
-}
-
-fn mei_response_pdu_length(src: &[u8]) -> Result<Option<usize>, FrameError> {
-    let Some(&mei_type) = src.get(2) else {
-        return Ok(None);
-    };
-    if mei_type != 0x0E {
-        return Err(indeterminate(0x2B));
-    }
-    let Some(&object_count) = src.get(7) else {
-        return Ok(None);
-    };
-
-    let mut pdu_len = 7usize;
-    let minimum = pdu_len + usize::from(object_count) * 2;
-    validate_strict_pdu_length(minimum)?;
-
-    for _ in 0..object_count {
-        let object_adu_index = 1 + pdu_len;
-        let Some(header) = src.get(object_adu_index..object_adu_index + 2) else {
-            return Ok(None);
-        };
-        pdu_len += 2 + usize::from(header[1]);
-        validate_strict_pdu_length(pdu_len)?;
-    }
-
-    Ok(Some(pdu_len))
-}
-
-fn validate_strict_pdu_length(length: usize) -> Result<(), FrameError> {
-    if length > MAX_PDU_SIZE {
-        return Err(FrameError::InvalidRtuOverTcpFrameLength {
-            length,
-            maximum: MAX_PDU_SIZE,
-        });
-    }
-    Ok(())
-}
-
-const fn indeterminate(function_code: u8) -> FrameError {
-    FrameError::IndeterminateRtuOverTcpFrameLength { function_code }
 }
 
 fn split_frame(src: &mut BytesMut, adu_len: usize) -> Frame {
@@ -408,7 +267,7 @@ fn validate_outgoing_pdu(pdu_len: usize) -> Result<(), FrameError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crc::verify_crc;
+    use rusty_modbus_core::crc::verify_crc;
 
     /// Build a valid RTU frame: [`unit_id`, pdu..., `crc_lo`, `crc_hi`].
     fn make_rtu_frame(unit_id: u8, pdu: &[u8]) -> Vec<u8> {

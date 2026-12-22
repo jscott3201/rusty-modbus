@@ -5,10 +5,10 @@
 //! This codec validates the CRC-16 and extracts the PDU from a complete frame.
 
 use bytes::{BufMut, BytesMut};
+use rusty_modbus_core::crc::{crc16, verify_crc};
 use rusty_modbus_types::{MAX_PDU_SIZE, MAX_RTU_ADU_SIZE};
 use tokio_util::codec::{Decoder, Encoder};
 
-use crate::crc::{crc16, verify_crc};
 use crate::error::FrameError;
 use crate::frame::{Frame, FrameHeader};
 

@@ -3,7 +3,7 @@
 //! Verifies the CRC-16 implementation against known test vectors and the
 //! Modbus RTU wire format specification (little-endian CRC storage).
 
-use rusty_modbus_frame::crc::{crc16, verify_crc};
+use rusty_modbus_core::crc::{crc16, verify_crc};
 
 // ── Algorithm specification ────────────────────────────────────────
 // Polynomial: 0xA001 (reflected 0x8005)

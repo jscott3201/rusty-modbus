@@ -3,6 +3,8 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use rusty_modbus_core::rtu::assembler::{RtuTiming, RtuTimingError};
+
 use crate::error::RtuConfigError;
 
 /// Number of data bits per character.
@@ -311,6 +313,14 @@ impl From<&StrictRtuConfig> for ResolvedRtuConfig {
 impl From<StrictRtuConfig> for ResolvedRtuConfig {
     fn from(config: StrictRtuConfig) -> Self {
         Self::from(&config)
+    }
+}
+
+impl TryFrom<&ResolvedRtuConfig> for RtuTiming {
+    type Error = RtuTimingError;
+
+    fn try_from(config: &ResolvedRtuConfig) -> Result<Self, Self::Error> {
+        Self::new(config.t1_5(), config.t3_5())
     }
 }
 
@@ -654,5 +664,20 @@ mod tests {
         assert_eq!(resolved.character_time(), Duration::from_nanos(3));
         assert_eq!(resolved.t1_5(), Duration::from_micros(750));
         assert_eq!(resolved.t3_5(), Duration::from_micros(1_750));
+    }
+
+    #[test]
+    fn timing_converts_directly_from_resolved_config() {
+        let resolved = StrictRtuConfig::new(
+            19_200,
+            RtuSerialFormat::EightEvenOne,
+            Duration::from_secs(1),
+        )
+        .unwrap()
+        .resolve();
+        let timing = RtuTiming::try_from(&resolved).unwrap();
+
+        assert_eq!(timing.t1_5(), resolved.t1_5());
+        assert_eq!(timing.t3_5(), resolved.t3_5());
     }
 }

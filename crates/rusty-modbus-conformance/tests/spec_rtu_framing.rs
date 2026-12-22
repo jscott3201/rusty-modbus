@@ -4,8 +4,8 @@
 //! framing specification: unit_id(1) + PDU + CRC-16/LE(2).
 
 use bytes::{Bytes, BytesMut};
+use rusty_modbus_core::crc::{crc16, verify_crc};
 use rusty_modbus_frame::Frame;
-use rusty_modbus_frame::crc::{crc16, verify_crc};
 use rusty_modbus_frame::frame::FrameHeader;
 use rusty_modbus_frame::rtu_tcp::{
     ConfiguredRtuOverTcpCodec, RtuOverTcpCodec, RtuOverTcpDirection, RtuOverTcpFramingPolicy,

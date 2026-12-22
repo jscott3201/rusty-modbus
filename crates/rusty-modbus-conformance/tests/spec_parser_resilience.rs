@@ -9,7 +9,7 @@ use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError};
 use rusty_modbus_codec::{
     DecodeError, RequestPdu, ResponsePdu, decode_pdu_ref, decode_request, decode_response,
 };
-use rusty_modbus_frame::crc::{crc16, verify_crc};
+use rusty_modbus_core::crc::{crc16, verify_crc};
 use rusty_modbus_frame::rtu::RtuCodec;
 use rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
 use rusty_modbus_frame::{Frame, FrameError, FrameHeader, MbapCodec};
