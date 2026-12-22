@@ -4,7 +4,7 @@
 //! `SerialTransport` and provide no evidence about serial-driver timestamp
 //! quality or operating-system read boundaries.
 
-use rusty_modbus_core::crc::{crc16, verify_crc};
+use rusty_modbus_core::crc::crc16;
 use rusty_modbus_core::rtu::assembler::{
     Assembler, AssemblerState, DiscardReason, Outcome, Recovery,
 };
@@ -41,62 +41,80 @@ fn feed(assembler: &mut Assembler, bytes: &[u8], start: u64) -> u64 {
 #[test]
 fn t3_5_boundary_emits_complete_adu_and_retains_new_byte() {
     let adu = valid_adu(&[1, 3, 0, 0, 0, 1]);
+    let next = valid_adu(&[2, 6, 0, 7, 0, 9]);
     let mut assembler = assembler();
     let last = feed(&mut assembler, &adu, 0);
     let boundary = assembler.next_deadline().unwrap();
     assert_eq!(boundary, at(last + T3_5));
 
     assert_eq!(
-        assembler.on_byte(boundary, 0xAA),
+        assembler.on_byte(boundary, next[0]),
         Outcome::Frame(check_frame(&adu).unwrap())
     );
     assert_eq!(assembler.state(), AssemblerState::Collecting);
-    assert_eq!(assembler.candidate_len(), 1);
 
     // A timer set for the frame before must not end the new one.
     assert_eq!(assembler.on_deadline(boundary), Outcome::Progress);
-    assert_eq!(assembler.candidate_len(), 1);
+    let last = feed(&mut assembler, &next[1..], last + T3_5 + 1);
+    assert_eq!(
+        assembler.on_deadline(at(last + T3_5)),
+        Outcome::Frame(check_frame(&next).unwrap())
+    );
 }
 
 #[test]
 fn t1_5_boundary_is_inclusive_and_later_byte_quarantines() {
-    let mut assembler = assembler();
-    assert_eq!(assembler.on_byte(at(0), 1), Outcome::Progress);
-    assert_eq!(assembler.on_byte(at(T1_5), 3), Outcome::Progress);
-    assert_eq!(assembler.candidate_len(), 2);
-
+    let adu = valid_adu(&[1, 3]);
+    let mut slow = assembler();
+    for (now, byte) in [0, 10, 20, 30].into_iter().zip(&adu) {
+        assert_eq!(slow.on_byte(at(now), *byte), Outcome::Progress);
+    }
     assert_eq!(
-        assembler.on_byte(at(T1_5 + T1_5 + 1), 0),
+        slow.on_deadline(at(50)),
+        Outcome::Frame(check_frame(&adu).unwrap())
+    );
+
+    let mut broken = assembler();
+    assert_eq!(broken.on_byte(at(0), 1), Outcome::Progress);
+    assert_eq!(broken.on_byte(at(10), 3), Outcome::Progress);
+    assert_eq!(
+        broken.on_byte(at(21), 0),
         Outcome::Discarded(DiscardReason::InterCharacterGap)
     );
-    assert_eq!(assembler.state(), AssemblerState::Quarantined);
-    assert_eq!(assembler.candidate_len(), 0);
+    assert_eq!(broken.state(), AssemblerState::Quarantined);
+    assert_eq!(broken.next_deadline(), Some(at(41)));
 }
 
 #[test]
 fn quarantine_tracks_latest_noise_before_recovery() {
+    let adu = valid_adu(&[1, 3]);
     let mut assembler = assembler();
     let _ = assembler.on_byte(at(0), 1);
-    let _ = assembler.on_byte(at(T1_5 + 1), 2);
-    let first_deadline = assembler.next_deadline().unwrap();
-    let noise_at = T1_5 + 2;
-    let _ = assembler.on_byte(at(noise_at), 3);
+    let _ = assembler.on_byte(at(11), 2);
+    assert_eq!(assembler.next_deadline(), Some(at(31)));
+    assert_eq!(assembler.on_byte(at(26), 3), Outcome::Progress);
 
-    assert_eq!(assembler.on_deadline(first_deadline), Outcome::Progress);
+    assert_eq!(assembler.on_deadline(at(31)), Outcome::Progress);
     assert_eq!(assembler.state(), AssemblerState::Quarantined);
     assert_eq!(
-        assembler.on_byte(at(noise_at + T3_5), 4),
+        assembler.on_byte(at(46), adu[0]),
         Outcome::Recovered(Recovery::CandidateStarted)
     );
-    assert_eq!(assembler.candidate_len(), 1);
+    assert_eq!(assembler.take_counters().quarantine_recoveries, 1);
+
+    feed(&mut assembler, &adu[1..], 47);
+    assert_eq!(
+        assembler.on_deadline(at(69)),
+        Outcome::Frame(check_frame(&adu).unwrap())
+    );
 }
 
 #[test]
 fn complete_candidate_crc_does_not_scan_valid_prefixes() {
     let mut bytes = valid_adu(&[1, 3]);
-    assert!(verify_crc(&bytes));
+    assert!(check_frame(&bytes).is_ok());
     bytes.push(0xAA);
-    assert!(!verify_crc(&bytes));
+    assert!(check_frame(&bytes).is_err());
     let mut assembler = assembler();
     feed(&mut assembler, &bytes, 0);
     let deadline = assembler.next_deadline().unwrap();
@@ -117,7 +135,7 @@ fn overlength_enters_quarantine_without_retaining_violating_byte() {
         Outcome::Discarded(DiscardReason::Overlength)
     );
     assert_eq!(assembler.state(), AssemblerState::Quarantined);
-    assert_eq!(assembler.candidate_len(), 0);
+    assert_eq!(assembler.next_deadline(), Some(at(276)));
     assert_eq!(assembler.take_counters().bytes_observed, 257);
 }
 
@@ -133,7 +151,6 @@ fn early_and_regressing_events_preserve_active_candidate() {
         Outcome::Progress
     );
     assert_eq!(assembler.on_deadline(at(0)), Outcome::Progress);
-    assert_eq!(assembler.candidate_len(), adu.len());
     assert_eq!(assembler.next_deadline(), Some(deadline));
 
     assert_eq!(
@@ -142,7 +159,7 @@ fn early_and_regressing_events_preserve_active_candidate() {
     );
     let counters = assembler.take_counters();
     assert_eq!(counters.early_deadlines, 2);
-    assert_eq!(counters.timestamp_regressions, 1);
+    assert_eq!(counters.timestamp_regressions, 0);
 }
 
 #[test]

@@ -61,6 +61,7 @@ pub enum Outcome<'a> {
 
 /// Counts since the host last took them. Each stops at [`u32::MAX`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Counters {
     /// Bytes passed in.
     pub bytes_observed: u32,
@@ -76,7 +77,7 @@ pub struct Counters {
     pub crc_mismatch_discards: u32,
     /// Deadline calls with no deadline due.
     pub early_deadlines: u32,
-    /// Calls whose `now` was earlier than that of the call before.
+    /// Bytes with a time earlier than the last one.
     pub timestamp_regressions: u32,
     /// Times that the line was silent for t3.5 after bytes were thrown away.
     pub quarantine_recoveries: u32,
@@ -98,9 +99,11 @@ enum State {
 ///
 /// A frame is checked for its length and CRC, not for what its PDU means.
 ///
-/// Pass in all bytes that have arrived before calling
-/// [`on_deadline`](Self::on_deadline). A `now` earlier than that of the call before
-/// counts as the same time.
+/// When the deadline comes, read the clock, pass in all bytes that are waiting, then
+/// call [`on_deadline`](Self::on_deadline) with that reading. In any other order, a
+/// byte that came in time can be taken for one that came after the frame.
+///
+/// A byte with a time earlier than the last one counts as arriving at the last one.
 ///
 /// ```
 /// use core::num::NonZeroU32;
@@ -182,15 +185,6 @@ impl Assembler {
         }
     }
 
-    /// The number of bytes collected for the frame that is arriving.
-    #[must_use]
-    pub const fn candidate_len(&self) -> usize {
-        match self.state {
-            State::Collecting { len, .. } => len,
-            State::Idle | State::Quarantined { .. } => 0,
-        }
-    }
-
     /// When to call [`on_deadline`](Self::on_deadline): t3.5 after the last byte.
     ///
     /// Each byte moves it. There is none while the assembler is idle.
@@ -216,7 +210,11 @@ impl Assembler {
     /// which is the outcome, and starts the next frame.
     pub fn on_byte(&mut self, now: Instant, byte: u8) -> Outcome<'_> {
         count(&mut self.counters.bytes_observed);
-        let now = self.advance(now);
+        if now < self.last_now {
+            count(&mut self.counters.timestamp_regressions);
+        }
+        let now = now.max(self.last_now);
+        self.last_now = now;
 
         match self.state {
             State::Idle => {
@@ -263,14 +261,16 @@ impl Assembler {
 
     /// Ends the frame if [`next_deadline`](Self::next_deadline) is not after `now`.
     ///
-    /// A call with no deadline due leaves the frame alone, so a timer that was set
-    /// before the last byte came may still fire.
+    /// A call with no deadline due is counted and does nothing else, so a timer that
+    /// was set before the last byte came may still fire. Its `now` is forgotten, so a
+    /// byte that arrived before it may still be passed in.
     pub fn on_deadline(&mut self, now: Instant) -> Outcome<'_> {
-        let now = self.advance(now);
+        let now = now.max(self.last_now);
         if self.next_deadline().is_none_or(|deadline| now < deadline) {
             count(&mut self.counters.early_deadlines);
             return Outcome::Progress;
         }
+        self.last_now = now;
 
         match core::mem::replace(&mut self.state, State::Idle) {
             State::Idle => Outcome::Progress,
@@ -280,16 +280,6 @@ impl Assembler {
                 Outcome::Recovered(Recovery::Idle)
             }
         }
-    }
-
-    /// Records `now` and returns the time that it counts as.
-    fn advance(&mut self, now: Instant) -> Instant {
-        if now < self.last_now {
-            count(&mut self.counters.timestamp_regressions);
-        } else {
-            self.last_now = now;
-        }
-        self.last_now
     }
 
     fn start_candidate(&mut self, now: Instant, byte: u8) {
@@ -302,7 +292,9 @@ impl Assembler {
 
     /// Checks the first `len` bytes of the buffer, which are a whole frame.
     fn finish_candidate(&mut self, len: usize) -> Outcome<'_> {
-        match check_frame(&self.buffer[..len]) {
+        // `len` is never above the size of the buffer. A plain index would still leave
+        // a call to the panic handler in firmware.
+        match check_frame(self.buffer.get(..len).unwrap_or_default()) {
             Ok(frame) => {
                 count(&mut self.counters.valid_frames);
                 Outcome::Frame(frame)
@@ -331,7 +323,7 @@ mod tests {
     use core::mem::size_of;
 
     use super::*;
-    use crate::crc::{crc16, verify_crc};
+    use crate::crc::crc16;
     use crate::time::Duration;
 
     const T1_5: u64 = 10;
@@ -350,6 +342,14 @@ mod tests {
         let mut adu = data.to_vec();
         adu.extend_from_slice(&crc16(data).to_le_bytes());
         adu
+    }
+
+    /// The number of bytes collected for the frame that is arriving.
+    fn candidate_len(assembler: &Assembler) -> usize {
+        match assembler.state {
+            State::Collecting { len, .. } => len,
+            State::Idle | State::Quarantined { .. } => 0,
+        }
     }
 
     /// Passes in `bytes`, `gap` apart, and returns the time of the last one.
@@ -391,7 +391,7 @@ mod tests {
         let mut at_boundary = assembler();
         assert_eq!(at_boundary.on_byte(at(0), 1), Outcome::Progress);
         assert_eq!(at_boundary.on_byte(at(T1_5), 3), Outcome::Progress);
-        assert_eq!(at_boundary.candidate_len(), 2);
+        assert_eq!(candidate_len(&at_boundary), 2);
 
         let mut over_boundary = assembler();
         assert_eq!(over_boundary.on_byte(at(0), 1), Outcome::Progress);
@@ -400,7 +400,7 @@ mod tests {
             Outcome::Discarded(DiscardReason::InterCharacterGap)
         );
         assert_eq!(over_boundary.state(), AssemblerState::Quarantined);
-        assert_eq!(over_boundary.candidate_len(), 0);
+        assert_eq!(candidate_len(&over_boundary), 0);
         assert_eq!(over_boundary.take_counters().inter_character_discards, 1);
     }
 
@@ -425,12 +425,12 @@ mod tests {
 
         assert_frame(assembler.on_byte(old_deadline, 0xAA), &adu);
         assert_eq!(assembler.state(), AssemblerState::Collecting);
-        assert_eq!(assembler.candidate_len(), 1);
+        assert_eq!(candidate_len(&assembler), 1);
         assert_eq!(assembler.next_deadline(), Some(at(last + 2 * T3_5)));
 
         // The timer for the frame before fires now. It must not touch the new one.
         assert_eq!(assembler.on_deadline(old_deadline), Outcome::Progress);
-        assert_eq!(assembler.candidate_len(), 1);
+        assert_eq!(candidate_len(&assembler), 1);
         assert_eq!(assembler.take_counters().early_deadlines, 1);
     }
 
@@ -441,7 +441,7 @@ mod tests {
         let last = feed_candidate(&mut assembler, &adu, 100, 1);
 
         assert_frame(assembler.on_byte(at(last + T3_5 + 1), 0x55), &adu);
-        assert_eq!(assembler.candidate_len(), 1);
+        assert_eq!(candidate_len(&assembler), 1);
     }
 
     #[test]
@@ -478,9 +478,9 @@ mod tests {
     #[test]
     fn crc_valid_prefix_does_not_create_a_hidden_boundary() {
         let mut candidate = valid_adu(&[1, 3]);
-        assert!(verify_crc(&candidate));
+        assert!(check_frame(&candidate).is_ok());
         candidate.push(0xAA);
-        assert!(!verify_crc(&candidate));
+        assert!(check_frame(&candidate).is_err());
         let mut assembler = assembler();
         feed_candidate(&mut assembler, &candidate, 0, 1);
 
@@ -494,7 +494,7 @@ mod tests {
     fn maximum_candidate_is_fixed_and_257th_byte_quarantines() {
         let mut assembler = assembler();
         let last = feed_candidate(&mut assembler, &[0xAA; MAX_RTU_ADU_SIZE], 0, 1);
-        assert_eq!(assembler.candidate_len(), MAX_RTU_ADU_SIZE);
+        assert_eq!(candidate_len(&assembler), MAX_RTU_ADU_SIZE);
 
         assert_eq!(
             assembler.on_byte(at(last + 1), 0xAA),
@@ -537,7 +537,58 @@ mod tests {
             Outcome::Recovered(Recovery::CandidateStarted)
         );
         assert_eq!(assembler.state(), AssemblerState::Collecting);
-        assert_eq!(assembler.candidate_len(), 1);
+        assert_eq!(candidate_len(&assembler), 1);
+    }
+
+    // The times in the next three tests are written out, so that they do not follow
+    // the code: t1.5 is 10 and t3.5 is 20.
+
+    #[test]
+    fn a_byte_after_t1_5_does_not_end_the_quarantine() {
+        let mut assembler = assembler();
+        assert_eq!(assembler.on_byte(at(0), 1), Outcome::Progress);
+        assert_eq!(
+            assembler.on_byte(at(11), 2),
+            Outcome::Discarded(DiscardReason::InterCharacterGap)
+        );
+
+        assert_eq!(assembler.on_byte(at(26), 3), Outcome::Progress);
+        assert_eq!(assembler.state(), AssemblerState::Quarantined);
+        assert_eq!(assembler.next_deadline(), Some(at(46)));
+        assert_eq!(assembler.take_counters().quarantine_recoveries, 0);
+
+        assert_eq!(
+            assembler.on_byte(at(46), 4),
+            Outcome::Recovered(Recovery::CandidateStarted)
+        );
+        assert_eq!(assembler.take_counters().quarantine_recoveries, 1);
+    }
+
+    #[test]
+    fn a_quarantine_lasts_from_the_byte_that_broke_the_frame() {
+        let mut assembler = assembler();
+        let _ = assembler.on_byte(at(0), 1);
+        let _ = assembler.on_byte(at(11), 2);
+
+        assert_eq!(assembler.next_deadline(), Some(at(31)));
+        assert_eq!(assembler.on_deadline(at(30)), Outcome::Progress);
+        assert_eq!(
+            assembler.on_deadline(at(31)),
+            Outcome::Recovered(Recovery::Idle)
+        );
+    }
+
+    #[test]
+    fn a_quarantine_lasts_from_the_257th_byte() {
+        let mut assembler = assembler();
+        let last = feed_candidate(&mut assembler, &[0xAA; 256], 0, 1);
+        assert_eq!(last, 255);
+
+        assert_eq!(
+            assembler.on_byte(at(256), 0xAA),
+            Outcome::Discarded(DiscardReason::Overlength)
+        );
+        assert_eq!(assembler.next_deadline(), Some(at(276)));
     }
 
     #[test]
@@ -565,7 +616,7 @@ mod tests {
             assembler.on_deadline(at(last + T3_5 - 1)),
             Outcome::Progress
         );
-        assert_eq!(assembler.candidate_len(), adu.len());
+        assert_eq!(candidate_len(&assembler), adu.len());
         assert_eq!(assembler.next_deadline(), deadline);
         assert_frame(finish_at_deadline(&mut assembler), &adu);
         assert_eq!(assembler.take_counters().early_deadlines, 1);
@@ -589,28 +640,43 @@ mod tests {
 
         // The last byte carries a time before that of the byte before it.
         assert_eq!(assembler.on_byte(at(0), adu[4]), Outcome::Progress);
-        assert_eq!(assembler.candidate_len(), 5);
+        assert_eq!(candidate_len(&assembler), 5);
         assert_eq!(assembler.next_deadline(), Some(at(103 + T3_5)));
         assert_eq!(assembler.on_deadline(at(0)), Outcome::Progress);
 
         assert_frame(finish_at_deadline(&mut assembler), &adu);
         let counters = assembler.take_counters();
         assert_eq!(counters.bytes_observed, 5);
-        assert_eq!(counters.timestamp_regressions, 2);
+        assert_eq!(counters.early_deadlines, 1);
+        assert_eq!(counters.timestamp_regressions, 1);
     }
 
     #[test]
-    fn a_deadline_call_also_sets_the_last_time() {
+    fn an_early_deadline_call_does_not_set_the_last_time() {
+        let adu = valid_adu(&[1, 3, 0]);
         let mut assembler = assembler();
-        let _ = assembler.on_byte(at(100), 1);
-        let _ = assembler.on_deadline(at(100 + T1_5));
+        feed_candidate(&mut assembler, &adu[..4], 100, 5);
 
-        assert_eq!(assembler.on_byte(at(101), 3), Outcome::Progress);
-        assert_eq!(
-            assembler.next_deadline(),
-            Some(at(100 + T1_5 + T3_5)),
-            "the byte counts as arriving when the deadline call was made"
-        );
+        // The host reads its clock at 126 and only then finds the byte from 120.
+        assert_eq!(assembler.on_deadline(at(126)), Outcome::Progress);
+        assert_eq!(assembler.on_byte(at(120), adu[4]), Outcome::Progress);
+        assert_eq!(assembler.next_deadline(), Some(at(140)));
+        assert_frame(assembler.on_deadline(at(140)), &adu);
+
+        let counters = assembler.take_counters();
+        assert_eq!(counters.early_deadlines, 1);
+        assert_eq!(counters.timestamp_regressions, 0);
+        assert_eq!(counters.valid_frames, 1);
+    }
+
+    #[test]
+    fn a_deadline_call_that_ends_a_frame_sets_the_last_time() {
+        let mut assembler = assembler();
+        feed_candidate(&mut assembler, &valid_adu(&[1, 3]), 0, 1);
+        assert!(matches!(assembler.on_deadline(at(50)), Outcome::Frame(_)));
+
+        assert_eq!(assembler.on_byte(at(40), 1), Outcome::Progress);
+        assert_eq!(assembler.next_deadline(), Some(at(70)));
         assert_eq!(assembler.take_counters().timestamp_regressions, 1);
     }
 

@@ -13,8 +13,8 @@ where an RTU frame ends.
    each role. It builds for Cortex-M0+, so it uses no compare-and-swap.
 2. **Time is an argument.** Calls take `now`, a monotonic time in nanoseconds. A
    `now` earlier than the last one counts as the last one. `next_deadline()` says
-   when to call `on_deadline(now)`. The host passes in the bytes it already holds
-   before it makes that call.
+   when to call `on_deadline(now)`, which changes nothing if nothing is due. The host
+   passes in the bytes it already holds before it makes that call.
 3. **Input cannot fail.** Bytes and deadlines go in through calls that return no
    error. Bad input is counted and dropped. Constructors and the host's own
    requests can return errors.
