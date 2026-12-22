@@ -57,7 +57,8 @@ by the GitHub release pipeline instead of crates.io.
 | `gateway` | no | `rusty_modbus::gateway`, `rusty_modbus::Gateway` |
 | `pool` | no | `rusty_modbus::pool` |
 | `registers` | no | `rusty_modbus::registers` |
-| `full` | no | All optional features |
+| `full` | no | All optional features except `serde` |
+| `serde` | no | `serde` for `rusty_modbus::types` and, if enabled, `rusty_modbus::registers` |
 
 The foundation crates `types`, `codec`, and `frame` are always re-exported by
 the facade crate.
@@ -343,7 +344,8 @@ I/O and no dependency on the client. The names and rules are in
 
 - `Point::new` checks a `PointFields` and is the only way to make a `Point`, in
   code or through the `serde` feature. A broken rule is a `PointError` that names
-  the field.
+  the field. `PointFields::new`, `Scale::new`, `ScaleRegister::new` and
+  `Plausible::new` take what is required, and the other fields are set afterwards.
 - `Point::decode` takes the point's registers, the contents of its scale register
   and memory for text; the last two are empty for a point without them. It returns
   a `Reading`: `Good`, `Implausible` or `NotAvailable`. `Point::decode_bit` is the

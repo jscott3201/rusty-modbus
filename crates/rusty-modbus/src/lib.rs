@@ -17,6 +17,7 @@
 //! | `pool`    | no      | Connection pooling with raw-drop retirement + verdict-gated TCP client reuse |
 //! | `registers` | no    | Typed values from registers and bits, and back |
 //! | `full`    | no      | All features above |
+//! | `serde`   | no      | `serde` for `types` and, if enabled, `registers`; not part of `full` |
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::all, clippy::pedantic)]

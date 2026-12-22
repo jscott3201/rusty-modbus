@@ -261,6 +261,7 @@ The `rusty-modbus` facade crate re-exports subcrates behind feature flags:
 | `pool`    | no      | `rusty-modbus-pool` |
 | `registers` | no    | `rusty-modbus-registers` |
 | `full`    | no      | all of the above |
+| `serde`   | no      | `serde` for `rusty-modbus-types` and, if enabled, `rusty-modbus-registers`; not part of `full` |
 
 ## Function-code capability inventory
 

@@ -36,6 +36,8 @@ gateway = ["dep:rusty-modbus-gateway", "rtu"]
 pool = ["dep:rusty-modbus-pool", "rusty-modbus-pool/client"]
 registers = ["dep:rusty-modbus-registers"]
 full = ["tcp", "rtu", "rtu-serial", "rtu-tcp", "tls", "server", "gateway", "pool", "registers"]
+# Not in `full`: it changes no API, and most users do not save these types.
+serde = ["rusty-modbus-types/serde", "rusty-modbus-registers?/serde"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }
