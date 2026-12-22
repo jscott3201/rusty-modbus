@@ -15,7 +15,8 @@ pub trait TransportSink: Send {
     /// Send a complete frame to the remote peer.
     ///
     /// An error or cancellation may occur after part or all of the frame was
-    /// written. Callers must not infer zero transmitted bytes from the result.
+    /// written. Callers must not infer zero transmitted bytes from the result. The one
+    /// exception is [`TransportError::LineBusy`], which means that nothing was sent.
     fn send(&mut self, frame: Frame) -> impl Future<Output = Result<(), TransportError>> + Send;
 }
 
@@ -25,7 +26,8 @@ pub trait TransportStream: Send {
     ///
     /// Returns `Err(TransportError::Disconnected)` when the connection is closed.
     /// After [`TransportError::Timeout`] and [`TransportError::FrameDropped`] the
-    /// transport still works. Any other error ends it.
+    /// transport still works. After [`TransportError::NoAnswer`] it may, and the next call
+    /// tells. Any other error ends it.
     fn recv(&mut self) -> impl Future<Output = Result<Frame, TransportError>> + Send;
 }
 

@@ -225,17 +225,29 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
     /// [`from_transport`](Self::from_transport) for Modbus/TCP, which supports full
     /// 16-slot pipelining.
     ///
-    /// The transport finds the end of each response and keeps the silence before each
-    /// request. When it reports [`TransportError::FrameDropped`], the request that this
-    /// names fails with that error and the client goes on. Any other error, except a
-    /// timeout, ends the client.
+    /// The transport finds the end of each response, and keeps a request back until the
+    /// line is free for it. Its errors have these results:
+    ///
+    /// - [`TransportError::FrameDropped`] fails the request that it names, and the client
+    ///   goes on.
+    /// - [`TransportError::NoAnswer`] fails the request that it names with
+    ///   [`ClientError::Timeout`]. The client goes on if the transport does.
+    /// - [`TransportError::LineBusy`] fails the request that was not sent. It does not
+    ///   retire the session and is not retried.
+    /// - Any other error, except a timeout, ends the client.
+    ///
+    /// The transport has a time limit of its own for each answer. If
+    /// [`ClientConfig::timeout`] ends first, the caller gets its timeout, but the
+    /// transport still waits for that answer. On a serial port the next request then
+    /// waits too, and over TCP it closes the connection. The time that a request waits
+    /// for the line counts towards [`ClientConfig::timeout`].
     ///
     /// An RTU frame carries no transaction ID, so only the transport knows which request
     /// a response belongs to. It has to return the response with the header that the
     /// request was sent with, as the transports of `rusty-modbus-rtu` do. A response
     /// with [`FrameHeader::Rtu`] goes to the request that is outstanding when the client
-    /// sees it, which can be a later one. A `FrameDropped` that names such a header fails
-    /// no request, so the request waits for its timeout.
+    /// sees it, which can be a later one. An error that names such a header fails no
+    /// request, so the request waits for its timeout.
     pub fn from_rtu_transport<R: TransportStream + Send + 'static>(
         sink: S,
         stream: R,
@@ -398,14 +410,8 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         match poll_before_deadline_or_cancel(attempt_deadline, operation, sink.send(frame)).await {
             PollOutcome::Ready(Ok(())) => {}
             PollOutcome::Ready(Err(e)) => {
-                let reason = if matches!(&e, TransportError::Timeout) {
-                    SessionRetirementReason::RequestTimedOut
-                } else {
-                    SessionRetirementReason::SendFailed
-                };
-                self.reuse_safety.retire(reason);
                 warn!(txn_id = txn_id.0, error = %e, "failed to send Modbus request");
-                return Err(ClientError::Transport(e));
+                return Err(self.send_failed(e, &mut dispatch));
             }
             PollOutcome::Deadline => {
                 self.reuse_safety
@@ -501,19 +507,25 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         };
         match result {
             Ok(()) => dispatch.disarm(),
-            Err(error) => {
-                let reason = if matches!(&error, TransportError::Timeout) {
-                    SessionRetirementReason::RequestTimedOut
-                } else {
-                    SessionRetirementReason::SendFailed
-                };
-                self.reuse_safety.retire(reason);
-                return Err(ClientError::Transport(error));
-            }
+            Err(error) => return Err(self.send_failed(error, &mut dispatch)),
         }
         debug!("sent Modbus broadcast frame");
 
         Ok(())
+    }
+
+    /// Retires the session after a failed send, unless nothing was sent.
+    fn send_failed(&self, error: TransportError, dispatch: &mut DispatchGuard<'_>) -> ClientError {
+        match error {
+            TransportError::LineBusy => dispatch.disarm(),
+            TransportError::Timeout => self
+                .reuse_safety
+                .retire(SessionRetirementReason::RequestTimedOut),
+            _ => self
+                .reuse_safety
+                .retire(SessionRetirementReason::SendFailed),
+        }
+        ClientError::Transport(error)
     }
 
     fn classify_attempt(

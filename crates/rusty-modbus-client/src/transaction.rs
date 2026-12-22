@@ -10,7 +10,6 @@ use bytes::Bytes;
 use parking_lot::Mutex;
 use rusty_modbus_codec::DecodeError;
 use rusty_modbus_frame::OwnedResponsePdu;
-use rusty_modbus_tcp::TransportError;
 use rusty_modbus_types::{FunctionCode, TransactionId, UnitId};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
@@ -277,12 +276,12 @@ impl TransactionManager {
         deliver_response(&self.reuse_safety, pending, response_unit_id, pdu)
     }
 
-    /// Fail one exact pending transaction, whose answer was a bad frame.
+    /// Fail one exact pending transaction, whose answer was a bad frame or did not come.
     ///
-    /// The transport has dropped the frame and goes on, so nothing else fails.
-    pub fn fail(&self, txn_id: TransactionId, error: TransportError) {
+    /// The transport reports what that means for others, so nothing else fails.
+    pub fn fail(&self, txn_id: TransactionId, error: ClientError) {
         if let Some(pending) = self.take(txn_id) {
-            let _ = pending.sender.send(Err(ClientError::Transport(error)));
+            let _ = pending.sender.send(Err(error));
         }
     }
 
@@ -460,6 +459,7 @@ fn deliver_response(
 #[cfg(test)]
 mod tests {
     use rusty_modbus_frame::FrameError;
+    use rusty_modbus_tcp::TransportError;
 
     use super::*;
 
@@ -1130,7 +1130,7 @@ mod tests {
 
         // The last two are over, and the second of them had the slot of a pending one.
         for id in [second_id, second_id, TransactionId(first_id.0 + slot_count)] {
-            manager.fail(id, TransportError::Frame(FrameError::Truncated));
+            manager.fail(id, TransportError::Frame(FrameError::Truncated).into());
         }
 
         assert!(matches!(

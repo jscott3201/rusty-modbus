@@ -5,7 +5,10 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use bytes::Bytes;
-use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient, RetryConfig};
+use rusty_modbus_client::{
+    ClientConfig, ClientError, ModbusClient, RetryConfig, SessionRetirementReason,
+    SessionReuseVerdict,
+};
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_tcp::TransportError;
 use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
@@ -15,6 +18,7 @@ use tokio::sync::mpsc;
 enum SendOutcome {
     Success,
     Timeout,
+    LineBusy,
 }
 
 struct PolicySink {
@@ -30,13 +34,14 @@ impl TransportSink for PolicySink {
         match self.outcomes.recv().await {
             Some(SendOutcome::Success) => Ok(()),
             Some(SendOutcome::Timeout) => Err(TransportError::Timeout),
+            Some(SendOutcome::LineBusy) => Err(TransportError::LineBusy),
             None => Err(TransportError::Disconnected),
         }
     }
 }
 
 struct PolicyStream {
-    responses: mpsc::UnboundedReceiver<Frame>,
+    responses: mpsc::UnboundedReceiver<Result<Frame, TransportError>>,
 }
 
 impl TransportStream for PolicyStream {
@@ -44,14 +49,14 @@ impl TransportStream for PolicyStream {
         self.responses
             .recv()
             .await
-            .ok_or(TransportError::Disconnected)
+            .unwrap_or(Err(TransportError::Disconnected))
     }
 }
 
 struct PolicyControls {
     sent: mpsc::UnboundedReceiver<Frame>,
     outcomes: mpsc::UnboundedSender<SendOutcome>,
-    responses: mpsc::UnboundedSender<Frame>,
+    responses: mpsc::UnboundedSender<Result<Frame, TransportError>>,
 }
 
 fn policy_transport() -> (PolicySink, PolicyStream, PolicyControls) {
@@ -121,7 +126,7 @@ async fn acknowledge_is_terminal_even_when_selected_for_retry() {
     let sent = controls.sent.try_recv().unwrap();
     controls
         .responses
-        .send(mbap_response(&sent, &[0x83, 0x05]))
+        .send(Ok(mbap_response(&sent, &[0x83, 0x05])))
         .unwrap();
 
     assert!(matches!(
@@ -174,9 +179,94 @@ async fn transport_timeout_retries_read_and_remains_bounded() {
     let retry = controls.sent.try_recv().unwrap();
     controls
         .responses
-        .send(mbap_response(&retry, &[0x03, 0x02, 0x00, 0x2A]))
+        .send(Ok(mbap_response(&retry, &[0x03, 0x02, 0x00, 0x2A])))
         .unwrap();
 
     assert_eq!(request.await.unwrap(), vec![0x002A]);
     assert!(controls.sent.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_request_that_a_busy_line_kept_back_is_not_retried_and_leaves_no_doubt() {
+    let (sink, stream, mut controls) = policy_transport();
+    let client = ModbusClient::from_rtu_transport(sink, stream, config());
+
+    for unit_id in [1, 0] {
+        controls.outcomes.send(SendOutcome::LineBusy).unwrap();
+        let result = client.write_single_register(UnitId(unit_id), 0, 1).await;
+        assert!(
+            matches!(
+                result,
+                Err(ClientError::Transport(TransportError::LineBusy))
+            ),
+            "{result:?}"
+        );
+        assert!(controls.sent.try_recv().is_ok());
+    }
+    controls.outcomes.send(SendOutcome::LineBusy).unwrap();
+    let result = client.read_holding_registers(UnitId(1), 0, 1).await;
+    assert!(matches!(
+        result,
+        Err(ClientError::Transport(TransportError::LineBusy))
+    ));
+    assert!(controls.sent.try_recv().is_ok());
+
+    // Not one was tried again, and nothing is on its way to the device.
+    assert!(controls.sent.try_recv().is_err());
+    assert!(client.is_connected());
+    assert_eq!(
+        client.session_reuse_verdict(),
+        SessionReuseVerdict::NotQuiescent
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transport_that_gets_no_answer_fails_that_request_as_a_timeout() {
+    let (sink, stream, mut controls) = policy_transport();
+    let mut client_config = config();
+    // Only the transport can end the request.
+    client_config.timeout = Duration::from_hours(1);
+    let client = ModbusClient::from_transport(sink, stream, client_config);
+    for _ in 0..3 {
+        controls.outcomes.send(SendOutcome::Success).unwrap();
+    }
+
+    let mut write = Box::pin(client.write_single_register(UnitId(1), 0, 1));
+    let mut read = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
+    assert!(poll_once(write.as_mut()).await.is_none());
+    assert!(poll_once(read.as_mut()).await.is_none());
+    let (sent_write, sent_read) = (
+        controls.sent.try_recv().unwrap(),
+        controls.sent.try_recv().unwrap(),
+    );
+
+    let no_answer = |request: &Frame| {
+        Err(TransportError::NoAnswer {
+            request: request.header,
+        })
+    };
+    let start = tokio::time::Instant::now();
+    controls.responses.send(no_answer(&sent_write)).unwrap();
+    assert!(matches!(write.await, Err(ClientError::Timeout)));
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(
+        client.session_reuse_verdict(),
+        SessionReuseVerdict::Retire(SessionRetirementReason::RequestTimedOut)
+    );
+
+    // The other request goes on, and a read is tried again after its own timeout.
+    assert!(poll_once(read.as_mut()).await.is_none());
+    controls.responses.send(no_answer(&sent_read)).unwrap();
+    let (value, ()) = tokio::join!(read, async {
+        let retry = controls.sent.recv().await.unwrap();
+        // An error for a request that is over changes nothing.
+        controls.responses.send(no_answer(&sent_read)).unwrap();
+        controls
+            .responses
+            .send(Ok(mbap_response(&retry, &[0x03, 0x02, 0x00, 0x2A])))
+            .unwrap();
+    });
+    assert_eq!(value.unwrap(), [0x002A]);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(client.is_connected());
 }

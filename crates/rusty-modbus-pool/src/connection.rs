@@ -53,8 +53,8 @@ impl LeaseInvalidationReason {
     /// `None` means that no recommendation can be made from that error variant;
     /// it does not prove that the lease is healthy, synchronized, or safe to
     /// reuse. Access and authorization denials describe policy rather than raw
-    /// lease synchronization. A TLS handshake failure is not produced by an
-    /// established pool-owned raw TCP lease.
+    /// lease synchronization, and a busy line means that nothing was sent. A TLS
+    /// handshake failure is not produced by an established pool-owned raw TCP lease.
     ///
     /// Frame errors are deliberately treated conservatively because
     /// [`rusty_modbus_tcp::TransportError`] erases their direction. A local
@@ -67,10 +67,12 @@ impl LeaseInvalidationReason {
     #[must_use]
     pub fn suggested_for_transport_error(error: &rusty_modbus_tcp::TransportError) -> Option<Self> {
         match error {
-            rusty_modbus_tcp::TransportError::Timeout => Some(Self::Timeout),
+            rusty_modbus_tcp::TransportError::Timeout
+            | rusty_modbus_tcp::TransportError::NoAnswer { .. } => Some(Self::Timeout),
             rusty_modbus_tcp::TransportError::Frame(_)
             | rusty_modbus_tcp::TransportError::FrameDropped { .. } => Some(Self::Protocol),
             rusty_modbus_tcp::TransportError::AccessDenied
+            | rusty_modbus_tcp::TransportError::LineBusy
             | rusty_modbus_tcp::TransportError::TlsHandshake(_)
             | rusty_modbus_tcp::TransportError::AuthorizationDenied { .. } => None,
             // `Io`, `Disconnected`, and variants that are newer than this code.
