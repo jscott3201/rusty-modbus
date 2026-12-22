@@ -184,7 +184,7 @@ Each report records the full target SHA, run ID, mode, source status, declared
 runner label, recorded environment and tool identity, strict zero-error and
 zero-retry facts, normalized stress/Criterion values, and source-relative raw
 and checksum references. Producer records identify custom stress JSON schema v1
-and the exact Criterion 0.5.1 `new/estimates.json` private-layout adapter. The
+and the exact Criterion 0.8.2 `new/estimates.json` private-layout adapter. The
 renderer obtains that version from `Cargo.lock` at the artifact's validated full
 target SHA through Git object storage; unavailable, ambiguous, mismatched, or
 unsupported lock evidence is rejected rather than inferred from the current
@@ -820,10 +820,10 @@ each shown as one exact line followed by LF:
 Producer digest: `d7a54f4d353a92f0e37f78bb610c46b07c05d6d437479609275f775c225c1f38`.
 
 ```json
-{"scenarios":[{"identity":{"benchmark_id":"codec/decode"},"kind":"criterion_estimate","producer_id":"criterion-0.5.1-private-estimates-layout"},{"identity":{"clients":1,"duration_seconds":5,"in_flight":8,"operation":"read","registers":10,"repetitions":5,"transport":"tcp","warmup_seconds":1},"kind":"tcp_stress","producer_id":"rusty-modbus-stress-json-v1"}],"set_schema":{"name":"benchmark-scenario-set","version":1}}
+{"scenarios":[{"identity":{"benchmark_id":"codec/decode"},"kind":"criterion_estimate","producer_id":"criterion-0.8.2-private-estimates-layout"},{"identity":{"clients":1,"duration_seconds":5,"in_flight":8,"operation":"read","registers":10,"repetitions":5,"transport":"tcp","warmup_seconds":1},"kind":"tcp_stress","producer_id":"rusty-modbus-stress-json-v1"}],"set_schema":{"name":"benchmark-scenario-set","version":1}}
 ```
 
-Scenario digest: `f34c95968055803ee6753dca4f433da4afe879adcf6cd976de0a15f7dcc16fb1`.
+Scenario digest: `54c0c3ca08b2bede77e9161dea51ea0dc74f06e52e9eed6ca9b283513a50fae4`.
 
 The pure module helpers `producer_set_identity(producers)` and
 `scenario_set_identity(projections)` return `{preimage, sha256}`. The latter

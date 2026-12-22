@@ -1,9 +1,10 @@
 //! Observational benchmarks for uncontended public connection-pool lifecycle paths.
 
+use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use criterion::measurement::WallTime;
-use criterion::{BenchmarkGroup, Criterion, black_box, criterion_group, criterion_main};
+use criterion::{BenchmarkGroup, Criterion, criterion_group, criterion_main};
 use rusty_modbus_benchmarks::helpers::make_tcp_server;
 use rusty_modbus_pool::{
     ClientConfig, ConnectionPool, PoolConfig, PoolMetricsSnapshot, PooledClientReturnOutcome,

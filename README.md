@@ -314,8 +314,9 @@ bash scripts/install-hooks.sh
 # Check facade with all features
 cargo check -p rusty-modbus --features full --examples
 
-# License/advisory checks
-cargo deny check
+# License, source and advisory checks
+cargo deny check bans licenses sources
+cargo audit
 
 # Fast benchmark smoke: codec + pipelined TCP + uncontended pool lifecycle rows
 scripts/bench-local.sh smoke

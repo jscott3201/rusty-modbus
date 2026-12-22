@@ -114,6 +114,15 @@ async fn connect<S: DataStore + 'static>(
         .unwrap()
 }
 
+fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    #[expect(
+        deprecated,
+        reason = "rustls deprecates ring for its lack of post-quantum key exchange and has no other ring provider"
+    )]
+    let ring = rustls::crypto::ring::default_provider();
+    Arc::new(ring)
+}
+
 fn frame(id: u16, unit: u8, pdu: &[u8]) -> Frame {
     Frame {
         header: FrameHeader::Mbap(MbapHeader::new(id, unit, u16::try_from(pdu.len()).unwrap())),
@@ -698,13 +707,11 @@ async fn missing_client_certificate_is_rejected_by_the_serving_path() {
         .unwrap();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certs.ca.clone()).unwrap();
-    let client = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let client = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
     let socket = TcpStream::connect(server.local_addr()).await.unwrap();
     if let Ok(mut tls) = bounded(connector.connect(
@@ -741,17 +748,15 @@ async fn serving_negotiates_tls13_and_rejects_tls12() {
         } else {
             vec![&rustls::version::TLS12]
         };
-        let client = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(&versions)
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_client_auth_cert(
-            vec![certs.client_der.clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(certs.client_key_der.clone()).into(),
-        )
-        .unwrap();
+        let client = rustls::ClientConfig::builder_with_provider(ring_provider())
+            .with_protocol_versions(&versions)
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_client_auth_cert(
+                vec![certs.client_der.clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(certs.client_key_der.clone()).into(),
+            )
+            .unwrap();
         let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
         let socket = TcpStream::connect(server.local_addr()).await.unwrap();
         let result = bounded(connector.connect(

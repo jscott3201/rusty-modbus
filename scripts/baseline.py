@@ -101,8 +101,8 @@ STUDY_OBSERVATION_METRIC_SEMANTICS = {
 }
 CONTROLLED_NOT_ELIGIBLE_EXIT = 3
 STRESS_PRODUCER_ID = "rusty-modbus-stress-json-v1"
-CRITERION_PRODUCER_ID = "criterion-0.5.1-private-estimates-layout"
-SUPPORTED_CRITERION_VERSION = "0.5.1"
+CRITERION_PRODUCER_ID = "criterion-0.8.2-private-estimates-layout"
+SUPPORTED_CRITERION_VERSION = "0.8.2"
 CRITERION_ADAPTER = "new/estimates.json private layout"
 DEFAULT_OUTPUT_ROOT = "bench-output"
 FULL_SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -949,7 +949,7 @@ def correctness_plan(repo_root: Path) -> list[CommandSpec]:
         ),
         CommandSpec(
             "cargo-audit",
-            ("cargo", "audit", "--ignore", "RUSTSEC-2025-0134"),
+            ("cargo", "audit"),
             repo_root,
         ),
     ]

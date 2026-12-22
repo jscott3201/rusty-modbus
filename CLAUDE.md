@@ -75,7 +75,7 @@ Layer 0: codec (sans-IO, no_std) / types (newtypes, no_std)
 
 ### Python Bindings (`crates/rusty-modbus-python/`)
 
-PyO3 0.29 + maturin crate providing `rusty_modbus` Python package. Excluded from workspace via `Cargo.toml` `exclude` (requires Python headers to build cdylib).
+PyO3 0.30 + maturin crate providing `rusty_modbus` Python package. Excluded from workspace via `Cargo.toml` `exclude` (requires Python headers to build cdylib).
 
 - **`ModbusClient`** — async client, methods return awaitables via `pyo3_async_runtimes::tokio::future_into_py`
 - **`SyncModbusClient`** — blocking wrapper owning its own `tokio::runtime::Runtime`
@@ -111,4 +111,4 @@ Crate publish order matters due to inter-crate dependencies: types → codec →
 - Async tests use `#[tokio::test]`, not a custom runtime
 - Transport implementations must impl both `TransportSink` and `TransportStream` traits
 - Server backends impl the `DataStore` trait (8 async methods covering 4 Modbus data tables)
-- `deny.toml` advisory ignore: RUSTSEC-2025-0134 (rustls-pemfile unmaintained, migration pending); `cargo-audit` in CI mirrors this via `--ignore`
+- No advisory is ignored, in `deny.toml` or in the `cargo audit` calls in CI. `cargo audit` reports `unsafe-libyaml` (through the simulator's `serde_yaml_ng`) as an unmaintained-crate warning, which does not fail it, but a full `cargo deny check` does fail on it

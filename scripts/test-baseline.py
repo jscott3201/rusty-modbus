@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 import weakref
 from pathlib import Path
@@ -76,7 +77,7 @@ def expected_scenario(**overrides: object) -> dict:
 def initialize_git_lock_fixture(
     root: Path,
     *,
-    criterion_versions: tuple[str, ...] = ("0.5.1",),
+    criterion_versions: tuple[str, ...] = (baseline.SUPPORTED_CRITERION_VERSION,),
     include_lock: bool = True,
     benchmark_targets: tuple[str, ...] = ("tcp_throughput",),
     include_benchmark_manifest: bool = True,
@@ -957,7 +958,7 @@ class BaselineHarnessTests(unittest.TestCase):
         root: Path,
         *,
         run_id: str,
-        criterion_versions: tuple[str, ...] = ("0.5.1",),
+        criterion_versions: tuple[str, ...] = (baseline.SUPPORTED_CRITERION_VERSION,),
         include_lock: bool = True,
         target_sha: str | None = None,
         mode: str = "bench-smoke",
@@ -3006,6 +3007,23 @@ class BaselineHarnessTests(unittest.TestCase):
                     0,
                 )
 
+    def test_supported_criterion_is_the_version_this_repository_locks(self) -> None:
+        lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))
+        locked = [
+            package["version"]
+            for package in lock["package"]
+            if package["name"] == "criterion"
+        ]
+        self.assertEqual(
+            locked,
+            [baseline.SUPPORTED_CRITERION_VERSION],
+            "check the estimates.json layout of the locked Criterion, then update "
+            "SUPPORTED_CRITERION_VERSION and CRITERION_PRODUCER_ID in baseline.py",
+        )
+        self.assertIn(
+            baseline.SUPPORTED_CRITERION_VERSION, baseline.CRITERION_PRODUCER_ID
+        )
+
     def test_criterion_identity_is_proven_from_target_sha_lock(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory).resolve()
@@ -3020,12 +3038,14 @@ class BaselineHarnessTests(unittest.TestCase):
                 for item in report["producers"]
                 if item["id"] == baseline.CRITERION_PRODUCER_ID
             )
-            self.assertEqual(criterion_producer["version"], "0.5.1")
+            self.assertEqual(
+                criterion_producer["version"], baseline.SUPPORTED_CRITERION_VERSION
+            )
             self.assertEqual(
                 baseline.criterion_version_from_target_lock(
                     valid_root, report["run"]["target_sha"]
                 ),
-                "0.5.1",
+                baseline.SUPPORTED_CRITERION_VERSION,
             )
 
             (valid_root / "Cargo.lock").write_text(
@@ -3083,7 +3103,8 @@ class BaselineHarnessTests(unittest.TestCase):
             ambiguous_root = parent / "ambiguous"
             ambiguous_root.mkdir()
             ambiguous_sha = initialize_git_lock_fixture(
-                ambiguous_root, criterion_versions=("0.5.1", "0.5.1")
+                ambiguous_root,
+                criterion_versions=(baseline.SUPPORTED_CRITERION_VERSION,) * 2,
             )
             with self.assertRaisesRegex(baseline.BaselineError, "ambiguous"):
                 baseline.verified_criterion_version(ambiguous_root, ambiguous_sha)
@@ -3403,7 +3424,7 @@ class BaselineHarnessTests(unittest.TestCase):
             ),
             argvs,
         )
-        self.assertIn(("cargo", "audit", "--ignore", "RUSTSEC-2025-0134"), argvs)
+        self.assertIn(("cargo", "audit"), argvs)
         self.assertFalse(any("threshold" in part for argv in argvs for part in argv))
 
         smoke = baseline.stress_scenarios("bench-smoke", 1)
@@ -4584,7 +4605,7 @@ class SetIdentityTests(unittest.TestCase):
                 "clients": 1, "duration_seconds": 5, "in_flight": 8, "operation": "read",
                 "registers": 10, "repetitions": 5, "transport": "tcp", "warmup_seconds": 1,
             }},
-            {"kind": "criterion_estimate", "producer_id": "criterion-0.5.1-private-estimates-layout",
+            {"kind": "criterion_estimate", "producer_id": "criterion-0.8.2-private-estimates-layout",
              "identity": {"benchmark_id": "codec/decode"}},
         ]
 
@@ -4601,7 +4622,7 @@ class SetIdentityTests(unittest.TestCase):
     def test_scenario_set_known_preimage_and_independent_openssl_digest(self) -> None:
         expected = (
             '{"scenarios":[{"identity":{"benchmark_id":"codec/decode"},"kind":"criterion_estimate",'
-            '"producer_id":"criterion-0.5.1-private-estimates-layout"},'
+            '"producer_id":"criterion-0.8.2-private-estimates-layout"},'
             '{"identity":{"clients":1,"duration_seconds":5,"in_flight":8,"operation":"read",'
             '"registers":10,"repetitions":5,"transport":"tcp","warmup_seconds":1},'
             '"kind":"tcp_stress","producer_id":"rusty-modbus-stress-json-v1"}],'
@@ -4609,7 +4630,7 @@ class SetIdentityTests(unittest.TestCase):
         )
         result = baseline.scenario_set_identity(self.scenarios())
         self.assertEqual(baseline.artifact_fingerprint_json_text(result["preimage"]), expected)
-        self.assertEqual(result["sha256"], "f34c95968055803ee6753dca4f433da4afe879adcf6cd976de0a15f7dcc16fb1")
+        self.assertEqual(result["sha256"], "54c0c3ca08b2bede77e9161dea51ea0dc74f06e52e9eed6ca9b283513a50fae4")
 
 
     def test_sets_are_order_independent_and_detached_from_inputs(self) -> None:

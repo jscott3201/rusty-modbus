@@ -45,6 +45,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   modes and faults, invalid direct TCP Unit Identifiers and listen addresses,
   noncanonical static bounds, zero or overflowing blocks, excess initial
   values, and same-table overlaps before runtime state is created.
+- TLS handshakes now prefer P-384 over X25519 for key exchange, which is the
+  default from `rustls` 0.23.48. Handshakes use more CPU time, and a peer that
+  offers X25519 first needs one more round trip. X25519 and P-256 are still
+  accepted, and established connections are unaffected.
 
 ### Fixed
 
@@ -83,6 +87,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - FC 0x16 and FC 0x17 now execute through one atomic store callback. The built-in
   `InMemoryStore` holds one write guard across each compound operation, including
   the FC 0x17 post-write read.
+
+### Security
+
+- Upgraded every dependency in the workspace, Python and fuzz lockfiles. This
+  clears nine advisories in the workspace lockfile: RUSTSEC-2026-0285,
+  RUSTSEC-2026-0346, RUSTSEC-2026-0348 and RUSTSEC-2026-0349 (`rustls`),
+  RUSTSEC-2026-0382 (`rustls-webpki`), RUSTSEC-2026-0381 (`webpki-roots`), and
+  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 (`serde_json`).
+- Replaced the unmaintained `rustls-pemfile` (RUSTSEC-2025-0134) with the PEM
+  reader in `rustls-pki-types`, and removed the advisory exception from
+  `deny.toml` and CI. Accepted certificate and key files are unchanged, and so
+  are the errors for a file that holds none.
 
 ## [0.1.1]
 

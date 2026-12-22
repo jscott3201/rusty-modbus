@@ -194,4 +194,4 @@ jobs:
       - name: cargo-deny python crate
         run: cargo deny --manifest-path crates/rusty-modbus-python/Cargo.toml --config deny.toml check bans licenses sources
       - name: cargo-audit python crate
-        run: cargo audit --file crates/rusty-modbus-python/Cargo.lock --ignore RUSTSEC-2025-0134
+        run: cargo audit --file crates/rusty-modbus-python/Cargo.lock

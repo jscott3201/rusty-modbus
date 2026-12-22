@@ -1,8 +1,9 @@
 //! In-memory server store write-path benchmarks.
 
+use std::hint::black_box;
 use std::sync::Arc;
 
-use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use rusty_modbus_server::{DataStore, InMemoryStore, StoreConfig};
 use rusty_modbus_types::{MAX_FIFO_VALUES, MAX_READ_COILS, MAX_READ_REGISTERS};
 use tokio::runtime::Runtime;
