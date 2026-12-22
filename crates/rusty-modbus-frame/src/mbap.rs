@@ -7,8 +7,9 @@
 
 use bytes::{Bytes, BytesMut};
 use rusty_modbus_core::mbap::{self, Found};
-use rusty_modbus_types::{MAX_TCP_ADU_SIZE, MBAP_HEADER_LEN, MbapHeader};
+use rusty_modbus_types::{MBAP_HEADER_LEN, MbapHeader};
 use tokio_util::codec::{Decoder, Encoder};
+use zerocopy::IntoBytes;
 
 use crate::error::FrameError;
 use crate::frame::{Frame, FrameHeader};
@@ -69,10 +70,21 @@ impl Encoder<(MbapHeader, Bytes)> for MbapCodec {
     }
 }
 
+/// Encodes a frame at the end of `dst`, which an error leaves as it was.
 fn append_frame(header: MbapHeader, pdu: &[u8], dst: &mut BytesMut) -> Result<(), FrameError> {
-    let mut adu = [0; MAX_TCP_ADU_SIZE];
-    let len = mbap::encode(header, pdu, &mut adu)?;
-    dst.extend_from_slice(&adu[..len]);
+    let expected = mbap::header(header.transaction_id.get(), header.unit_id, pdu)?;
+    if header.as_bytes() != expected {
+        // The protocol or the length is wrong, and may be so for any PDU.
+        mbap::find_frame(header.as_bytes())?;
+        return Err(FrameError::LengthMismatch {
+            declared: header.length.get(),
+            actual: u16::from_be_bytes([expected[4], expected[5]]),
+        });
+    }
+
+    dst.reserve(MBAP_HEADER_LEN + pdu.len());
+    dst.extend_from_slice(&expected);
+    dst.extend_from_slice(pdu);
     Ok(())
 }
 
@@ -80,7 +92,6 @@ fn append_frame(header: MbapHeader, pdu: &[u8], dst: &mut BytesMut) -> Result<()
 mod tests {
     use super::*;
     use rusty_modbus_types::MAX_PDU_SIZE;
-    use zerocopy::IntoBytes;
     use zerocopy::network_endian::U16;
 
     /// Build a valid MBAP frame: 7-byte header + PDU bytes.
@@ -280,6 +291,39 @@ mod tests {
             let item = (MbapHeader::new(7, 1, stated), pdu);
             assert!(MbapCodec.encode(item, &mut dst).is_err());
             assert_eq!(dst, before);
+        }
+    }
+
+    #[test]
+    fn encode_says_what_is_wrong_with_the_header_or_the_pdu() {
+        let encode = |protocol_id: u16, length: u16, pdu_len: usize| {
+            let header = MbapHeader {
+                transaction_id: U16::new(7),
+                protocol_id: U16::new(protocol_id),
+                length: U16::new(length),
+                unit_id: 1,
+            };
+            let error = MbapCodec
+                .encode(
+                    (header, Bytes::from(vec![3; pdu_len])),
+                    &mut BytesMut::new(),
+                )
+                .unwrap_err();
+            format!("{error:?}")
+        };
+
+        for ((protocol_id, length, pdu_len), expected) in [
+            ((1, 6, 5), "InvalidProtocolId(1)"),
+            ((0, 1, 0), "InvalidLength { declared: 1, minimum: 2 }"),
+            ((0, 255, 254), "LengthOverflow(254)"),
+            ((0, 1, 65_536), "LengthOverflow(65535)"),
+            ((0, 0, 5), "InvalidLength { declared: 0, minimum: 2 }"),
+            ((0, 1, 5), "InvalidLength { declared: 1, minimum: 2 }"),
+            ((0, 255, 5), "LengthOverflow(255)"),
+            ((0, 2, 5), "LengthMismatch { declared: 2, actual: 6 }"),
+            ((0, 254, 5), "LengthMismatch { declared: 254, actual: 6 }"),
+        ] {
+            assert_eq!(encode(protocol_id, length, pdu_len), expected);
         }
     }
 

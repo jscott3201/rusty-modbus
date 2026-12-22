@@ -5,8 +5,9 @@
 //! This codec validates the CRC-16 and extracts the PDU from a complete frame.
 
 use bytes::BytesMut;
+use rusty_modbus_core::crc::crc16;
 use rusty_modbus_core::rtu::{self, AduError};
-use rusty_modbus_types::{MAX_RTU_ADU_SIZE, RTU_CRC_LEN};
+use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN};
 use tokio_util::codec::{Decoder, Encoder};
 
 use crate::error::FrameError;
@@ -52,19 +53,31 @@ pub(crate) fn split_frame(src: &mut BytesMut, adu_len: usize) -> Frame {
     }
 }
 
-/// Encode `frame` with a CRC at the end of `dst`.
+/// Encodes `frame` with its CRC at the end of `dst`, which an error leaves as it was.
 pub(crate) fn append_frame(frame: &Frame, dst: &mut BytesMut) -> Result<(), FrameError> {
-    let mut adu = [0; MAX_RTU_ADU_SIZE];
-    let len = rtu::encode(frame.unit_id(), &frame.pdu, &mut adu)?;
-    dst.extend_from_slice(&adu[..len]);
+    let length = frame.pdu.len();
+    if length == 0 {
+        return Err(FrameError::InvalidPduLength { length, minimum: 1 });
+    }
+    if length > MAX_PDU_SIZE {
+        return Err(FrameError::PduLengthOverflow {
+            length,
+            maximum: MAX_PDU_SIZE,
+        });
+    }
+
+    let start = dst.len();
+    dst.reserve(1 + length + RTU_CRC_LEN);
+    dst.extend_from_slice(&[frame.unit_id()]);
+    dst.extend_from_slice(&frame.pdu);
+    let crc = crc16(&dst[start..]);
+    dst.extend_from_slice(&crc.to_le_bytes());
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusty_modbus_core::crc::crc16;
-    use rusty_modbus_types::MAX_PDU_SIZE;
 
     /// Build a valid RTU frame: [`unit_id`, pdu..., `crc_lo`, `crc_hi`].
     fn make_rtu_frame(unit_id: u8, pdu: &[u8]) -> Vec<u8> {

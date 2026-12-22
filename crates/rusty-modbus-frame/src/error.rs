@@ -3,8 +3,8 @@
 use std::io;
 
 use rusty_modbus_codec::DecodeError;
-use rusty_modbus_core::mbap::MbapError;
-use rusty_modbus_core::rtu::{AduError, EncodeError, LengthError};
+use rusty_modbus_core::mbap::{self, HeaderError};
+use rusty_modbus_core::rtu::{AduError, LengthError};
 use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN};
 
 /// Errors that can occur during frame-level decode/encode.
@@ -95,17 +95,30 @@ pub enum FrameError {
 /// Minimum MBAP length field: Unit Identifier (1) + function code (1).
 const MIN_MBAP_LENGTH: u16 = 2;
 
-impl From<MbapError> for FrameError {
-    fn from(error: MbapError) -> Self {
+impl From<HeaderError> for FrameError {
+    fn from(error: HeaderError) -> Self {
         match error {
-            MbapError::InvalidProtocolId(id) => Self::InvalidProtocolId(id),
-            MbapError::LengthTooShort(declared) => Self::InvalidLength {
+            HeaderError::InvalidProtocolId(id) => Self::InvalidProtocolId(id),
+            HeaderError::LengthTooShort(declared) => Self::InvalidLength {
                 declared,
                 minimum: MIN_MBAP_LENGTH,
             },
-            MbapError::LengthTooLong(declared) => Self::LengthOverflow(declared),
-            MbapError::LengthMismatch { declared, actual } => {
-                Self::LengthMismatch { declared, actual }
+            HeaderError::LengthTooLong(declared) => Self::LengthOverflow(declared),
+            other => unlisted(other),
+        }
+    }
+}
+
+impl From<mbap::EncodeError> for FrameError {
+    fn from(error: mbap::EncodeError) -> Self {
+        match error {
+            // The Unit Identifier alone counts as 1.
+            mbap::EncodeError::EmptyPdu => Self::InvalidLength {
+                declared: 1,
+                minimum: MIN_MBAP_LENGTH,
+            },
+            mbap::EncodeError::PduTooLong { length } => {
+                Self::LengthOverflow(u16::try_from(length).unwrap_or(u16::MAX))
             }
             other => unlisted(other),
         }
@@ -121,22 +134,6 @@ impl From<AduError> for FrameError {
                 maximum: MAX_PDU_SIZE,
             },
             AduError::CrcMismatch { expected, actual } => Self::CrcMismatch { expected, actual },
-            other => unlisted(other),
-        }
-    }
-}
-
-impl From<EncodeError> for FrameError {
-    fn from(error: EncodeError) -> Self {
-        match error {
-            EncodeError::EmptyPdu => Self::InvalidPduLength {
-                length: 0,
-                minimum: 1,
-            },
-            EncodeError::PduTooLong { length } => Self::PduLengthOverflow {
-                length,
-                maximum: MAX_PDU_SIZE,
-            },
             other => unlisted(other),
         }
     }

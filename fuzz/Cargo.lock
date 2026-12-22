@@ -142,6 +142,7 @@ dependencies = [
  "rusty-modbus-types",
  "thiserror",
  "tokio-util",
+ "zerocopy",
 ]
 
 [[package]]
