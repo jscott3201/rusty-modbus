@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The `serde` names of `DataTable` are now `coil`, `discrete_input`,
+  `input_register` and `holding_register`, to match the saved form of a point. The
+  old spellings, such as `HoldingRegister`, are no longer read.
+
 ## [0.2.0]
 
 ### Added
