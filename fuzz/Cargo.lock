@@ -129,7 +129,6 @@ name = "rusty-modbus-core"
 version = "0.2.0"
 dependencies = [
  "rusty-modbus-types",
- "thiserror",
  "zerocopy",
 ]
 
