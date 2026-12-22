@@ -7,12 +7,17 @@
 //!   the silence.
 //! - Any other host gets bytes in groups, with no timing. It finds the length from
 //!   the function code with [`response_length`] or [`request_length`].
+//!
+//! A client then asks [`PendingRequest::check_answer`] whether the frame answers its
+//! request.
 
+mod answer;
 pub mod assembler;
 mod frame;
 mod length;
 mod timing;
 
+pub use answer::AnswerError;
 pub use frame::{AduError, EncodeError, Frame, check_frame, encode};
 pub use length::{LengthError, LengthRule, PendingRequest, request_length, response_length};
 pub use timing::{CharacterBits, MAX_CALCULATED_BAUD, Timing, TimingError, character_time};

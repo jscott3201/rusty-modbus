@@ -4,7 +4,7 @@ use std::io;
 
 use rusty_modbus_codec::DecodeError;
 use rusty_modbus_core::mbap::{self, HeaderError};
-use rusty_modbus_core::rtu::{AduError, LengthError};
+use rusty_modbus_core::rtu::{AduError, AnswerError, LengthError};
 use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN};
 
 /// Errors that can occur during frame-level decode/encode.
@@ -80,6 +80,11 @@ pub enum FrameError {
         /// Maximum legal PDU length.
         maximum: usize,
     },
+
+    /// An RTU frame with a right CRC, from the unit that was asked, does not answer the
+    /// request.
+    #[error("not the answer to the request: {0}")]
+    AnswerMismatch(#[from] AnswerError),
 
     /// Frame is truncated (not enough bytes).
     #[error("frame truncated")]

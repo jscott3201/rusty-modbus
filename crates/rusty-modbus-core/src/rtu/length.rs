@@ -4,16 +4,16 @@ use core::fmt;
 
 use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN, UNIT_ID_BROADCAST};
 
-const EXCEPTION_BIT: u8 = 0x80;
+pub(super) const EXCEPTION_BIT: u8 = 0x80;
 /// Unit identifier, function code, exception code and CRC.
 const EXCEPTION_ADU_SIZE: usize = 5;
 
-const DIAGNOSTICS: u8 = 0x08;
-const RETURN_QUERY_DATA: [u8; 2] = [0x00, 0x00];
+pub(super) const DIAGNOSTICS: u8 = 0x08;
+pub(super) const RETURN_QUERY_DATA: [u8; 2] = [0x00, 0x00];
 const FORCE_LISTEN_ONLY_MODE: [u8; 2] = [0x00, 0x04];
 
-const ENCAPSULATED_INTERFACE: u8 = 0x2B;
-const DEVICE_IDENTIFICATION: u8 = 0x0E;
+pub(super) const ENCAPSULATED_INTERFACE: u8 = 0x2B;
+pub(super) const DEVICE_IDENTIFICATION: u8 = 0x0E;
 
 /// Where a PDU says how long it is.
 ///
