@@ -20,10 +20,18 @@ codecs.
 and checks the CRC once at that length. It never looks for a length at which the CRC
 happens to match.
 
-It does not know which request a response answers. A response to FC 0x08
-sub-function 0x0000 or to a custom function therefore fails with
-`IndeterminateRtuOverTcpFrameLength`. Every framing error is terminal; callers must
-close the framed connection rather than attempt resynchronization.
+The codec does not know which request a response answers. It refuses a frame whose
+length the function code does not give, in either direction, with
+`IndeterminateRtuOverTcpFrameLength`:
+
+- custom functions;
+- FC 0x08 sub-functions other than 0x0001 to 0x0003, 0x000A to 0x0012 and 0x0014, so
+  also 0x0000, Return Query Data;
+- FC 0x2B types other than 0x0E.
+
+So a server built on `RtuOverTcpCodec` cannot take custom requests. Every framing
+error is terminal; callers must close the framed connection rather than attempt
+resynchronization.
 
 See [ADR 0004](../../docs/adr/0004-rtu-over-tcp-framing-policy.md) and
 [ADR 0012](../../docs/adr/0012-protocol-cores-and-rtu-frame-end.md).

@@ -61,8 +61,8 @@ by the GitHub release pipeline instead of crates.io.
 | `full` | no | All optional features except `serde` |
 | `serde` | no | `serde` for `rusty_modbus::types` and, if enabled, `rusty_modbus::registers` |
 
-The foundation crates `types`, `codec`, `core`, and `frame` are always re-exported by
-the facade crate.
+The foundation crates `types`, `codec`, and `frame`, and `rusty-modbus-core` under the
+name `protocol`, are always re-exported by the facade crate.
 
 ## Identity-only TLS server
 
@@ -155,15 +155,15 @@ this API.
 
 ## Protocol core
 
-`rusty_modbus_core` holds protocol code that does no I/O, for firmware and for the
+`rusty_modbus_core`, or `rusty_modbus::protocol`, holds protocol code that does no I/O, for firmware and for the
 Tokio crates alike. It never allocates, reads a clock, takes a lock or writes a log.
 Its rules are in [ADR 0012](adr/0012-protocol-cores-and-rtu-frame-end.md).
 
 | Module | Contents |
 |---|---|
 | `time` | `Instant` and `Duration`, both `u64` nanoseconds with saturating arithmetic. |
-| `crc` | `crc16` and `verify_crc`. |
-| `mbap` | `find_frame` and `encode`, on borrowed slices. |
+| `crc` | `crc16`. |
+| `mbap` | `find_frame`, `header` and `encode`, on borrowed slices. |
 | `rtu` | `check_frame` and `encode`; `request_length` and `response_length`; `Timing` and `character_time`. |
 | `rtu::assembler` | `Assembler`, which finds the end of a frame by silence. |
 
@@ -177,8 +177,12 @@ of an 8-bit or 16-bit count. Without the request these answers have no length.
 less than t3.5, or a 257th byte, discards the frame and ignores input until the line
 has been silent for t3.5. A frame of 4 to 256 bytes with the right CRC comes out as a
 borrowed `Frame`. `next_deadline` says when to call `on_deadline`. Calls return no
-error: a time earlier than the last one counts as the last, and a deadline call with
-nothing due does nothing. `take_counters` returns what happened since the last call.
+error: a byte with a time earlier than the last one counts as arriving at the last, and
+a deadline call with nothing due is only counted. `take_counters` returns what happened
+since the last call.
+
+When a deadline comes, the host reads its clock, passes in the bytes that are waiting,
+and then calls `on_deadline` with that reading.
 
 The caller must supply arrival times that preserve the timing on the wire. The
 assembler is not connected to `SerialTransport`, and it cannot recover timing that is

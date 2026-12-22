@@ -42,8 +42,10 @@ and counts, and checks the CRC once at that length. PDU semantic validation rema
 in the codec/client layers. Decoder errors terminate the connection and do not
 trigger byte discard or resynchronization.
 
-A response to FC 0x08 sub-function 0x0000 or to a custom function has no length that
-the reader knows, so it ends the connection with a typed error.
+The reader finds no length for a response to a custom function, to an FC 0x2B type
+other than 0x0E, or to an FC 0x08 sub-function other than 0x0001 to 0x0003, 0x000A to
+0x0012 and 0x0014. That includes 0x0000, Return Query Data. Such a response ends the
+connection with a typed error.
 
 RTU-over-TCP remains a project extension, not Modbus/TCP or physical RTU. See
 [ADR 0004](../../docs/adr/0004-rtu-over-tcp-framing-policy.md) and
