@@ -5,7 +5,8 @@ Typed values from Modbus registers and bits, and back (no_std)
 Modbus moves bits and 16-bit registers and says nothing about what they mean. A
 `Point` describes that: its table and address, its data type, both orders, and
 optionally a mask, a scale, the believable range, and the number that means "not
-available". It turns registers into a value, and a value into registers.
+available". It turns registers into a value, and a value into registers. The crate also
+groups many points into few read requests.
 
 The crate has no allocator and no I/O, and does not need the client.
 
@@ -39,6 +40,57 @@ assert_eq!(registers, [2315]);
 
 Neither order has a default: a wrong order still gives a believable number, so
 every point in a register table states both.
+
+## Reading many points
+
+Over TCP, reading 125 registers takes about as long as reading one, so a host that
+polls many points gains most from fewer and longer reads. `group_reads` sorts what it
+is given and joins it into as few requests as the limits allow. A value is never split,
+and masked points in the same register read it once.
+
+```rust
+use rusty_modbus_registers::{ReadLimits, group_reads};
+
+// `voltage` is the point above, and `power` is scaled by an input register.
+let points = [voltage, power];
+let mut wanted: Vec<_> = points
+    .iter()
+    .flat_map(|point| [Some(point.span()), point.scale_register_span()])
+    .flatten()
+    .map(|span| (span, ())) // or an index, or anything else to get back
+    .collect();
+
+// Read up to 8 unwanted registers to join two points, and at most 100 at once.
+let mut limits = ReadLimits::new(8);
+limits.max_registers = 100;
+
+let mut answers = Vec::new();
+for request in group_reads(&mut wanted, limits)? {
+    // A client would send the request here. This device is two arrays.
+    let device = match request.span.table() {
+        DataTable::HoldingRegister => &holding_registers,
+        _ => &input_registers,
+    };
+    let start = usize::from(request.span.address().0);
+    let answer = &device[start..][..request.span.count().into()];
+    answers.push((request.span, answer));
+}
+assert_eq!(answers.len(), 2); // holding registers 40 to 44, and input register 7
+
+// If no answer holds a span, `decode` refuses the empty slice.
+let find = |span| {
+    let part = answers.iter().find_map(|(read, answer)| read.part(answer, span));
+    part.unwrap_or(&[])
+};
+for point in &points {
+    let scale_register = point.scale_register_span().map_or(&[][..], find);
+    let reading = point.decode(find(point.span()), scale_register, &mut [])?;
+    println!("{reading:?}"); // 230.0, then 1500.0
+}
+```
+
+The largest gap has no default. Some devices refuse a whole request that touches an
+address they do not have, and 0 joins only points that touch or overlap.
 
 ## Saved points
 

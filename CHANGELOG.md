@@ -13,6 +13,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bits, in every word and byte order, with masks, scaling, plausible ranges and
   "not available" markers. The facade has it as `rusty_modbus::registers` behind
   the new `registers` feature, which `full` includes.
+- `rusty-modbus-registers` also groups points into read requests. `group_reads`
+  joins neighbours in each table up to a largest request and a largest gap that the
+  caller sets, and never splits a value. `Span::part` finds a point's registers or bits
+  in the answer.
 - Added a `serde` feature to the facade. It turns on `serde` for `types` and, if
   enabled, for `registers`, and is not part of `full`.
 

@@ -3,7 +3,8 @@
 //! Modbus moves bits and 16-bit registers and says nothing about what they mean. A
 //! [`Point`] describes that meaning: where the value is, its data type and its
 //! order, how it is scaled, and which values are believable. It then decodes the
-//! registers of a response and encodes the registers of a write.
+//! registers of a response and encodes the registers of a write. [`group_reads`] joins
+//! many points into few read requests.
 //!
 //! `no_std`, with no allocator and no I/O, so it works with any client or server.
 //! The names and rules are fixed by [ADR 0011], and the `serde` feature saves a point
@@ -46,6 +47,7 @@
 
 mod codec;
 mod error;
+mod group;
 mod number;
 mod order;
 mod point;
@@ -53,7 +55,8 @@ mod point;
 mod saved;
 
 pub use codec::{Reading, Value};
-pub use error::{DecodeError, EncodeError, PointError};
+pub use error::{DecodeError, EncodeError, GroupError, PointError};
+pub use group::{ReadLimits, ReadRequest, Span, group_reads};
 pub use number::Number;
 pub use point::{
     ByteOrder, DataType, Plausible, Point, PointFields, Scale, ScaleKind, ScaleRegister, WordOrder,
