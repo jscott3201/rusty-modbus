@@ -44,5 +44,21 @@ serde = ["rusty-modbus-types/serde", "rusty-modbus-registers?/serde"]
 tokio = { version = "1", features = ["full"] }
 bytes = "1"
 
+[[example]]
+name = "basic_client"
+required-features = ["tcp"]
+
+[[example]]
+name = "basic_server"
+required-features = ["server"]
+
+[[example]]
+name = "gateway_setup"
+required-features = ["gateway"]
+
+[[example]]
+name = "tls_client"
+required-features = ["tcp", "tls"]
+
 [package.metadata.docs.rs]
 all-features = true
