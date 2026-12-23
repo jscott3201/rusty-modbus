@@ -12,11 +12,11 @@ description = "Pipelined async Modbus client"
 readme = "README.md"
 
 [dependencies]
-rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0" }
-rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.2.0" }
-rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.2.0" }
-rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.2.0" }
-rusty-modbus-rtu = { path = "../rusty-modbus-rtu", version = "0.2.0", default-features = false }
+rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.3.0" }
+rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.3.0" }
+rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.3.0" }
+rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.3.0" }
+rusty-modbus-rtu = { path = "../rusty-modbus-rtu", version = "0.3.0", default-features = false }
 tokio = { version = "1", features = ["sync", "time", "rt", "io-util"] }
 bytes = "1"
 thiserror = "2"

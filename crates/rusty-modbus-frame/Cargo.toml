@@ -12,9 +12,9 @@ description = "Tokio codecs for Modbus frames: MBAP, RTU and RTU over TCP"
 readme = "README.md"
 
 [dependencies]
-rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0" }
-rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.2.0" }
-rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.2.0" }
+rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.3.0" }
+rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.3.0" }
+rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.3.0" }
 bytes = "1"
 tokio-util = { version = "0.7", features = ["codec"] }
 thiserror = "2"

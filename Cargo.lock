@@ -1799,7 +1799,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty-modbus"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "rusty-modbus-client",
@@ -1819,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-benchmarks"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "clap",
@@ -1847,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "crossterm",
@@ -1868,7 +1868,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1888,14 +1888,14 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-codec"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rusty-modbus-types",
 ]
 
 [[package]]
 name = "rusty-modbus-conformance"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rusty-modbus-codec",
  "rusty-modbus-types",
@@ -1931,7 +1931,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-frame"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "rusty-modbus-codec",
@@ -1944,7 +1944,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-gateway"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1961,7 +1961,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-pool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "parking_lot 0.13.0",
@@ -1977,7 +1977,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-registers"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proptest",
  "ron",
@@ -1990,7 +1990,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-rtu"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rusty-modbus-core",
  "thiserror",
@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -2022,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-sim"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures-util",
  "parking_lot 0.13.0",
@@ -2043,7 +2043,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-tcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -2060,7 +2060,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-tls"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -2083,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-types"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "zerocopy",

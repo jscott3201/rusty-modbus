@@ -12,9 +12,9 @@ description = "Modbus connection pooling with health checks and backoff"
 readme = "README.md"
 
 [dependencies]
-rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.2.0" }
-rusty-modbus-client = { path = "../rusty-modbus-client", version = "0.2.0", optional = true }
-rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0", optional = true }
+rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.3.0" }
+rusty-modbus-client = { path = "../rusty-modbus-client", version = "0.3.0", optional = true }
+rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.3.0", optional = true }
 tokio = { version = "1", features = ["io-util", "net", "sync", "time", "rt"] }
 parking_lot = "0.13"
 thiserror = "2"

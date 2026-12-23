@@ -349,7 +349,7 @@ Enable the opt-in `client` feature to consume a checked-out raw TCP lease as a
 high-level client:
 
 ```toml
-rusty-modbus-pool = { version = "0.2.0", features = ["client"] }
+rusty-modbus-pool = { version = "0.3.0", features = ["client"] }
 ```
 
 ```rust,no_run

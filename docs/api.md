@@ -1,7 +1,7 @@
 # API Surfaces
 
 This document summarizes the public Rust and Python surfaces for
-release 0.2.0. The project remains pre-1.0, and these APIs may change.
+release 0.3.0. The project remains pre-1.0, and these APIs may change.
 
 ## Conformance evidence
 

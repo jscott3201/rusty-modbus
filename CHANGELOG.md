@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0]
+
+The client and the server now run on `rusty-modbus-core`, a protocol core without I/O that also
+works in firmware. There is one `ModbusClient` for every kind of connection, a client that can only
+read, typed values and grouped reads in `rusty-modbus-registers`, a server for several units, and a
+simulator whose units misbehave on demand. Most programs need changes: the tables under "Changed"
+name the new form of each call.
+
 ### Added
 
 - Added `rusty-modbus-registers`, a `no_std` crate without an allocator that
@@ -339,8 +347,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   connection, so the client gets the last answer and then the end of the connection. A
   request that arrives after that can still cause a reset.
 - `TlsModbusServer` sends `close_notify` when it stops, when the client has ended its side,
-  after the read timeout, and after bytes that are not a frame. The client used to get an error in place of a normal end, and
-  could not tell it from a connection that somebody had cut off.
+  after the read timeout, and after bytes that are not a frame. The client used to get an error
+  in place of a normal end, and could not tell it from a connection that somebody had cut off.
 - `rusty-modbus-frame` compiles without its default features. The examples of the facade
   name the features that they need, so `cargo test -p rusty-modbus` works.
 
@@ -581,7 +589,8 @@ stack for Rust.
 - `#![forbid(unsafe_code)]` on all Rust crates (except the PyO3 bindings, where
   the macros generate `unsafe` internally).
 
-[Unreleased]: https://github.com/jscott3201/rusty-modbus/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jscott3201/rusty-modbus/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jscott3201/rusty-modbus/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jscott3201/rusty-modbus/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/jscott3201/rusty-modbus/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jscott3201/rusty-modbus/releases/tag/v0.1.0
