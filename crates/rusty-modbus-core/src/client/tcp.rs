@@ -562,3 +562,41 @@ impl<const N: usize> TcpClient<N> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: Instant = Instant::from_nanos(0);
+
+    fn client() -> TcpClient<2> {
+        TcpClient::new(Config::new(Duration::from_nanos(9)))
+    }
+
+    #[test]
+    fn only_the_whole_name_of_a_request_ends_it() {
+        let mut client = client();
+        let request = client.submit(NOW, &Request::new(1, &[0x07])).unwrap();
+        assert!(matches!(client.poll_action(), Action::Send(_)));
+        for bit in 0..u32::BITS {
+            let serial = request.serial ^ (1 << bit);
+            client.cancel(NOW, RequestId { serial, ..request });
+        }
+        for bit in 0..u16::BITS {
+            let place = request.place ^ (1 << bit);
+            client.cancel(NOW, RequestId { place, ..request });
+        }
+        assert!(matches!(client.poll_action(), Action::Idle));
+        client.cancel(NOW, request);
+        assert!(matches!(client.poll_action(), Action::AttemptEnded { .. }));
+    }
+
+    #[test]
+    fn the_counter_stops_at_its_maximum() {
+        let mut client = client();
+        client.counters.unknown_answers = u32::MAX;
+        let received = client.on_bytes(NOW, &[0, 1, 0, 0, 0, 3, 1, 0x07, 0x55]);
+        assert_eq!(received.used, 9);
+        assert_eq!(client.take_counters().unknown_answers, u32::MAX);
+    }
+}

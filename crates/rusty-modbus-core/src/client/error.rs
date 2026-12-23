@@ -227,3 +227,159 @@ impl fmt::Display for CloseReason {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::ToString;
+
+    use super::*;
+
+    const NO_LENGTH: LengthError = LengthError::Unknown {
+        function_code: 0x41,
+    };
+
+    #[test]
+    fn a_refused_request_says_why() {
+        let refused = [
+            (
+                SubmitError::Full,
+                "as many requests as allowed are on their way",
+            ),
+            (SubmitError::Closed, "the connection is closed"),
+            (SubmitError::EmptyPdu, "PDU is empty"),
+            (
+                SubmitError::PduTooLong { length: 254 },
+                "PDU of 254 bytes is above 253",
+            ),
+            (
+                SubmitError::FunctionCode(0x83),
+                "function code 0x83 is above 0x7F",
+            ),
+            (
+                SubmitError::NoBroadcast { function_code: 3 },
+                "function code 0x03 cannot be broadcast",
+            ),
+            (SubmitError::UnitId(248), "unit 248 is above 247"),
+            (
+                SubmitError::AnswerLength(NO_LENGTH),
+                "no length rule for function code 0x41",
+            ),
+            (
+                SubmitError::NotARead { function_code: 6 },
+                "function code 0x06 is a write",
+            ),
+        ];
+        for (error, text) in refused {
+            assert_eq!(error.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_failed_request_says_why() {
+        let busy = Reason::Exception(ExceptionCode::ServerDeviceBusy);
+        let count = AnswerError::Count {
+            expected: 2,
+            actual: 4,
+        };
+        let failed = [
+            (
+                Reason::NotSent,
+                "the turn of the request did not come in time",
+            ),
+            (Reason::SendFailed, "sending failed"),
+            (Reason::SendTimeout, "sending took too long"),
+            (Reason::NoAnswer, "no answer came in time"),
+            (busy, "exception 0x06: Server Device Busy"),
+            (
+                Reason::WrongUnit {
+                    expected: 1,
+                    actual: 9,
+                },
+                "answer from unit 9, expected 1",
+            ),
+            (
+                Reason::WrongAnswer(count),
+                "not the answer to the request: 4 bytes, expected 2",
+            ),
+            (
+                Reason::UnusedBits {
+                    mask: 0xF8,
+                    actual: 0x08,
+                },
+                "last byte 0x08 sets unused bits of 0xF8",
+            ),
+            (
+                Reason::WrongCrc {
+                    expected: 0x1234,
+                    actual: 0x0056,
+                },
+                "CRC mismatch: expected 0x1234, got 0x0056",
+            ),
+            (
+                Reason::NoLength(NO_LENGTH),
+                "no length rule for function code 0x41",
+            ),
+            (
+                Reason::Discarded(DiscardReason::InterCharacterGap),
+                "a frame was broken by a gap",
+            ),
+            (
+                Reason::Discarded(DiscardReason::Overlength),
+                "a frame had more than 256 bytes",
+            ),
+            (
+                Reason::Discarded(DiscardReason::TooShort),
+                "a frame had fewer than 4 bytes",
+            ),
+            (
+                Reason::Discarded(DiscardReason::CrcMismatch),
+                "a frame had a wrong CRC",
+            ),
+            (
+                Reason::Closed(CloseReason::Ended),
+                "the connection closed: it ended",
+            ),
+            (Reason::Cancelled, "the caller gave up"),
+        ];
+        for (reason, text) in failed {
+            assert_eq!(reason.to_string(), text);
+        }
+        for (attempts, text) in [
+            (0, "sending failed, and nothing was sent"),
+            (1, "sending failed"),
+            (3, "sending failed after 3 attempts"),
+        ] {
+            let reason = Reason::SendFailed;
+            assert_eq!(Error { reason, attempts }.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_closed_connection_says_why() {
+        let closed = [
+            (CloseReason::Ended, "it ended"),
+            (CloseReason::SendingStopped, "a frame was sent only in part"),
+            (
+                CloseReason::Header(HeaderError::LengthTooShort(1)),
+                "MBAP length 1 is below 2",
+            ),
+            (CloseReason::NoAnswer, "no answer came in time"),
+            (
+                CloseReason::WrongAnswer,
+                "a frame did not answer its request",
+            ),
+            (CloseReason::BadFrame, "a frame was damaged"),
+            (
+                CloseReason::UnaskedBytes,
+                "bytes arrived with no request pending",
+            ),
+            (
+                CloseReason::AnswerOutstanding,
+                "the answer to an earlier request can still come",
+            ),
+        ];
+        for (reason, text) in closed {
+            assert_eq!(reason.to_string(), text);
+        }
+    }
+}

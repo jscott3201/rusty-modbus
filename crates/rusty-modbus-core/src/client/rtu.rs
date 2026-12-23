@@ -742,3 +742,59 @@ fn wrong_frame(error: AduError) -> Reason {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: Instant = Instant::from_nanos(0);
+
+    fn client() -> RtuClient {
+        RtuClient::new(Config::over_tcp(Duration::from_nanos(9)))
+    }
+
+    /// Submits a request to unit 1 and sends it.
+    fn send(client: &mut RtuClient) -> RequestId {
+        let request = client.submit(NOW, &Request::new(1, &[0x07])).unwrap();
+        assert!(matches!(client.poll_action(), Action::Send(_)));
+        client.on_sent(NOW);
+        request
+    }
+
+    #[test]
+    fn only_the_whole_name_of_a_request_ends_it() {
+        let mut client = client();
+        let request = send(&mut client);
+        for bit in 0..u32::BITS {
+            let serial = request.serial ^ (1 << bit);
+            client.cancel(NOW, RequestId { serial, ..request });
+        }
+        for bit in 0..u16::BITS {
+            let place = request.place ^ (1 << bit);
+            client.cancel(NOW, RequestId { place, ..request });
+        }
+        assert!(matches!(client.poll_action(), Action::Idle));
+        client.cancel(NOW, request);
+        assert!(matches!(client.poll_action(), Action::AttemptEnded(_)));
+    }
+
+    #[test]
+    fn counters_stop_at_their_maximum() {
+        let mut client = client();
+        client.counters = Counters {
+            other_units: u32::MAX,
+            unasked: u32::MAX,
+            unwanted_answers: u32::MAX,
+        };
+        let full = client.counters;
+        let request = send(&mut client);
+        client.cancel(NOW, request);
+        for unit_id in [2, 1] {
+            let pdu = &[0x07, 0x55];
+            assert_eq!(client.on_frame(NOW, &Frame { unit_id, pdu }), None);
+        }
+        client.on_activity(Instant::from_nanos(1));
+        assert!(!client.is_open());
+        assert_eq!(client.take_counters(), full);
+    }
+}

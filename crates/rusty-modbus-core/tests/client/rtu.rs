@@ -992,6 +992,29 @@ fn bytes_that_the_host_still_holds_are_no_part_of_the_next_answer() {
     assert_eq!(host.receive(ms(1_001), &input[3..]), Some(request));
 }
 
+#[test]
+fn bytes_from_before_one_request_do_not_count_against_a_later_one() {
+    let line = Line::Serial {
+        silence: time(0),
+        quiet: time(0),
+        turnaround: time(0),
+    };
+    let mut host = Host::new(with(serial(), |config| config.line = line));
+    host.send(ms(0), READ);
+    let part = &adu(1, &value(1))[..3];
+    assert_eq!(host.0.on_bytes(ms(5), part).used, 0);
+    host.wait_until(ms(1_000));
+    host.events();
+    // The host holds the part when this one goes out, and does not pass it in until it is over.
+    host.send(ms(1_000), READ);
+    host.wait_until(ms(2_000));
+    host.events();
+    assert_eq!(host.0.on_bytes(ms(2_000), part).used, 3);
+    let request = host.send(ms(2_000), READ);
+    let answered = host.receive(ms(2_001), &adu(1, &value(2)));
+    assert_eq!(answered, Some(request));
+}
+
 // Answers.
 
 #[test]
@@ -1177,6 +1200,49 @@ fn a_time_that_goes_back_counts_as_the_last_one() {
     host.0.on_deadline(ms(500));
     host.send(ms(400), READ);
     assert_eq!(host.0.next_deadline(), Some(ms(1_500)));
+}
+
+#[test]
+fn a_connection_that_ends_by_itself_does_not_have_to_be_closed() {
+    let mut host = Host::new(over_tcp());
+    let request = host.send(ms(0), READ);
+    host.0.on_deadline(ms(TIMEOUT));
+    host.0.on_closed(ms(TIMEOUT));
+    host.assert_done(&[(request, failed(Reason::NoAnswer, 1))]);
+    assert!(!host.0.is_open());
+}
+
+#[test]
+fn an_attempt_that_is_given_up_or_closed_says_when_it_was_sent_and_ended() {
+    type End = fn(&mut Host, RequestId);
+    let ends: [(End, Reason); 2] = [
+        (|host, id| host.0.cancel(ms(5), id), Reason::Cancelled),
+        (
+            |host, _| host.0.on_closed(ms(5)),
+            Reason::Closed(CloseReason::Ended),
+        ),
+    ];
+    for (finish, reason) in ends {
+        for sent in [None, Some(ms(3))] {
+            let mut host = Host::new(serial());
+            let request = host.submit(ms(1), READ);
+            host.take_send(request);
+            if let Some(sent) = sent {
+                host.0.on_sent(sent);
+            }
+            finish(&mut host, request);
+            // The attempt was over before this.
+            host.0.on_sent(ms(7));
+            host.0.on_deadline(ms(8));
+            let Action::AttemptEnded(end) = host.0.poll_action() else {
+                panic!();
+            };
+            assert_eq!((end.request, end.attempt), (request, 1));
+            assert_eq!((end.started, end.sent, end.ended), (ms(1), sent, ms(5)));
+            assert_eq!(end.result, Err(reason));
+            host.assert_done(&[(request, failed(reason, 1))]);
+        }
+    }
 }
 
 #[test]

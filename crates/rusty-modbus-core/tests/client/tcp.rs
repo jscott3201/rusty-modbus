@@ -172,6 +172,57 @@ fn an_attempt_says_how_it_went() {
 }
 
 #[test]
+fn the_end_of_an_attempt_has_the_number_of_that_attempt() {
+    let mut host = Host::<4>::new(config());
+    let sent: Vec<_> = (0..4).map(|_| host.send(ms(0), READ)).collect();
+    for index in [2, 0, 3, 1] {
+        let (request, number) = sent[index];
+        host.receive(ms(5), number, 1, &value(0));
+        let Action::AttemptEnded {
+            transaction_id,
+            end,
+        } = host.0.poll_action()
+        else {
+            panic!();
+        };
+        assert_eq!((end.request, transaction_id), (request, number));
+        host.assert_done(&[(request, Ok(()))]);
+    }
+}
+
+#[test]
+fn an_attempt_that_is_given_up_or_closed_says_when_it_was_sent_and_ended() {
+    type End = fn(&mut Host<1>, RequestId);
+    let ends: [(End, Reason); 2] = [
+        (|host, id| host.0.cancel(ms(5), id), Reason::Cancelled),
+        (
+            |host, _| host.0.on_closed(ms(5)),
+            Reason::Closed(CloseReason::Ended),
+        ),
+    ];
+    for (finish, reason) in ends {
+        for sent in [None, Some(ms(3))] {
+            let mut host = Host::<1>::new(config());
+            let request = host.submit(ms(1), READ);
+            host.take_send(request);
+            if let Some(sent) = sent {
+                host.0.on_sent(sent);
+            }
+            finish(&mut host, request);
+            // The attempt was over before this.
+            host.0.on_sent(ms(7));
+            host.0.on_deadline(ms(8));
+            let Action::AttemptEnded { end, .. } = host.0.poll_action() else {
+                panic!();
+            };
+            assert_eq!((end.started, end.sent, end.ended), (ms(1), sent, ms(5)));
+            assert_eq!((end.attempt, end.result), (1, Err(reason)));
+            host.assert_done(&[(request, failed(reason, 1))]);
+        }
+    }
+}
+
+#[test]
 fn input_can_be_split_anywhere_or_hold_several_frames() {
     let mut host = Host::<2>::new(config());
     let (first, _) = host.send(ms(0), READ);
@@ -1083,14 +1134,14 @@ fn a_request_can_wait_for_a_pause_that_is_longer_than_its_limit() {
 // Transaction numbers.
 
 #[test]
-fn a_number_in_use_is_skipped_over_a_full_cycle() {
-    let mut host = Host::<3>::new(Config::new(Duration::from_nanos(u64::MAX)));
-    let (stuck, stuck_id) = host.send(ms(0), READ);
-    assert_eq!(stuck_id, 1);
-    let (other, other_id) = host.send(ms(0), READ);
-    let mut seen = HashSet::from([stuck_id, other_id]);
-    let mut last = other_id;
-    for _ in 3..=u16::MAX {
+fn numbers_in_use_are_skipped_over_a_full_cycle() {
+    let mut host = Host::<5>::new(Config::new(Duration::from_nanos(u64::MAX)));
+    // Four requests that nobody answers, with numbers that follow each other.
+    let stuck: Vec<_> = (0..4).map(|_| host.send(ms(0), READ)).collect();
+    let mut seen: HashSet<_> = stuck.iter().map(|(_, id)| *id).collect();
+    assert_eq!(seen, HashSet::from([1, 2, 3, 4]));
+    let mut last = 4;
+    for _ in 5..=u16::MAX {
         let (request, transaction_id) = host.send(ms(0), READ);
         assert_eq!(transaction_id, last + 1);
         assert!(seen.insert(transaction_id));
@@ -1099,12 +1150,14 @@ fn a_number_in_use_is_skipped_over_a_full_cycle() {
         host.assert_done(&[(request, Ok(()))]);
     }
     assert_eq!((last, seen.len()), (u16::MAX, usize::from(u16::MAX)));
-    // 0 is not used, and 1 and 2 are taken.
+    // 0 is not used, and 1 to 4 are taken.
     let (request, transaction_id) = host.send(ms(0), READ);
-    assert_eq!(transaction_id, 3);
-    assert_eq!(host.receive(ms(0), 3, 1, &value(3)), Some(request));
-    assert_eq!(host.receive(ms(0), stuck_id, 1, &value(1)), Some(stuck));
-    assert_eq!(host.receive(ms(0), other_id, 1, &value(1)), Some(other));
+    assert_eq!(transaction_id, 5);
+    assert_eq!(host.receive(ms(0), 5, 1, &value(5)), Some(request));
+    for (request, transaction_id) in stuck {
+        let answered = host.receive(ms(0), transaction_id, 1, &value(1));
+        assert_eq!(answered, Some(request));
+    }
 }
 
 // Requests.

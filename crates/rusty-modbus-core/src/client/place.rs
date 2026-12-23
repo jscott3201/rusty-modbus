@@ -329,3 +329,39 @@ fn unused_bits(request: &[u8]) -> u8 {
         Some(used) => 0xFF << used,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attempts_stop_at_their_maximum() {
+        let now = Instant::from_nanos(0);
+        let request = Request::new(1, &[0x07]);
+        let mut place = Place::new();
+        place.submit(
+            0,
+            now,
+            &request,
+            Repeats::AfterAnyLoss,
+            true,
+            Duration::from_nanos(9),
+        );
+        place.attempts = u32::MAX;
+        place.start(now);
+        let retries = Retries {
+            max: 9,
+            ..Retries::OFF
+        };
+        place.end_or_repeat(now, Err(Reason::NoAnswer), retries);
+        let Some(Report::AttemptEnded(end)) = place.take_report(0) else {
+            panic!();
+        };
+        assert_eq!(end.attempt, u32::MAX);
+        let Some(Report::Done(_, Err(error))) = place.take_report(0) else {
+            panic!();
+        };
+        assert_eq!(error.attempts, u32::MAX);
+        assert!(error.sending_began());
+    }
+}
