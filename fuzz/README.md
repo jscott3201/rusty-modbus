@@ -1,10 +1,11 @@
-# Codec, frame, and RTU assembler fuzzing
+# Codec, frame, RTU assembler, and server core fuzzing
 
 This directory is an isolated Cargo workspace for bounded parser and event targets.
 Its lockfile and target directory are separate from the repository workspace;
 `rusty-modbus-codec` remains a no-default-features dependency. The `frame`
-feature selects codec targets that use `rusty-modbus-frame`; the `assembler`
-feature selects the RTU timing target, which needs `rusty-modbus-core` only.
+feature selects codec targets that use `rusty-modbus-frame`; the `assembler` and
+`server` features select the RTU timing target and the server target, which need
+`rusty-modbus-core` only.
 
 ## Toolchain
 
@@ -34,6 +35,7 @@ metadata, and every retained corpus hash before a run.
 | `rtu_assembler` | `Assembler` byte and deadline calls | Runs at most 512 four-byte events with explicit timestamps. It covers exact t1.5/t3.5 boundaries, quarantine, old and early timers, earlier timestamps, saturation, whole-candidate CRC, and fixed ADU bounds. Each frame must be the bytes passed in since the last boundary, with a valid CRC, and the counters must match the events. |
 | `rtu_frame` | `RtuCodec::decode` | Treats at most 257 bytes as one complete candidate ADU. It checks CRC/frame behavior only; it does not model serial reads, t1.5, or t3.5. |
 | `rtu_tcp_stream` | `RtuOverTcpCodec::decode`, `rtu::decode_response` | Uses the incremental bounds from `mbap_stream` for request and response framing. It also runs `request_length` and `response_length` on every prefix, with and without a pending request: a known length must not change, and 256 bytes must always give a length or an error. With a pending request it decodes an answer one byte at a time, with a right and a wrong CRC, and checks that a request that may be sent has an answer with a length. |
+| `server_request` | `server::serve`, `server::accept` | Runs one request PDU of at most 254 bytes against a store that fills its space, leaves it empty, fails at a chosen call, or returns any length. Each call must be inside the limits of the protocol, and a broadcast must not read. The answer has 1 to 253 bytes, does not depend on what was in the buffer, and passes `PendingRequest::check_answer`, or is the exception code alone. A refused request must not reach the store, and a broadcast gets no answer. |
 
 The two stream targets interpret their input prefix as a chunk schedule. The
 first byte selects one through sixteen schedule bytes. Each schedule byte maps
@@ -46,6 +48,9 @@ an initial epoch, followed by four-byte operations. Timestamp modes select exact
 boundaries, nearby values, regressions, and values near `u64::MAX`; deadline
 operations aim at the active deadline or at one that has moved since. The harness
 keeps only one old deadline and caps processing at 512 events.
+
+The server target reads two bytes before the PDU: the destination and what the store
+does, and a parameter that is also the unit identifier.
 
 These harnesses bound input copies, decoder calls per append, retained buffers,
 and encoded round-trip buffers. They do not retain decoded frame sequences.
@@ -102,7 +107,7 @@ and state whether it is a valid, malformed, boundary, or regression case.
 The assembler target accepts synthetic trustworthy timestamps; it does not
 obtain timestamps from `SerialTransport`, reconstruct timing hidden in reads, or
 verify OS/USB chunk behavior. This package also excludes transport recovery
-policy, clients, servers, network I/O, gateways, TLS, and Python bindings.
+policy, clients, hosted servers, network I/O, gateways, TLS, and Python bindings.
 RTU-over-TCP decoder errors terminate the fuzz input because the transport does
 not define stream resynchronization after an error. Fuzz execution is internal
 repository evidence; it does not establish physical interoperability or formal

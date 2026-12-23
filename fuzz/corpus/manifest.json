@@ -5,7 +5,8 @@
     "mbap_stream",
     "rtu_assembler",
     "rtu_frame",
-    "rtu_tcp_stream"
+    "rtu_tcp_stream",
+    "server_request"
   ],
   "entries": [
     {
@@ -265,6 +266,118 @@
       "source": "The exact-maximum CRC-miss regression with one additional byte.",
       "contract": "A CRC miss beyond 256 bytes returns an expected framing error without decoder reuse.",
       "sha256": "8869dc0a6d9c5641bc6c68948b2399d618a0a4802d4e41783779152590c9f10b"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-001__server_request__oversize.bin",
+      "requirement_ids": [
+        "APP-001"
+      ],
+      "class": "boundary",
+      "source": "Derived from the MAX_PDU_SIZE boundary in rusty-modbus-types.",
+      "contract": "A 254-byte PDU is answered with 03 and never reaches the store.",
+      "sha256": "18fed2ed8cb01596563f2fa25c05fbb1478164ecd9c6504256ced2242d75e41e"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-003__server_request__last-address.bin",
+      "requirement_ids": [
+        "APP-003"
+      ],
+      "class": "boundary",
+      "source": "MODBUS Application Protocol V1.1b3 FC03 request shape at the end of the address space.",
+      "contract": "A range past address 0xFFFF is answered with 02 and never reaches the store.",
+      "sha256": "af8d77269812965ad20131c545dcbd520672bd103f73dae5694b288faa532d4e"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-004_APP-011__server_request__fc01-2000.bin",
+      "requirement_ids": [
+        "APP-004",
+        "APP-011"
+      ],
+      "class": "boundary",
+      "source": "MODBUS Application Protocol V1.1b3 FC01 quantity limit.",
+      "contract": "The largest read ends at the last address and fills 250 bytes.",
+      "sha256": "952e8cf0cc9cac66a5f343cd49694d5d2d3c37d8a8ea0a8c6f1a9d0134933cf6"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-008_APP-019__server_request__fc17-limits.bin",
+      "requirement_ids": [
+        "APP-008",
+        "APP-019"
+      ],
+      "class": "boundary",
+      "source": "MODBUS Application Protocol V1.1b3 FC17 quantity limits.",
+      "contract": "Both limits pass, and registers that the store leaves out are sent as zero.",
+      "sha256": "f0d5a47cd335b8c0c8a071eb1e2ad6381f9c8ee0d89bbc559df5ba5cd37a2196"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-009__server_request__fifo-32.bin",
+      "requirement_ids": [
+        "APP-009"
+      ],
+      "class": "boundary",
+      "source": "MODBUS Application Protocol V1.1b3 FC18 queue limit.",
+      "contract": "A store that has 32 registers in its queue is answered with 03.",
+      "sha256": "4ac1bf81b253891bd90269ad9611887074b47c415a072dc30ea8304f3c7f6ede"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-016__server_request__server-id-length.bin",
+      "requirement_ids": [
+        "APP-016"
+      ],
+      "class": "malformed",
+      "source": "Derived from the 251 bytes that an FC11 answer has room for.",
+      "contract": "A store that returns 252 bytes is answered with 04.",
+      "sha256": "d1e2b1fa1d411f7161bcf366ff55852acc39db4c0c7ead3aa00e68a13010cd40"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-020__server_request__file-read-groups.bin",
+      "requirement_ids": [
+        "APP-020"
+      ],
+      "class": "valid",
+      "source": "MODBUS Application Protocol V1.1b3 FC14 example request.",
+      "contract": "Both groups are read into one answer.",
+      "sha256": "1383c52d5c8f877b565fbc617fddec2d4ff5c402146760d30489f4347716865a"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-020__server_request__file-write-failure.bin",
+      "requirement_ids": [
+        "APP-020"
+      ],
+      "class": "valid",
+      "source": "MODBUS Application Protocol V1.1b3 FC15 request shape with two groups.",
+      "contract": "The second group fails, and the answer is the exception code of the store.",
+      "sha256": "cc881761ce52458135be53b7ab0742eac6e8add1db9dca4af388ec9f2cfdf395"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-021__server_request__device-id-more.bin",
+      "requirement_ids": [
+        "APP-021"
+      ],
+      "class": "valid",
+      "source": "MODBUS Application Protocol V1.1b3 regular device identification request.",
+      "contract": "The objects need two answers, so the first one names the next object.",
+      "sha256": "7f98f313f7272ab8eeb5b4bcdac5aacf03818c23c41b37ebae89382d2f97c651"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-022__server_request__broadcast-fc10.bin",
+      "requirement_ids": [
+        "APP-022"
+      ],
+      "class": "valid",
+      "source": "MODBUS Application Protocol V1.1b3 FC10 example request.",
+      "contract": "A broadcast write runs and is not answered.",
+      "sha256": "c6309c43569c72e1979e421f5c7ab762abdd9737f7e184db453a431ee7464435"
     }
   ]
 }
