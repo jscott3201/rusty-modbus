@@ -1,7 +1,7 @@
 # API Surfaces
 
 This document summarizes the public Rust and Python surfaces for
-release 0.2.0. The project remains pre-1.0, and these APIs may change.
+release 0.3.0. The project remains pre-1.0, and these APIs may change.
 
 ## Conformance evidence
 
@@ -307,7 +307,8 @@ result of a write is unknown: it may have been carried out, or still be on its w
 connection has closed, nothing more of it leaves this machine, because the client resets a
 connection on which a write has no answer. `RetriesExhausted` comes only if retries are on. A
 send that fails or takes too long closes the connection, because the rest of the frame would
-otherwise go out with the next request. The
+otherwise go out with the next request. A serial line stays open, and the next request waits for the
+quiet time. The
 [README of the client](../crates/rusty-modbus-client/README.md) has the time limits,
 retries and faults in tables.
 

@@ -119,14 +119,14 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rusty-modbus-codec"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rusty-modbus-types",
 ]
 
 [[package]]
 name = "rusty-modbus-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rusty-modbus-codec",
  "rusty-modbus-types",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-frame"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "rusty-modbus-codec",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-types"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "zerocopy",
 ]

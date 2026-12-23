@@ -12,7 +12,7 @@ description = "Typed values from Modbus registers and bits, and back (no_std)"
 readme = "README.md"
 
 [dependencies]
-rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0", default-features = false }
+rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.3.0", default-features = false }
 serde = { version = "1", optional = true, default-features = false, features = ["derive"] }
 
 [features]

@@ -12,23 +12,23 @@ description = "Modular Modbus protocol stack — TCP, RTU, TLS"
 readme = "README.md"
 
 [dependencies]
-rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0" }
-rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.2.0" }
-rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.2.0" }
-rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.2.0" }
-rusty-modbus-registers = { path = "../rusty-modbus-registers", version = "0.2.0", optional = true }
-rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.2.0", optional = true }
-rusty-modbus-rtu = { path = "../rusty-modbus-rtu", version = "0.2.0", default-features = false, optional = true }
-rusty-modbus-pool = { path = "../rusty-modbus-pool", version = "0.2.0", optional = true }
-rusty-modbus-client = { path = "../rusty-modbus-client", version = "0.2.0", optional = true }
-rusty-modbus-server = { path = "../rusty-modbus-server", version = "0.2.0", optional = true }
-rusty-modbus-gateway = { path = "../rusty-modbus-gateway", version = "0.2.0", optional = true }
-rusty-modbus-tls = { path = "../rusty-modbus-tls", version = "0.2.0", optional = true }
+rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.3.0" }
+rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.3.0" }
+rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.3.0" }
+rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.3.0" }
+rusty-modbus-registers = { path = "../rusty-modbus-registers", version = "0.3.0", optional = true }
+rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.3.0", optional = true }
+rusty-modbus-rtu = { path = "../rusty-modbus-rtu", version = "0.3.0", default-features = false, optional = true }
+rusty-modbus-pool = { path = "../rusty-modbus-pool", version = "0.3.0", optional = true }
+rusty-modbus-client = { path = "../rusty-modbus-client", version = "0.3.0", optional = true }
+rusty-modbus-server = { path = "../rusty-modbus-server", version = "0.3.0", optional = true }
+rusty-modbus-gateway = { path = "../rusty-modbus-gateway", version = "0.3.0", optional = true }
+rusty-modbus-tls = { path = "../rusty-modbus-tls", version = "0.3.0", optional = true }
 
 [features]
 default = ["tcp"]
 tcp = ["dep:rusty-modbus-tcp", "dep:rusty-modbus-client", "rusty-modbus-client/tcp"]
-rtu = ["dep:rusty-modbus-rtu", "dep:rusty-modbus-client"]
+rtu = ["dep:rusty-modbus-rtu", "dep:rusty-modbus-client", "rusty-modbus-frame/rtu"]
 rtu-serial = ["rtu", "rusty-modbus-rtu/serial"]
 rtu-tcp = ["rtu"]
 tls = ["dep:rusty-modbus-tls", "rusty-modbus-server?/tls"]

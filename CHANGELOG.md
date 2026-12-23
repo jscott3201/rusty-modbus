@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0]
+
+The client and the server now run on `rusty-modbus-core`, a protocol core without I/O that also
+works in firmware. There is one `ModbusClient` for every kind of connection, a client that can only
+read, typed values and grouped reads in `rusty-modbus-registers`, a server for several units, and a
+simulator whose units misbehave on demand. Most programs need changes: read the lines marked
+**Breaking** under "Changed" and "Removed".
+
 ### Added
 
 - Added `rusty-modbus-registers`, a `no_std` crate without an allocator that
@@ -114,6 +122,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `RtuTcpSink`, `RtuTcpRecvStream` and `RtuOverTcpTransport`. `rusty-modbus-rtu` has the
   settings of a line and opens ports, and `RtuOverTcpCodec` is only in `rusty-modbus-frame`. In
   the facade, `rtu` now also turns on the client.
+- **Breaking:** `ClientConfig` has more fields. End a literal that names all of the old ones with
+  `..ClientConfig::default()`.
+- **Breaking:** `RtuError` has only the variant `SerialPort`, is `#[non_exhaustive]`, and does not
+  convert into a `TransportError` any more.
+- **Breaking:** `StoreError` has the variant `RangeOutOfRange`, so a match on all of its variants
+  needs one more arm.
 - **Breaking:** the errors of `ModbusClient` have new names, and `ClientError` is
   `#[non_exhaustive]`:
 
@@ -130,16 +144,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking:** with `max_retries: 0`, a request fails with the plain error and not with
   `RetriesExhausted`. `attempts` in that error counts the attempts that were sent.
 - **Breaking:** in Python, a read without an answer gives `TimeoutError` and not `RetryError` if
-  retries are off. A request that waited too long for its turn, and was not sent, also gives
-  `TimeoutError`.
+  retries are off, and `ModbusExceptionError` after exception 0x06. A request that waited too long
+  for its turn, and was not sent, also gives `TimeoutError`.
 - **Breaking:** `RetryConfig::retryable_exceptions` and `is_retryable` are gone. A request is sent
   again after exception 0x06 (Server Device Busy) and after no other one.
 - **Breaking:** a send that fails or takes too long closes the connection. The client used to go
   on, and could hand over a write after it had reported a timeout for it. A read is no longer sent
-  again after that.
+  again after that. A serial line stays open, and the next request waits for the quiet time.
 - **Breaking:** `ClientConfig::timeout` now counts from the end of sending, and only for the
-  answer. The turn of a request and its sending have limits of their own, so a call can take
-  longer than before. A request that waits too long for its turn fails as `NotSent`.
+  answer. The turn of a request and its sending have limits of their own, `turn_timeout` and
+  `send_timeout`, so a call can take longer than before. Each is as long as `timeout` if you do not
+  set it. A request that waits too long for its turn fails as `NotSent`.
 - If a caller gives a request up while its frame is being sent, the rest of the frame still goes
   out. It used to go out with the next request, or never.
 - An answer counts if it came before its deadline, also if the client is late to look at it, and
@@ -151,8 +166,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   registers than it was asked for.
 - **Breaking:** `SessionRetirementReason` has no `ShutdownIncomplete`, `ResponseExpired` and
   `ResponseChannelClosed` any more. The client cannot get into these states.
-- **Breaking:** `inspect_idle_tcp` takes a `TcpStream` that nobody uses, and
-  `TcpIdleObservation` has no `MismatchedHalves`.
+- **Breaking:** `inspect_idle_tcp` borrows a `TcpStream` that nobody uses, and returns only the
+  observation. `TcpIdleObservation` has no `MismatchedHalves`.
 - **Breaking:** the pool: `into_retiring_client` returns a `ModbusClient`, and
   `PooledClientSession::client` a reference to one. The wrappers for a sink and a stream are gone.
   A clone of a client from a session ends with the session. A connection counts against the
@@ -174,9 +189,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   | `read_fifo_queue`, `read_fifo_queue_be` | `read_fifo_queue`, which returns the length of the queue |
   | `diagnostic`, `append_diagnostic_response` | `diagnostics` |
   | `report_server_id`, `append_server_id` | `server_id` |
-  | `get_comm_event_counter` | `comm_event_counter` |
-  | `get_comm_event_log`, `append_comm_event_log` | `comm_event_log` |
-  | `handle_custom_function` | `custom_function` |
+  | `get_comm_event_counter` | `comm_event_counter`, which returns a `CommEventCounter` |
+  | `get_comm_event_log`, `append_comm_event_log` | `comm_event_log`, which writes the events into a buffer and returns their number |
+  | `handle_custom_function` | `custom_function`, which gets the unit id as a `u8` |
 
   `handler::process_request` is now `serve`, and `CommEventLogMeta` is gone. The methods of
   a Python store keep their names.
@@ -213,7 +228,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - `registers`, `faults` and the fields of `device` moved into the unit. `device.unit_id` is
     now `id`, and has no default any more. `listen_addr` is at the top.
   - `device` is now the id of the unit that also answers ids 0 and 255. Without it these are
-    unknown ids, which get no answer by default. The old simulator always answered them.
+    unknown ids, which get no answer by default. The old simulator always took them: it answered
+    255, and ran a write to 0 without an answer.
   - `hvac_controller`, `power_meter`, `vfd_drive` and `generic_io` take a unit id and return
     a `UnitConfig`. `SimConfig::device` makes a configuration of it.
   - `SimError::Config` has a `ConfigError` with the place and the problem, and `SimError` is
@@ -236,11 +252,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `RouteEntry::with_rtu_over_tcp_framing_policy` are gone.
   `RtuOverTcpCodec::new` takes the direction of the incoming frames, and the codec
   has no `Default`.
-- **Breaking:** an RTU client sends no request whose answer has no known length, unless
-  the caller states it. The error is `ClientError::Refused`. These are:
-  - custom, reserved and unknown functions, such as 0x09;
-  - FC 0x08 sub-functions other than 0x0000 to 0x0004, 0x000A to 0x0012 and 0x0014;
-  - FC 0x2B types other than 0x0E.
+- **Breaking:** an RTU client sends no request whose answer has no known length. The error is
+  `ClientError::Refused`. These are:
+  - custom, reserved and unknown functions, such as 0x09, unless the caller states the length;
+  - FC 0x2B types other than 0x0E, unless the caller states the length;
+  - FC 0x08 sub-functions other than 0x0000 to 0x0004, 0x000A to 0x0012 and 0x0014, always.
 
   This also applies to the gateway, which has no setting for such a length yet. It
   answers these requests with Gateway Path Unavailable and does not forward them.
@@ -248,15 +264,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the strict mode. It does not know the pending request, so it also refuses FC 0x08
   sub-functions 0x0000, Return Query Data, and 0x0004. A server built on it cannot take
   these requests.
-- **Breaking:** `crc16` moved from `rusty_modbus_frame::crc` to
-  `rusty_modbus_core::crc`. `verify_crc` is gone. `rusty_modbus_core::rtu::check_frame`
-  checks the CRC and the size of a frame.
+- **Breaking:** `crc16` moved from `rusty_modbus_frame` to `rusty_modbus_core::crc`.
+  `verify_crc` is gone. `rusty_modbus_core::rtu::check_frame` checks the CRC and the size of a
+  frame.
 - **Breaking:** the RTU assembler moved from `rusty_modbus_rtu` to
   `rusty_modbus_core::rtu::assembler`, and its names lost their prefixes. Its calls
   return no error: a time earlier than the last one counts as the last.
-  `on_deadline(now)` replaces the deadline tokens, frames are borrowed, and the
-  counters are `u32` values that `take_counters` resets. Its timing comes from
-  `ResolvedRtuConfig::timing`. `candidate_len()` and `timing()` are gone.
+  `on_byte` replaces `observe_byte`, `on_deadline(now)` replaces the deadline tokens, and
+  frames are borrowed. `take_counters` replaces `diagnostics`; it returns `u32` values and
+  resets them. The timing comes from `ResolvedRtuConfig::timing`. `candidate_len()` and
+  `timing()` are gone.
 - **Breaking:** `SerialTransport::open` takes a validated configuration, and is the only
   way to open a port. `RtuConfig::new` needs the baud rate, the character format and the
   response timeout. None has a default: 9600 baud with 8N1 is no longer assumed. The
@@ -339,8 +356,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   connection, so the client gets the last answer and then the end of the connection. A
   request that arrives after that can still cause a reset.
 - `TlsModbusServer` sends `close_notify` when it stops, when the client has ended its side,
-  after the read timeout, and after bytes that are not a frame. The client used to get an error in place of a normal end, and
-  could not tell it from a connection that somebody had cut off.
+  after the read timeout, and after bytes that are not a frame. The client used to get an error
+  in place of a normal end, and could not tell it from a connection that somebody had cut off.
 - `rusty-modbus-frame` compiles without its default features. The examples of the facade
   name the features that they need, so `cargo test -p rusty-modbus` works.
 
@@ -581,7 +598,8 @@ stack for Rust.
 - `#![forbid(unsafe_code)]` on all Rust crates (except the PyO3 bindings, where
   the macros generate `unsafe` internally).
 
-[Unreleased]: https://github.com/jscott3201/rusty-modbus/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jscott3201/rusty-modbus/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jscott3201/rusty-modbus/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jscott3201/rusty-modbus/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/jscott3201/rusty-modbus/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jscott3201/rusty-modbus/releases/tag/v0.1.0

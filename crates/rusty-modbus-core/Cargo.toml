@@ -12,6 +12,6 @@ description = "Modbus framing, RTU timing, client and server cores without I/O (
 readme = "README.md"
 
 [dependencies]
-rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.2.0", default-features = false }
-rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0", default-features = false }
+rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.3.0", default-features = false }
+rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.3.0", default-features = false }
 zerocopy = "0.8"

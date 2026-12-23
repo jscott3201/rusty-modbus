@@ -13,8 +13,10 @@ and a diagnostic CLI.
 > **The gateway is not ready for live equipment.** Use it on a test bench only. It
 > opens a connection for each request, so requests can overlap on one RTU line.
 
-Three limits remain for an RTU client:
+Four limits remain for an RTU client:
 
+- The serial client has been tested on simulated lines only, and not yet on real RS-485
+  hardware.
 - RTU has no request number. After a timeout, the client sends nothing on a serial line
   until it has been quiet for a set time, 200 ms by default. An answer that comes even
   later can still be taken for the answer to the next request. The response timeout and the
@@ -59,7 +61,7 @@ state or imply Modbus Organization conformance testing or certification.
 
 ```toml
 [dependencies]
-rusty-modbus = "0.2"
+rusty-modbus = "0.3"
 tokio = { version = "1", features = ["full"] }
 ```
 

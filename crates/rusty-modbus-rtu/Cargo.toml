@@ -12,7 +12,7 @@ description = "Settings of a Modbus RTU line, and serial ports for them"
 readme = "README.md"
 
 [dependencies]
-rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.2.0" }
+rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.3.0" }
 thiserror = "2"
 tokio-serial = { version = "5", optional = true }
 

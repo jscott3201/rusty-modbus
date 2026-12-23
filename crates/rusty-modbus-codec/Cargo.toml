@@ -12,7 +12,7 @@ description = "Modbus sans-IO encode/decode codec (no_std)"
 readme = "README.md"
 
 [dependencies]
-rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0", default-features = false }
+rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.3.0", default-features = false }
 
 [package.metadata.docs.rs]
 all-features = true
