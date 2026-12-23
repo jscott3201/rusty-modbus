@@ -76,6 +76,8 @@ struct World {
 
     // The line: single bytes, and the request that they are about.
     wire: VecDeque<(u64, u8, Option<usize>)>,
+    /// The whole frames that the devices have sent.
+    said: Vec<Vec<u8>>,
     input: Vec<u8>,
     /// How many bytes at the front of `input` came before the last request. A host that is
     /// late can find that a time is over and the line is free at the same moment.
@@ -129,6 +131,7 @@ impl World {
             must_stop: false,
             counters: Counters::default(),
             wire: VecDeque::new(),
+            said: Vec::new(),
             input: Vec::new(),
             old: 0,
             assembler: Assembler::new(Timing::new(lasting(1), lasting(silence)).unwrap()),
@@ -253,12 +256,17 @@ impl World {
         let result = if is_wanted {
             plan.judge(pdu)
         } else {
-            // The function and the length are right. A FIFO can have any number of values.
-            let is_exception = pdu[0] == plan.pdu[0] | 0x80;
-            let is_like_it = pdu[0] == plan.pdu[0]
-                && (pdu.len() == plan.answer.len() || pdu[0] == 0x18)
-                && (pdu[0] != 0x2B || pdu[1] == plan.pdu[1]);
-            if !is_exception && !is_like_it {
+            // The function and the length are right. Some answers have a count of their own. A
+            // damaged one can have the right CRC by chance, and a length that is not its own.
+            let has_its_length = match *pdu {
+                [0x80..=0xFF, ..] => pdu.len() == 2,
+                [0x18, high, low, ref values @ ..] => {
+                    values.len() == usize::from(u16::from_be_bytes([high, low]))
+                }
+                [0x41, count, ref values @ ..] => values.len() == usize::from(count),
+                _ => pdu.len() == plan.answer.len(),
+            };
+            if pdu[0] & 0x7F != plan.pdu[0] || !has_its_length {
                 self.fail(Reason::Cancelled, CloseReason::WrongAnswer);
                 return None;
             }
@@ -427,7 +435,13 @@ impl World {
             assert_eq!(answer, None);
             return;
         };
-        let is_right = answer == Some(&self.jobs.all[index].plan.answer[..]);
+        let plan = &self.jobs.all[index].plan;
+        let is_right = answer == Some(&plan.answer[..]);
+        if !is_right && !self.said.contains(&adu(plan.unit_id, answer.unwrap())) {
+            // No client can see this. It happens to one damaged frame in 65,536.
+            counts.add("damaged frames whose CRC is right by chance");
+            return;
+        }
         if self.settings.too_late && !is_right {
             counts.add("values of another request, from a device that was too late");
             return;
@@ -682,6 +696,9 @@ impl World {
 
     /// Puts bytes on the line, the first at `start`.
     fn put(&mut self, rng: &mut Rng, start: u64, bytes: &[u8], about: Option<usize>, gap: u64) {
+        if check_frame(bytes).is_ok() && about.is_some() {
+            self.said.push(bytes.to_vec());
+        }
         let mut time = start;
         for (index, byte) in bytes.iter().enumerate() {
             if index > 0 && gap > 0 {
@@ -769,6 +786,7 @@ impl World {
             15 => {
                 let len = rng.below(answer.len() as u64) as usize;
                 self.put(rng, start, &answer[..len], Some(index), gap);
+                self.said.retain(|frame| *frame != answer[..len]);
                 "a part of the answer"
             }
             _ => {
