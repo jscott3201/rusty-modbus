@@ -199,8 +199,7 @@ impl core::fmt::Display for DecodeError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for DecodeError {}
+impl core::error::Error for DecodeError {}
 
 /// Errors that can occur when encoding a Modbus PDU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,5 +378,4 @@ impl EncodeError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for EncodeError {}
+impl core::error::Error for EncodeError {}

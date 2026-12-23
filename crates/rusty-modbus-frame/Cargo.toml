@@ -21,8 +21,7 @@ thiserror = "2"
 zerocopy = "0.8"
 
 [features]
-default = ["std"]
-std = ["rusty-modbus-types/std", "rusty-modbus-codec/std"]
+default = []
 rtu = []
 
 [package.metadata.docs.rs]

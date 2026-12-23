@@ -1,14 +1,11 @@
 //! Foundation types for the Modbus protocol family.
 //!
-//! `no_std` by default, no allocator required. Every type, constant, and
+//! `no_std`, no allocator required. Every type, constant, and
 //! wire-format struct needed by the Modbus protocol stack lives here.
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::all, clippy::pedantic)]
-
-#[cfg(feature = "std")]
-extern crate std;
 
 #[cfg(test)]
 extern crate alloc;

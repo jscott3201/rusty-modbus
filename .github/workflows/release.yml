@@ -109,12 +109,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: facade feature combinations
-        run: |
-          cargo check -p rusty-modbus --no-default-features --locked
-          cargo check -p rusty-modbus --features full --locked
-          cargo check -p rusty-modbus --all-features --locked
+      - name: each crate on its own, and the facade feature combinations
+        run: scripts/ci-features.sh
       - name: no_std crates build for bare-metal and wasm32 targets
         run: scripts/ci-bare-metal.sh
       - name: publishable crates pin inter-crate versions

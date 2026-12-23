@@ -14,7 +14,7 @@ bytes = { version = "1", optional = true }
 libfuzzer-sys = "0.4"
 rusty-modbus-codec = { path = "../crates/rusty-modbus-codec", default-features = false }
 rusty-modbus-core = { path = "../crates/rusty-modbus-core", optional = true }
-rusty-modbus-frame = { path = "../crates/rusty-modbus-frame", default-features = false, features = ["rtu", "std"], optional = true }
+rusty-modbus-frame = { path = "../crates/rusty-modbus-frame", features = ["rtu"], optional = true }
 rusty-modbus-types = { path = "../crates/rusty-modbus-types", default-features = false }
 tokio-util = { version = "0.7", features = ["codec"], optional = true }
 

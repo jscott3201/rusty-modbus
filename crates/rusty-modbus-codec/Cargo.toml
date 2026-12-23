@@ -14,9 +14,5 @@ readme = "README.md"
 [dependencies]
 rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0", default-features = false }
 
-[features]
-default = []
-std = ["rusty-modbus-types/std"]
-
 [package.metadata.docs.rs]
 all-features = true

@@ -1391,21 +1391,15 @@ impl<C, R, W> PriorityMaintenanceTask<C, R, W> {
 }
 
 fn priority_background_required(config: &PoolConfig) -> bool {
-    if config.pre_connect || config.priority_replenishment {
-        return true;
-    }
-
     #[cfg(feature = "client")]
-    {
-        config
-            .priority_devices
-            .iter()
-            .any(|device| device.probe.is_some())
-    }
+    let probes = config
+        .priority_devices
+        .iter()
+        .any(|device| device.probe.is_some());
     #[cfg(not(feature = "client"))]
-    {
-        false
-    }
+    let probes = false;
+
+    config.pre_connect || config.priority_replenishment || probes
 }
 
 #[cfg(feature = "client")]
