@@ -18,7 +18,8 @@ the gateway and firmware run the same code.
 
 They are two types, so RTU firmware contains no TCP code. The rules for retries, time
 limits and answers are shared. The RTU rules are those of ADR 0012. They are in `link.rs`
-of `rusty-modbus-rtu` today; they move into the core, and that file goes.
+of `rusty-modbus-rtu` today; they move into the core, and that file goes. The quiet time is
+at least t3.5, also if the caller sets a shorter one.
 
 **Input.** The host keeps the receive buffer and passes in all bytes that are not used
 yet. The core takes at most one frame in a call and says how many bytes it used. The host
@@ -32,9 +33,9 @@ reports when the last byte has left, or that sending failed. Two more actions re
 an attempt has ended, also when the caller gave up, and that a request is done.
 
 **Places.** Each request on its way has a place with a copy of its PDU, because a retry
-sends it again and some answers repeat it. A place takes about 300 bytes, 16 about 4.8 KB,
-without the buffers. It stays taken during the delay before a retry. If all are taken,
-`submit` says so; the host has the queue.
+sends it again and some answers repeat it. On a 64-bit machine a place takes about 340
+bytes, and a client with 16 of them about 5.6 KB, without the buffers. A place stays taken
+during the delay before a retry. If all are taken, `submit` says so; the host has the queue.
 
 On a small chip, the interrupt only puts bytes and their times into a queue, and the main
 loop owns the core.
@@ -44,8 +45,10 @@ loop owns the core.
 1. **Before sending:** from `submit`, or from the end of the delay before a retry, until
    sending starts. It covers a slow send of another request, the pause, and a busy line.
    Past it, the request ends as "not sent", which includes the "line busy" of ADR 0012. A
-   retry that is not sent ends with the error of the attempt before it.
-2. **Sending.** Past it, sending counts as stopped partway.
+   retry that is not sent ends with the error of the attempt before it. If the pause is
+   longer than this limit, it counts as the limit.
+2. **Sending.** Past it, sending counts as stopped partway. On serial, the host is told to
+   stop it.
 3. **The answer:** the timeout of the request, from the end of sending. It can be set for
    each request.
 
@@ -66,9 +69,9 @@ reached the device.
 
 Reads are 01 to 04, 07, 0B, 0C, 11, 14, 18 and 2B/0E. All else is a write, 08 and 17
 included. The caller can forbid repeats for any request, for example for a FIFO that a read
-drains, and can allow them for a custom function. A repeat on Modbus/TCP has a new
-transaction number. After a close nothing is sent again, and the caller gets the error that
-led to it.
+drains, and can allow them for a custom function. A request that allows them for a standard
+write is refused. A repeat on Modbus/TCP has a new transaction number. After a close
+nothing is sent again, and the caller gets the error that led to it.
 
 ## Answers
 
@@ -91,7 +94,10 @@ new request before that closes the connection.
 | No answer in time | Fails, or is sent again | Goes on |
 | Sending fails or stops partway | Fails | Closes |
 | A header that cannot be right | All fail | Closes |
-| The connection ends | All fail; those not started as "not sent" | Closed |
+| The connection ends | All fail | Closed |
+
+After any close, a request that was never started ends with the reason for the close, and
+with 0 attempts.
 
 **Sending that stops partway** closes, because the rest of the frame would otherwise go out
 with the next request, after the caller was told that this one failed. The host drops the

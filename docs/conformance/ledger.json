@@ -3672,6 +3672,9 @@
           "path": "fuzz/fuzz_targets/server_request.rs"
         },
         {
+          "path": "fuzz/fuzz_targets/client_input.rs"
+        },
+        {
           "path": "fuzz/fuzz_targets/support.rs"
         },
         {
@@ -5407,7 +5410,7 @@
       "requirement_ids": [
         "CONF-003"
       ],
-      "status_reason": "Closed for the parser and frame-assembly foundation by fixed-seed properties, six pinned cargo-fuzz targets, a retained manifest corpus, deterministic replay, and bounded scheduling. The RTU-over-TCP target runs the length rules in both directions, with and without a pending request; physical timestamp-source integration remains outside this evidence."
+      "status_reason": "Closed for the parser and frame-assembly foundation by fixed-seed properties, seven pinned cargo-fuzz targets, a retained manifest corpus, deterministic replay, and bounded scheduling. The RTU-over-TCP target runs the length rules in both directions, with and without a pending request; physical timestamp-source integration remains outside this evidence."
     },
     {
       "id": "F-025",

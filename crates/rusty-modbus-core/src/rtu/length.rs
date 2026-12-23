@@ -4,6 +4,9 @@ use core::fmt;
 
 use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN, UNIT_ID_BROADCAST};
 
+use super::answer::requested_bytes;
+use super::frame::Frame;
+
 pub(super) const EXCEPTION_BIT: u8 = 0x80;
 /// Unit identifier, function code, exception code and CRC.
 const EXCEPTION_ADU_SIZE: usize = 5;
@@ -36,10 +39,10 @@ pub enum LengthRule {
 }
 
 impl LengthRule {
-    /// The size of the frame whose PDU has `data` after the function code, or `None`
-    /// if the count has not arrived.
-    fn adu_size(self, data: &[u8]) -> Result<Option<usize>, LengthError> {
-        let (before, count) = match self {
+    /// The number of bytes up to the end of the count, and the count if it is in `data`,
+    /// which is what follows the function code.
+    fn read(self, data: &[u8]) -> (usize, Option<usize>) {
+        match self {
             Self::Fixed(size) => (usize::from(size), Some(0)),
             Self::CountU8 { at } => {
                 let at = usize::from(at);
@@ -50,7 +53,20 @@ impl LengthRule {
                 let count = data.get(at..).and_then(<[u8]>::first_chunk);
                 (at + 2, count.map(|&c| usize::from(u16::from_be_bytes(c))))
             }
-        };
+        }
+    }
+
+    /// The number of bytes that should follow the function code. A count that is not in
+    /// `data` is taken as 0, and the result is then above the size of `data`.
+    pub(super) fn data_size(self, data: &[u8]) -> usize {
+        let (before, count) = self.read(data);
+        before + count.unwrap_or(0)
+    }
+
+    /// The size of the frame whose PDU has `data` after the function code, or `None`
+    /// if the count has not arrived.
+    fn adu_size(self, data: &[u8]) -> Result<Option<usize>, LengthError> {
+        let (before, count) = self.read(data);
         // Even with a count of zero this must fit, so check it before waiting.
         let least = adu_size(1 + before)?;
         match count {
@@ -70,8 +86,8 @@ pub struct PendingRequest<'a> {
     /// The function code and data of the request.
     pub pdu: &'a [u8],
     /// The length of the answer, for a custom function or a type of FC 0x2B other
-    /// than 0x0E. It is not used for any other function, because the protocol gives
-    /// the length of those.
+    /// than 0x0E. An answer of another length does not fit. It is not used for any other
+    /// function, because the protocol gives the length of those.
     pub answer_length: Option<LengthRule>,
 }
 
@@ -91,9 +107,13 @@ impl<'a> PendingRequest<'a> {
     /// sub-function 0x0004.
     #[must_use]
     pub fn expects_answer(&self) -> bool {
-        let listen_only = self.pdu.first() == Some(&DIAGNOSTICS)
-            && self.pdu.get(1..3) == Some(&FORCE_LISTEN_ONLY_MODE);
-        self.unit_id != UNIT_ID_BROADCAST && !listen_only
+        self.unit_id != UNIT_ID_BROADCAST && !self.is_force_listen_only()
+    }
+
+    /// Whether this is the request that a device never answers.
+    pub(crate) fn is_force_listen_only(&self) -> bool {
+        self.pdu.first() == Some(&DIAGNOSTICS)
+            && self.pdu.get(1..3) == Some(&FORCE_LISTEN_ONLY_MODE)
     }
 
     /// Checks that [`response_length`] will find the end of the answer, if one is due.
@@ -177,56 +197,144 @@ pub fn response_length(
     input: &[u8],
     pending: Option<&PendingRequest<'_>>,
 ) -> Result<Option<usize>, LengthError> {
+    form_length(input, pending.and_then(AnswerForm::new))
+}
+
+/// Does the work of [`response_length`] with the form of the answer that is due.
+pub(crate) fn form_length(
+    input: &[u8],
+    form: Option<AnswerForm>,
+) -> Result<Option<usize>, LengthError> {
     let [unit_id, function_code, data @ ..] = input else {
         return Ok(None);
     };
+    let form = form.filter(|form| form.unit_id == *unit_id);
+    answer_length(*function_code, data, form)
+}
+
+/// What tells whether a frame can be the answer to a request, for a client that no longer
+/// has the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AnswerForm {
+    pub(crate) unit_id: u8,
+    function_code: u8,
+    /// The type of FC 0x2B.
+    interface_type: Option<u8>,
+    /// The length that the request fixes, or that the caller states. Without it, any length
+    /// that the function allows is right.
+    rule: Option<LengthRule>,
+}
+
+impl AnswerForm {
+    /// Returns `None` if the request has no function code.
+    pub(crate) fn new(request: &PendingRequest<'_>) -> Option<Self> {
+        let (&function_code, data) = request.pdu.split_first()?;
+        let rule = if caller_states_length(request.pdu) {
+            request.answer_length
+        } else {
+            // No answer has more than 252 bytes, so 255 stands for all that are too long.
+            requested_length(request.pdu)
+                .map(|length| LengthRule::Fixed(u8::try_from(length).unwrap_or(u8::MAX)))
+        };
+        Some(Self {
+            unit_id: request.unit_id,
+            function_code,
+            interface_type: data.first().copied(),
+            rule,
+        })
+    }
+
+    /// Whether `frame` has the unit, the function and the length of the answer. An
+    /// exception from the unit has them too.
+    pub(crate) fn is_answered_by(self, frame: &Frame<'_>) -> bool {
+        let Some((&function_code, data)) = frame.pdu.split_first() else {
+            return false;
+        };
+        let size = match self.rule {
+            Some(rule) if function_code & EXCEPTION_BIT == 0 => rule.adu_size(data),
+            _ => answer_length(function_code, data, None),
+        };
+        frame.unit_id == self.unit_id
+            && function_code & !EXCEPTION_BIT == self.function_code
+            && size == Ok(Some(1 + frame.pdu.len() + RTU_CRC_LEN))
+    }
+}
+
+/// The number of bytes after the function code of the answer, if the request fixes it and
+/// the function does not.
+fn requested_length(request: &[u8]) -> Option<usize> {
+    if let Some(bytes) = requested_bytes(request) {
+        return Some(1 + bytes);
+    }
+    match request {
+        // The answer repeats the request.
+        [DIAGNOSTICS, 0, 0, ..] | [0x15, ..] => Some(request.len() - 1),
+        [0x14, _, groups @ ..] => {
+            let registers = |group: &[u8; 7]| usize::from(u16::from_be_bytes([group[5], group[6]]));
+            let (groups, _) = groups.as_chunks();
+            Some(
+                1 + groups
+                    .iter()
+                    .map(|group| 2 + 2 * registers(group))
+                    .sum::<usize>(),
+            )
+        }
+        _ => None,
+    }
+}
+
+/// Whether only the caller knows the length of the answer to this request.
+pub(super) fn caller_states_length(request: &[u8]) -> bool {
+    match request {
+        [] | [0x01..=0x08 | 0x0B | 0x0C | 0x0F..=0x11 | 0x14..=0x18, ..] => false,
+        [ENCAPSULATED_INTERFACE, interface_type, ..] => *interface_type != DEVICE_IDENTIFICATION,
+        [_, ..] => true,
+    }
+}
+
+/// Finds the size of a response frame from its function code and what has arrived of the
+/// bytes after that.
+fn answer_length(
+    function_code: u8,
+    data: &[u8],
+    form: Option<AnswerForm>,
+) -> Result<Option<usize>, LengthError> {
     if function_code & EXCEPTION_BIT != 0 {
         return Ok(Some(EXCEPTION_ADU_SIZE));
     }
-    let pending = pending.filter(|request| {
-        request.unit_id == *unit_id && request.pdu.first() == Some(function_code)
-    });
+    let form = form.filter(|form| form.function_code == function_code);
 
-    let rule = match *function_code {
+    let rule = match function_code {
         0x01..=0x04 | 0x0C | 0x11 | 0x14 | 0x15 | 0x17 => LengthRule::CountU8 { at: 0 },
         0x05 | 0x06 | 0x0B | 0x0F | 0x10 => LengthRule::Fixed(4),
         0x07 => LengthRule::Fixed(1),
-        DIAGNOSTICS => return diagnostics_length(data, pending),
+        DIAGNOSTICS => return diagnostics_length(data, form.and_then(|form| form.rule)),
         0x16 => LengthRule::Fixed(6),
         0x18 => LengthRule::CountU16 { at: 0 },
         ENCAPSULATED_INTERFACE => match data.first() {
             None => return Ok(None),
             Some(&DEVICE_IDENTIFICATION) => return device_identification_length(data),
             // The type is the byte after the function code in the request as well.
-            interface_type => pending
-                .filter(|request| request.pdu.get(1) == interface_type)
-                .and_then(|request| request.answer_length)
+            interface_type => form
+                .filter(|form| form.interface_type.as_ref() == interface_type)
+                .and_then(|form| form.rule)
                 .ok_or(unknown(ENCAPSULATED_INTERFACE))?,
         },
-        other => pending
-            .and_then(|request| request.answer_length)
-            .ok_or(unknown(other))?,
+        other => form.and_then(|form| form.rule).ok_or(unknown(other))?,
     };
     rule.adu_size(data)
 }
 
 /// A standard sub-function carries one data word both ways, with two exceptions.
-/// 0x0000 carries any data and is answered with the same. 0x0004 has no answer.
-fn diagnostics_length(
-    data: &[u8],
-    pending: Option<&PendingRequest<'_>>,
-) -> Result<Option<usize>, LengthError> {
+/// 0x0000 carries any data and is answered with the same, so `echo` gives the length of that
+/// answer. 0x0004 has no answer.
+fn diagnostics_length(data: &[u8], echo: Option<LengthRule>) -> Result<Option<usize>, LengthError> {
     let Some(sub_function) = data.first_chunk::<2>() else {
         return Ok(None);
     };
     match u16::from_be_bytes(*sub_function) {
         0x0001..=0x0003 | 0x000A..=0x0012 | 0x0014 => LengthRule::Fixed(4).adu_size(data),
-        0x0000 => match pending {
-            Some(request) if request.pdu.get(1..3) == Some(&RETURN_QUERY_DATA) => {
-                adu_size(request.pdu.len()).map(Some)
-            }
-            _ => Err(unknown(DIAGNOSTICS)),
-        },
+        0x0000 => echo.ok_or(unknown(DIAGNOSTICS))?.adu_size(data),
         _ => Err(unknown(DIAGNOSTICS)),
     }
 }
@@ -621,6 +729,58 @@ mod tests {
                 too_long(length)
             );
         }
+    }
+
+    /// The request is gone, so only the unit, the function and the length are known.
+    #[test]
+    fn an_answer_is_known_by_its_unit_function_and_length() {
+        let two_records = &[0x14, 14, 6, 0, 4, 0, 1, 0, 2, 6, 0, 3, 0, 9, 0, 1];
+        let rule = Some(LengthRule::CountU8 { at: 0 });
+        let forms: &[(&[u8], &[u8], &[u8])] = &[
+            // A request, an answer of the right length, and one of another.
+            (&[0x01, 0, 7, 0, 9], &[0x01, 2, 9, 9], &[0x01, 1, 9]),
+            (
+                &[0x03, 0, 7, 0, 1],
+                &[0x03, 2, 9, 9],
+                &[0x03, 4, 9, 9, 9, 9],
+            ),
+            (&[0x03, 0, 7, 1, 1], &[0x83, 2], &[0x03, 2, 9, 9]),
+            (&[0x06, 0, 7, 0, 1], &[0x06, 9, 9, 9, 9], &[0x06, 9, 9, 9]),
+            (&[0x08, 0, 0, 1], &[0x08, 0, 0, 9], &[0x08, 0, 2, 9, 9]),
+            (
+                &[0x08, 0, 2, 0, 0],
+                &[0x08, 0, 3, 9, 9],
+                &[0x08, 0, 0, 9, 9],
+            ),
+            (&[0x0B], &[0x0B, 9, 9, 9, 9], &[0x0B, 9, 9]),
+            (&[0x11], &[0x11, 3, 9, 9, 9], &[0x11, 3, 9, 9]),
+            (
+                two_records,
+                &[0x14, 10, 5, 6, 9, 9, 9, 9, 3, 6, 9, 9],
+                &[0x14, 6, 5, 6, 9, 9, 9, 9],
+            ),
+            (&[0x15, 2, 1, 2], &[0x15, 2, 9, 9], &[0x15, 1, 9]),
+            (&[0x18, 0, 7], &[0x18, 0, 2, 0, 0], &[0x18, 0, 2, 0]),
+            (
+                &[0x2B, 0x0E, 1, 0],
+                &[0x2B, 0x0E, 1, 1, 0, 0, 0],
+                &[0x2B, 0x0E, 1, 1, 0, 0, 1],
+            ),
+            (&[0x41], &[0x41, 2, 9, 9], &[0x41, 2, 9]),
+        ];
+        for &(request, right, wrong) in forms {
+            let form = AnswerForm::new(&pending(request, rule)).unwrap();
+            let is_answered_by = |unit_id, pdu: &[u8]| form.is_answered_by(&Frame { unit_id, pdu });
+
+            assert!(is_answered_by(UNIT, right), "{right:02X?}");
+            assert!(is_answered_by(UNIT, &[request[0] | EXCEPTION_BIT, 2]));
+            assert!(!is_answered_by(UNIT, wrong), "{wrong:02X?}");
+            assert!(!is_answered_by(UNIT + 1, right));
+            assert!(!is_answered_by(UNIT, &[request[0] | EXCEPTION_BIT, 2, 2]));
+            assert!(!is_answered_by(UNIT, &[0x04, 2, 9, 9]));
+            assert!(!is_answered_by(UNIT, &[]));
+        }
+        assert_eq!(AnswerForm::new(&pending(&[], None)), None);
     }
 
     #[test]

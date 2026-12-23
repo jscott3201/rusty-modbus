@@ -35,6 +35,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   synchronous one behind a lock. `rusty-modbus-server` does not use the module yet.
 - `rusty_modbus_core::rtu::encode_in_place` finishes an RTU frame around a PDU that is
   already in it.
+- `rusty_modbus_core::client` decides when a request is sent, which answer belongs to it,
+  when it has failed and whether it is sent again, for Modbus/TCP, serial lines and RTU over
+  TCP. It does no I/O, and its memory is fixed. `ModbusClient` does not use it yet.
 - `RtuConfig::with_quiet_time` sets how long a serial line must be silent after a fault
   before the next request, 200 ms by default. `RtuConfig::with_turnaround_time` sets how
   long the next request waits after a request that gets no answer, 100 ms by default.

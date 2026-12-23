@@ -1,11 +1,11 @@
-# Codec, frame, RTU assembler, and server core fuzzing
+# Codec, frame, RTU assembler, server core, and client core fuzzing
 
 This directory is an isolated Cargo workspace for bounded parser and event targets.
 Its lockfile and target directory are separate from the repository workspace;
 `rusty-modbus-codec` remains a no-default-features dependency. The `frame`
-feature selects codec targets that use `rusty-modbus-frame`; the `assembler` and
-`server` features select the RTU timing target and the server target, which need
-`rusty-modbus-core` only.
+feature selects codec targets that use `rusty-modbus-frame`; the `assembler`,
+`server` and `client` features select the RTU timing target, the server target and the
+client target, which need `rusty-modbus-core` only.
 
 ## Toolchain
 
@@ -36,6 +36,7 @@ metadata, and every retained corpus hash before a run.
 | `rtu_frame` | `RtuCodec::decode` | Treats at most 257 bytes as one complete candidate ADU. It checks CRC/frame behavior only; it does not model serial reads, t1.5, or t3.5. |
 | `rtu_tcp_stream` | `RtuOverTcpCodec::decode`, `rtu::decode_response` | Uses the incremental bounds from `mbap_stream` for request and response framing. It also runs `request_length` and `response_length` on every prefix, with and without a pending request: a known length must not change, and 256 bytes must always give a length or an error. With a pending request it decodes an answer one byte at a time, with a right and a wrong CRC, and checks that a request that may be sent has an answer with a length. |
 | `server_request` | `server::serve`, `server::accept` | Runs one request PDU of at most 254 bytes against a store that fills its space, leaves it empty, fails at a chosen call, or returns any length. Each call must be inside the limits of the protocol, and a broadcast must not read. The answer has 1 to 253 bytes, does not depend on what was in the buffer, and passes `PendingRequest::check_answer`, or is the exception code alone. A refused request must not reach the store, and a broadcast gets no answer. |
+| `client_input` | `TcpClient::on_bytes`, `RtuClient::on_bytes`, `RtuClient::on_frame` | Sends requests at time zero, one of them from the input, and passes the rest of the input in as received bytes, or as one frame from the timed assembler. An answer must be no exception, pass `check_answer` and come from the right unit, on TCP with the right transaction number. What counts as an exception must be a function code and an exception code. Each accepted request must have one result, `Ok` only with an answer or if none is due, and less than one frame may stay in the buffer. Then all deadlines run out, and each must be later than the one before. The input runs a second time in larger groups and must lead to the same result. |
 
 The two stream targets interpret their input prefix as a chunk schedule. The
 first byte selects one through sixteen schedule bytes. Each schedule byte maps
@@ -51,6 +52,9 @@ keeps only one old deadline and caps processing at 512 events.
 
 The server target reads two bytes before the PDU: the destination and what the store
 does, and a parameter that is also the unit identifier.
+
+The client target takes its settings, the width of a group of bytes and the length of
+one PDU from the first three bytes. The PDU and the received bytes follow.
 
 These harnesses bound input copies, decoder calls per append, retained buffers,
 and encoded round-trip buffers. They do not retain decoded frame sequences.
@@ -107,7 +111,9 @@ and state whether it is a valid, malformed, boundary, or regression case.
 The assembler target accepts synthetic trustworthy timestamps; it does not
 obtain timestamps from `SerialTransport`, reconstruct timing hidden in reads, or
 verify OS/USB chunk behavior. This package also excludes transport recovery
-policy, clients, hosted servers, network I/O, gateways, TLS, and Python bindings.
+policy, hosted clients and servers, network I/O, gateways, TLS, and Python bindings.
+The client target does not cover late or missing calls of the host; the simulation in the
+tests of `rusty-modbus-core` does.
 RTU-over-TCP decoder errors terminate the fuzz input because the transport does
 not define stream resynchronization after an error. Fuzz execution is internal
 repository evidence; it does not establish physical interoperability or formal
