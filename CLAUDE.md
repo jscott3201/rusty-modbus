@@ -59,14 +59,14 @@ Layer 2: tcp / rtu / tls (transport implementations)
            ↓
 Layer 1: frame (Tokio codecs, owned Bytes types)
            ↓
-Layer 0: core (framing, CRC-16 and RTU timing, no_std) / codec (sans-IO, no_std) / registers (typed values, no_std) / types (newtypes, no_std)
+Layer 0: core (framing, RTU timing and server requests, no_std) / codec (sans-IO, no_std) / registers (typed values, no_std) / types (newtypes, no_std)
 ```
 
 **Foundation crates (`types`, `codec`, `registers`, `core`) are `no_std` with zero allocator requirement.** `types`, `codec` and `core` operate on `&[u8]` slices (decode) and `&mut [u8]` buffers (encode), `registers` on slices of `u16`. This is deliberate — do not add `std` or `alloc` dependencies to them. `scripts/ci-bare-metal.sh` builds them for Cortex-M0+, Cortex-M4F, RISC-V and wasm32; add every new `no_std` crate to its list.
 
 ### Key Design Patterns
 
-- **Sans-IO codec**: `rusty-modbus-codec` has no I/O or async dependencies. Encode/decode is pure data transformation. Transport-specific framing lives in `rusty-modbus-core`, and the Tokio codecs that wrap it in `rusty-modbus-frame`. `core` follows the rules in `docs/adr/0012-protocol-cores-and-rtu-frame-end.md`: time is an argument, input cannot fail, and there is no clock, lock or log call.
+- **Sans-IO codec**: `rusty-modbus-codec` has no I/O or async dependencies. Encode/decode is pure data transformation. Transport-specific framing lives in `rusty-modbus-core`, and the Tokio codecs that wrap it in `rusty-modbus-frame`. `core` follows the rules in `docs/adr/0012-protocol-cores-and-rtu-frame-end.md`: time is an argument, input cannot fail, and there is no clock, lock or log call. Its module `server` takes a request to its answer (`docs/adr/0013-server-core.md`).
 - **Transport traits use RPITIT** (native `impl Future` in traits, no `async_trait` crate): `TransportSink::send()` and `TransportStream::recv()` in `rusty-modbus-tcp`. These traits are **not object-safe** due to RPITIT — use generics, not `Box<dyn>`.
 - **Generic client**: `ModbusClient<S: TransportSink + Send + 'static = TcpSink>` supports any transport via the type parameter. `from_transport(sink, stream, config)` constructs from pre-connected halves (used for TLS). Default `TcpSink` keeps existing code backward-compatible.
 - **Pipelined client**: 16-slot transaction ring in `TransactionManager`, background reader task, and nearest-deadline timeout scheduling. Semaphore controls max in-flight logical requests.
