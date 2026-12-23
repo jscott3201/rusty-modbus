@@ -84,7 +84,8 @@ response timeout if that is later, because the real answer can still come until 
 arrives is dropped.
 
 A request waits for the line no longer than the response timeout and the quiet time
-together. Then it fails with `TransportError::LineBusy`, and nothing was sent.
+together, or than the turnaround time if that is longer. Then it fails with
+`TransportError::LineBusy`, and nothing was sent.
 
 A connection that closed stays closed. Later requests fail as not connected, and you open a
 new client.

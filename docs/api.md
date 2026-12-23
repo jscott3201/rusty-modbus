@@ -191,10 +191,14 @@ from the last byte, or from the end of the failed request's response timeout if 
 later, because the real answer can still come until then. The client drops what arrives.
 
 A request waits for the line no longer than the response timeout and the quiet time
-together. Then it fails with `TransportError::LineBusy`. Nothing was sent, so this does not
-make the next request wait longer, does not retire the session, and is not retried. Writing
-may take the response timeout and the time that the bytes need to leave. After that it gives
-`TransportError::Timeout`, and the request counts as sent in part.
+together, or than the turnaround time if that is longer. Then it fails with
+`TransportError::LineBusy`. Nothing was sent, so this does not make the next request wait
+longer, does not retire the session, and is not retried. A request can also fail like this
+just before the line is free, if the caller before it gave up while its bytes were still
+leaving.
+
+Writing may take the response timeout and the time that the bytes need to leave. After that
+it gives `TransportError::Timeout`, and the request counts as sent in part.
 
 Sending returns when the last byte has left. That is worked out as the time of writing plus
 one character time for each byte, because asking the driver would block the thread. A USB

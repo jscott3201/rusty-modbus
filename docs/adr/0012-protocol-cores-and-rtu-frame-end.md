@@ -102,8 +102,8 @@ A bad frame therefore costs as much time as a lost one.
 
 The quiet time is set per line, has a documented default, and must be longer than the
 port takes to deliver bytes. A request waits for the line no longer than its own
-timeout plus the quiet time. It then fails as "line busy" without being sent, and that
-failure does not restart the count.
+timeout plus the quiet time, or than the turnaround time if that is longer. It then
+fails as "line busy" without being sent, and that failure does not restart the count.
 
 **Closing** is final. Every later request, and every retry, fails at once as "not
 connected", and the caller opens a new client.

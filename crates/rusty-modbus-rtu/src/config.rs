@@ -132,6 +132,9 @@ impl RtuConfig {
     ///
     /// Those requests are broadcasts and FC 0x08 sub-function 0x0004. The t3.5 between two
     /// frames also holds after them.
+    ///
+    /// In `ModbusClient`, `ClientConfig::timeout` has to be longer than this time and the
+    /// response timeout together.
     #[must_use]
     pub const fn with_turnaround_time(self, turnaround_time: Duration) -> Self {
         Self {

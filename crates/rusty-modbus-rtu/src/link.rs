@@ -57,12 +57,13 @@ pub(crate) struct LinkConfig {
 pub(crate) fn split<T>(io: T, config: LinkConfig) -> (LinkSink<T>, LinkStream<T>) {
     let limit = |time: Option<Duration>| time.unwrap_or(NO_LIMIT).min(NO_LIMIT);
     let quiet = config.quiet.map(|quiet| quiet.min(NO_LIMIT));
+    let turnaround = config.turnaround.min(NO_LIMIT);
     let response_timeout = limit(config.response_timeout);
     let link = Arc::new(Mutex::new(Link {
         io: Some(io),
         silence: config.silence,
         quiet,
-        turnaround: config.turnaround.min(NO_LIMIT),
+        turnaround,
         character_time: config.character_time,
         response_timeout,
         line: Line::Idle {
@@ -77,7 +78,7 @@ pub(crate) fn split<T>(io: T, config: LinkConfig) -> (LinkSink<T>, LinkStream<T>
     let sink = LinkSink {
         link: Arc::clone(&link),
         output: BytesMut::new(),
-        line_timeout: response_timeout + quiet.unwrap_or_default(),
+        line_timeout: (response_timeout + quiet.unwrap_or_default()).max(turnaround),
         write_timeout: limit(config.write_timeout),
         character_time: config.character_time,
     };
@@ -603,11 +604,11 @@ mod tests {
         /// Sends a request, and returns how long it took until the first byte came out.
         async fn time_to_send(&mut self) -> Duration {
             let start = Instant::now();
-            let (sent, time) = tokio::join!(self.sink.send(frame(1, READ), None), async {
+            let send = async { self.sink.send(frame(1, READ), None).await.unwrap() };
+            let ((), time) = tokio::join!(send, async {
                 Self::take_request(&mut self.peer).await;
                 start.elapsed()
             });
-            sent.unwrap();
             time
         }
 
@@ -1030,7 +1031,9 @@ mod tests {
         let listen_only = (1, &[0x08, 0, 4, 0, 0][..]);
         for (unit_id, request) in [broadcast, listen_only, (0, &[0x41, 7])] {
             // The silence between two frames holds too.
-            for (turnaround, expected) in [(ms(100), 100), (ms(0), 35), (ms(700), 700)] {
+            // The last one is longer than the time for an answer and the quiet time.
+            for (turnaround, expected) in [(100, 100), (0, 35), (700, 700), (1_500, 1_500)] {
+                let turnaround = ms(turnaround);
                 let mut line = Line::new(LinkConfig { turnaround, ..SLOW });
                 line.send_with(unit_id, request, None).await.unwrap();
                 assert_eq!(line.time_to_send().await, ms(expected));

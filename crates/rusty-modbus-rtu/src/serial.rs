@@ -110,8 +110,9 @@ fn port_builder(path: &str, config: &ResolvedRtuConfig) -> SerialPortBuilder {
 /// An answer that the read half has not taken when the next request goes out is dropped.
 ///
 /// A request waits for that no longer than the response timeout and the quiet time
-/// together. Then it fails with [`TransportError::LineBusy`], and nothing was sent. This
-/// does not make the wait of the next request longer.
+/// together, or than the turnaround time if that is longer. Then it fails with
+/// [`TransportError::LineBusy`], and nothing was sent. This does not make the wait of the
+/// next request longer.
 ///
 /// A request is refused, and nothing is sent, in these cases:
 ///
