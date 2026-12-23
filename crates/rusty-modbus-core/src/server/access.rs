@@ -9,7 +9,7 @@ use super::{
 
 /// One thing that a request asks of the store.
 ///
-/// Each variant belongs to the method of [`Store`](super::Store) with the same name, which
+/// Each variant belongs to the method of [`Store`] with the same name, which
 /// says what it means and what [`Done`] to report. This enum is exhaustive, so that a host
 /// cannot miss a new one.
 #[derive(Debug)]
