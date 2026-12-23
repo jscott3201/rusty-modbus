@@ -4,12 +4,14 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use rusty_modbus_client::ModbusClient;
 use rusty_modbus_client::config::{ClientConfig, RetryConfig};
-use rusty_modbus_server::ModbusServer;
-use rusty_modbus_server::config::ServerConfig;
-use rusty_modbus_server::store::memory::{InMemoryStore, StoreConfig};
-use rusty_modbus_types::UnitId;
+use rusty_modbus_server::{
+    AsyncStore, Destination, DeviceIdentification, InMemoryStore, ModbusServer, ServerConfig,
+    StoreConfig, serve,
+};
+use rusty_modbus_types::{MAX_PDU_SIZE, UnitId};
 
 /// Create a pre-populated in-memory store for benchmarks.
 pub fn make_store() -> Arc<InMemoryStore> {
@@ -40,7 +42,6 @@ pub async fn make_tcp_server_with_store(
 ) -> (ModbusServer<InMemoryStore>, SocketAddr) {
     let config = ServerConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
-        unit_id: UnitId(1),
         ..ServerConfig::default()
     };
     let server = ModbusServer::start(config, store).await.unwrap();
@@ -69,4 +70,23 @@ pub fn current_rss_bytes() -> u64 {
     let mut sys = System::new().expect("system info");
     sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
     sys.process(pid).map(|p| p.memory()).unwrap_or(0)
+}
+
+/// Runs one request for a server that the benchmarks write themselves.
+pub async fn respond<S: AsyncStore>(
+    store: &S,
+    pdu: &[u8],
+    destination: Destination,
+) -> Option<Bytes> {
+    let device_id = DeviceIdentification::default();
+    let mut answer = [0; MAX_PDU_SIZE];
+    let reply = serve(
+        store,
+        pdu,
+        destination,
+        Some(&(&device_id).into()),
+        &mut answer,
+    )
+    .await?;
+    Some(Bytes::copy_from_slice(&answer[..reply.len]))
 }

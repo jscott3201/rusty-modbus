@@ -13,15 +13,17 @@ cargo-fuzz = true
 bytes = { version = "1", optional = true }
 libfuzzer-sys = "0.4"
 rusty-modbus-codec = { path = "../crates/rusty-modbus-codec", default-features = false }
-rusty-modbus-frame = { path = "../crates/rusty-modbus-frame", default-features = false, features = ["rtu", "std"], optional = true }
-rusty-modbus-rtu = { path = "../crates/rusty-modbus-rtu", default-features = false, optional = true }
+rusty-modbus-core = { path = "../crates/rusty-modbus-core", optional = true }
+rusty-modbus-frame = { path = "../crates/rusty-modbus-frame", features = ["rtu"], optional = true }
 rusty-modbus-types = { path = "../crates/rusty-modbus-types", default-features = false }
 tokio-util = { version = "0.7", features = ["codec"], optional = true }
 
 [features]
 default = []
-assembler = ["dep:rusty-modbus-frame", "dep:rusty-modbus-rtu"]
-frame = ["dep:bytes", "dep:rusty-modbus-frame", "dep:tokio-util"]
+assembler = ["dep:rusty-modbus-core"]
+frame = ["dep:bytes", "dep:rusty-modbus-core", "dep:rusty-modbus-frame", "dep:tokio-util"]
+server = ["dep:rusty-modbus-core"]
+client = ["dep:rusty-modbus-core"]
 
 [[bin]]
 name = "pdu_decode"
@@ -61,6 +63,22 @@ test = false
 doc = false
 bench = false
 required-features = ["frame"]
+
+[[bin]]
+name = "server_request"
+path = "fuzz_targets/server_request.rs"
+test = false
+doc = false
+bench = false
+required-features = ["server"]
+
+[[bin]]
+name = "client_input"
+path = "fuzz_targets/client_input.rs"
+test = false
+doc = false
+bench = false
+required-features = ["client"]
 
 [workspace]
 members = ["."]

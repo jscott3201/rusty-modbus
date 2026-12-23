@@ -1,6 +1,6 @@
 # rusty-modbus-frame
 
-Modbus framing — MBAP/RTU codecs, CRC-16, owned Bytes types
+Tokio codecs for Modbus frames: MBAP, RTU and RTU over TCP
 
 Framing evidence is tracked under the [TCP client](../../docs/conformance/ledger.md#profile-tcp-client),
 [TCP server](../../docs/conformance/ledger.md#profile-tcp-server),
@@ -10,19 +10,38 @@ Framing evidence is tracked under the [TCP client](../../docs/conformance/ledger
 [RTU-over-TCP extension](../../docs/conformance/ledger.md#profile-rtu-over-tcp-extension)
 profiles. RTU-over-TCP does not inherit physical-line or MBAP claims.
 
-## RTU-over-TCP framing policies
+The checks themselves are in `rusty-modbus-core`. This crate wraps them as Tokio
+codecs.
 
-Bare/default `RtuOverTcpCodec` uses the named `CrcScanCompatibility` policy and
-emits the first CRC-valid prefix. `RtuOverTcpCodec::with_policy` can opt into
-`FunctionAwareStrict` with an explicit incoming `Request` or `Response`
-direction. Strict framing derives one boundary for supported self-delimiting
-standard forms and never falls back to CRC scanning. Both policies return a
-terminal error for malformed input at the 256-byte ADU bound; callers must close
-the framed connection rather than attempt resynchronization.
+## RTU responses
 
-See [ADR 0004](../../docs/adr/0004-rtu-over-tcp-framing-policy.md) for supported
-forms, unsupported diagnostics/MEI/custom forms, and the extension evidence
-boundary.
+`rtu::decode_response` takes the first response off a buffer. It finds the length from
+the function code, the counts and the pending request, and checks the CRC once at that
+length.
+
+## RTU-over-TCP framing
+
+`RtuOverTcpCodec::new` takes the direction of the incoming frames, `Request` or
+`Response`. The codec finds the length of a frame from its function code and counts,
+and checks the CRC once at that length. It never looks for a length at which the CRC
+happens to match.
+
+The codec does not know which request a response answers. For that, use
+`rtu::decode_response`. The codec refuses a frame whose
+length the function code does not give, in either direction, with
+`IndeterminateRtuFrameLength`:
+
+- custom, reserved and unknown functions, such as 0x09;
+- FC 0x08 sub-functions other than 0x0001 to 0x0003, 0x000A to 0x0012 and 0x0014, so
+  also 0x0000, Return Query Data;
+- FC 0x2B types other than 0x0E.
+
+So a server built on `RtuOverTcpCodec` cannot take custom requests. Every framing
+error is terminal; callers must close the framed connection rather than attempt
+resynchronization.
+
+See [ADR 0004](../../docs/adr/0004-rtu-over-tcp-framing-policy.md) and
+[ADR 0012](../../docs/adr/0012-protocol-cores-and-rtu-frame-end.md).
 
 - 📖 [API documentation](https://docs.rs/rusty-modbus-frame)
 - 📦 [Workspace & examples](https://github.com/jscott3201/rusty-modbus)

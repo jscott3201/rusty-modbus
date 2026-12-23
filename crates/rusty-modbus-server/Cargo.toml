@@ -8,15 +8,15 @@ authors.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Async Modbus server with pluggable DataStore backend"
+description = "Async Modbus server on TCP and TLS, for one or more units with their own data stores"
 readme = "README.md"
 
 [dependencies]
-rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0" }
-rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.2.0" }
-rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.2.0" }
-rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.2.0" }
-rusty-modbus-tls = { path = "../rusty-modbus-tls", version = "0.2.0", optional = true }
+rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.3.0" }
+rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.3.0" }
+rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.3.0" }
+rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.3.0" }
+rusty-modbus-tls = { path = "../rusty-modbus-tls", version = "0.3.0", optional = true }
 tokio = { version = "1", features = ["sync", "time", "rt", "macros", "net"] }
 bytes = "1"
 parking_lot = "0.13"
@@ -28,7 +28,9 @@ default = []
 tls = ["dep:rusty-modbus-tls"]
 
 [dev-dependencies]
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 rusty-modbus-client = { path = "../rusty-modbus-client" }
 rcgen = "0.14"
 tempfile = "3"

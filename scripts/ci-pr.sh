@@ -44,6 +44,7 @@ python_changed() {
     deny.toml \
     crates/rusty-modbus-client \
     crates/rusty-modbus-codec \
+    crates/rusty-modbus-core \
     crates/rusty-modbus-frame \
     crates/rusty-modbus-python \
     crates/rusty-modbus-server \

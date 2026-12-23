@@ -1,25 +1,16 @@
 //! Synchronous `SyncModbusClient` — blocking wrapper for use without ``asyncio``.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 
 use pyo3::prelude::*;
 use rusty_modbus_client::ModbusClient as RustClient;
-use rusty_modbus_tcp::TcpSink;
-use rusty_modbus_tls::{TlsRecvStream, TlsSink, TlsTransport};
+use rusty_modbus_tls::{TlsError, TlsTransport};
 use rusty_modbus_types::UnitId;
 use tokio::runtime::Runtime;
 
 use crate::config::{ClientConfig, TlsConfig};
 use crate::errors;
 use crate::types::DeviceIdentification;
-
-/// Transport-agnostic handle: either a TCP or TLS inner client.
-#[derive(Clone)]
-enum InnerClient {
-    Tcp(Arc<RustClient<TcpSink>>),
-    Tls(Arc<RustClient<TlsSink>>),
-}
 
 /// Synchronous (blocking) Modbus client.
 ///
@@ -28,7 +19,7 @@ enum InnerClient {
 /// scripts, REPL sessions, and non-async applications.
 #[pyclass(module = "rusty_modbus")]
 pub struct SyncModbusClient {
-    inner: InnerClient,
+    inner: RustClient,
     runtime: Runtime,
 }
 
@@ -53,7 +44,7 @@ impl SyncModbusClient {
             .map_err(errors::client_error_to_pyerr)?;
 
         Ok(Self {
-            inner: InnerClient::Tcp(Arc::new(client)),
+            inner: client,
             runtime,
         })
     }
@@ -76,13 +67,17 @@ impl SyncModbusClient {
         let runtime = Runtime::new()
             .map_err(|e| errors::ConnectionError::new_err(format!("runtime error: {e}")))?;
 
-        let (sink, stream): (TlsSink, TlsRecvStream) = py
-            .detach(|| runtime.block_on(TlsTransport::connect(addr, &tls_cfg)))
-            .map_err(|e| errors::ConnectionError::new_err(format!("TLS error: {e}")))?;
-        let client = RustClient::from_transport(sink, stream, cfg);
+        // The client starts a task, so it has to be made on the runtime too.
+        let connect = async {
+            let stream = TlsTransport::connect_stream(addr, &tls_cfg).await?;
+            Ok(RustClient::from_stream(stream, cfg))
+        };
+        let client = py
+            .detach(|| runtime.block_on(connect))
+            .map_err(|e: TlsError| errors::ConnectionError::new_err(format!("TLS error: {e}")))?;
 
         Ok(Self {
-            inner: InnerClient::Tls(Arc::new(client)),
+            inner: client,
             runtime,
         })
     }
@@ -92,26 +87,17 @@ impl SyncModbusClient {
     /// Whether the client is currently connected.
     #[getter]
     fn is_connected(&self) -> bool {
-        match &self.inner {
-            InnerClient::Tcp(c) => c.is_connected(),
-            InnerClient::Tls(c) => c.is_connected(),
-        }
+        self.inner.is_connected()
     }
 
     /// Gracefully shut down the client.
     fn shutdown(&self, py: Python<'_>) {
-        py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => self.runtime.block_on(c.shutdown()),
-            InnerClient::Tls(c) => self.runtime.block_on(c.shutdown()),
-        });
+        py.detach(|| self.runtime.block_on(self.inner.shutdown()));
     }
 
     /// Immediately cancel client work without waiting.
     fn abort(&self) {
-        match &self.inner {
-            InnerClient::Tcp(c) => c.abort(),
-            InnerClient::Tls(c) => c.abort(),
-        }
+        self.inner.abort();
     }
 
     /// Sync context manager — enter.
@@ -142,15 +128,12 @@ impl SyncModbusClient {
         address: u16,
         quantity: u16,
     ) -> PyResult<Vec<u16>> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => {
-                self.runtime
-                    .block_on(c.read_holding_registers(UnitId(unit_id), address, quantity))
-            }
-            InnerClient::Tls(c) => {
-                self.runtime
-                    .block_on(c.read_holding_registers(UnitId(unit_id), address, quantity))
-            }
+        let result = py.detach(|| {
+            self.runtime.block_on(self.inner.read_holding_registers(
+                UnitId(unit_id),
+                address,
+                quantity,
+            ))
         });
         result.map_err(errors::client_error_to_pyerr)
     }
@@ -164,15 +147,12 @@ impl SyncModbusClient {
         address: u16,
         quantity: u16,
     ) -> PyResult<Vec<u16>> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => {
-                self.runtime
-                    .block_on(c.read_input_registers(UnitId(unit_id), address, quantity))
-            }
-            InnerClient::Tls(c) => {
-                self.runtime
-                    .block_on(c.read_input_registers(UnitId(unit_id), address, quantity))
-            }
+        let result = py.detach(|| {
+            self.runtime.block_on(self.inner.read_input_registers(
+                UnitId(unit_id),
+                address,
+                quantity,
+            ))
         });
         result.map_err(errors::client_error_to_pyerr)
     }
@@ -186,15 +166,11 @@ impl SyncModbusClient {
         address: u16,
         value: u16,
     ) -> PyResult<()> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => {
-                self.runtime
-                    .block_on(c.write_single_register(UnitId(unit_id), address, value))
-            }
-            InnerClient::Tls(c) => {
-                self.runtime
-                    .block_on(c.write_single_register(UnitId(unit_id), address, value))
-            }
+        let result = py.detach(|| {
+            self.runtime.block_on(
+                self.inner
+                    .write_single_register(UnitId(unit_id), address, value),
+            )
         });
         result.map_err(errors::client_error_to_pyerr)
     }
@@ -208,15 +184,12 @@ impl SyncModbusClient {
         address: u16,
         values: Vec<u16>,
     ) -> PyResult<()> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => {
-                self.runtime
-                    .block_on(c.write_multiple_registers(UnitId(unit_id), address, &values))
-            }
-            InnerClient::Tls(c) => {
-                self.runtime
-                    .block_on(c.write_multiple_registers(UnitId(unit_id), address, &values))
-            }
+        let result = py.detach(|| {
+            self.runtime.block_on(self.inner.write_multiple_registers(
+                UnitId(unit_id),
+                address,
+                &values,
+            ))
         });
         result.map_err(errors::client_error_to_pyerr)
     }
@@ -231,19 +204,13 @@ impl SyncModbusClient {
         and_mask: u16,
         or_mask: u16,
     ) -> PyResult<()> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => self.runtime.block_on(c.mask_write_register(
+        let result = py.detach(|| {
+            self.runtime.block_on(self.inner.mask_write_register(
                 UnitId(unit_id),
                 address,
                 and_mask,
                 or_mask,
-            )),
-            InnerClient::Tls(c) => self.runtime.block_on(c.mask_write_register(
-                UnitId(unit_id),
-                address,
-                and_mask,
-                or_mask,
-            )),
+            ))
         });
         result.map_err(errors::client_error_to_pyerr)
     }
@@ -259,21 +226,15 @@ impl SyncModbusClient {
         write_address: u16,
         write_values: Vec<u16>,
     ) -> PyResult<Vec<u16>> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => self.runtime.block_on(c.read_write_multiple_registers(
-                UnitId(unit_id),
-                read_address,
-                read_quantity,
-                write_address,
-                &write_values,
-            )),
-            InnerClient::Tls(c) => self.runtime.block_on(c.read_write_multiple_registers(
-                UnitId(unit_id),
-                read_address,
-                read_quantity,
-                write_address,
-                &write_values,
-            )),
+        let result = py.detach(|| {
+            self.runtime
+                .block_on(self.inner.read_write_multiple_registers(
+                    UnitId(unit_id),
+                    read_address,
+                    read_quantity,
+                    write_address,
+                    &write_values,
+                ))
         });
         result.map_err(errors::client_error_to_pyerr)
     }
@@ -289,15 +250,9 @@ impl SyncModbusClient {
         address: u16,
         quantity: u16,
     ) -> PyResult<Vec<bool>> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => {
-                self.runtime
-                    .block_on(c.read_coils(UnitId(unit_id), address, quantity))
-            }
-            InnerClient::Tls(c) => {
-                self.runtime
-                    .block_on(c.read_coils(UnitId(unit_id), address, quantity))
-            }
+        let result = py.detach(|| {
+            self.runtime
+                .block_on(self.inner.read_coils(UnitId(unit_id), address, quantity))
         });
         result.map_err(errors::client_error_to_pyerr)
     }
@@ -311,15 +266,12 @@ impl SyncModbusClient {
         address: u16,
         quantity: u16,
     ) -> PyResult<Vec<bool>> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => {
-                self.runtime
-                    .block_on(c.read_discrete_inputs(UnitId(unit_id), address, quantity))
-            }
-            InnerClient::Tls(c) => {
-                self.runtime
-                    .block_on(c.read_discrete_inputs(UnitId(unit_id), address, quantity))
-            }
+        let result = py.detach(|| {
+            self.runtime.block_on(self.inner.read_discrete_inputs(
+                UnitId(unit_id),
+                address,
+                quantity,
+            ))
         });
         result.map_err(errors::client_error_to_pyerr)
     }
@@ -333,15 +285,11 @@ impl SyncModbusClient {
         address: u16,
         value: bool,
     ) -> PyResult<()> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => {
-                self.runtime
-                    .block_on(c.write_single_coil(UnitId(unit_id), address, value))
-            }
-            InnerClient::Tls(c) => {
-                self.runtime
-                    .block_on(c.write_single_coil(UnitId(unit_id), address, value))
-            }
+        let result = py.detach(|| {
+            self.runtime.block_on(
+                self.inner
+                    .write_single_coil(UnitId(unit_id), address, value),
+            )
         });
         result.map_err(errors::client_error_to_pyerr)
     }
@@ -355,15 +303,12 @@ impl SyncModbusClient {
         address: u16,
         values: Vec<bool>,
     ) -> PyResult<()> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => {
-                self.runtime
-                    .block_on(c.write_multiple_coils(UnitId(unit_id), address, &values))
-            }
-            InnerClient::Tls(c) => {
-                self.runtime
-                    .block_on(c.write_multiple_coils(UnitId(unit_id), address, &values))
-            }
+        let result = py.detach(|| {
+            self.runtime.block_on(self.inner.write_multiple_coils(
+                UnitId(unit_id),
+                address,
+                &values,
+            ))
         });
         result.map_err(errors::client_error_to_pyerr)
     }
@@ -378,13 +323,9 @@ impl SyncModbusClient {
         unit_id: u8,
         pointer_address: u16,
     ) -> PyResult<Vec<u16>> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => self
-                .runtime
-                .block_on(c.read_fifo_queue(UnitId(unit_id), pointer_address)),
-            InnerClient::Tls(c) => self
-                .runtime
-                .block_on(c.read_fifo_queue(UnitId(unit_id), pointer_address)),
+        let result = py.detach(|| {
+            self.runtime
+                .block_on(self.inner.read_fifo_queue(UnitId(unit_id), pointer_address))
         });
         result.map_err(errors::client_error_to_pyerr)
     }
@@ -399,16 +340,14 @@ impl SyncModbusClient {
         unit_id: u8,
         sub_request_data: Vec<u8>,
     ) -> PyResult<Vec<u8>> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => self
-                .runtime
-                .block_on(c.read_file_record(UnitId(unit_id), &sub_request_data)),
-            InnerClient::Tls(c) => self
-                .runtime
-                .block_on(c.read_file_record(UnitId(unit_id), &sub_request_data)),
+        let result = py.detach(|| {
+            self.runtime.block_on(
+                self.inner
+                    .read_file_record(UnitId(unit_id), &sub_request_data),
+            )
         });
         result
-            .map(|r| r.data.to_vec())
+            .map(|data| data.to_vec())
             .map_err(errors::client_error_to_pyerr)
     }
 
@@ -420,16 +359,14 @@ impl SyncModbusClient {
         unit_id: u8,
         sub_request_data: Vec<u8>,
     ) -> PyResult<Vec<u8>> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => self
-                .runtime
-                .block_on(c.write_file_record(UnitId(unit_id), &sub_request_data)),
-            InnerClient::Tls(c) => self
-                .runtime
-                .block_on(c.write_file_record(UnitId(unit_id), &sub_request_data)),
+        let result = py.detach(|| {
+            self.runtime.block_on(
+                self.inner
+                    .write_file_record(UnitId(unit_id), &sub_request_data),
+            )
         });
         result
-            .map(|r| r.data.to_vec())
+            .map(|data| data.to_vec())
             .map_err(errors::client_error_to_pyerr)
     }
 
@@ -442,13 +379,9 @@ impl SyncModbusClient {
         py: Python<'_>,
         unit_id: u8,
     ) -> PyResult<DeviceIdentification> {
-        let result = py.detach(|| match &self.inner {
-            InnerClient::Tcp(c) => self
-                .runtime
-                .block_on(c.read_device_identification(UnitId(unit_id))),
-            InnerClient::Tls(c) => self
-                .runtime
-                .block_on(c.read_device_identification(UnitId(unit_id))),
+        let result = py.detach(|| {
+            self.runtime
+                .block_on(self.inner.read_device_identification(UnitId(unit_id)))
         });
         result
             .map(DeviceIdentification::from)

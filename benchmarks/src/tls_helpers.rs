@@ -5,17 +5,17 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
 use rcgen::{CertificateParams, CertifiedIssuer, KeyPair};
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
-use rusty_modbus_server::handler;
-use rusty_modbus_server::store::DataStore;
+use rusty_modbus_server::{AsyncStore, Destination};
 use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
 use rusty_modbus_tls::config::{TlsClientConfig, TlsServerConfig};
 use rusty_modbus_tls::{TlsServerListener, TlsTransport};
-use rusty_modbus_types::{MbapHeader, UnitId};
+use rusty_modbus_types::MbapHeader;
 use tempfile::NamedTempFile;
 use tokio::task::JoinHandle;
+
+use crate::helpers::respond;
 
 /// Holds temp file handles for test certificates (files stay alive as long as struct is alive).
 pub struct TestCerts {
@@ -78,8 +78,8 @@ pub fn generate_test_certs() -> TestCerts {
     }
 }
 
-/// Start a TLS server with handler dispatch. Returns join handle + bound address.
-pub async fn make_tls_server<S: DataStore + 'static>(
+/// Start a TLS server that runs requests on the server core. Returns join handle + bound address.
+pub async fn make_tls_server<S: AsyncStore + 'static>(
     certs: &TestCerts,
     store: Arc<S>,
 ) -> (JoinHandle<()>, SocketAddr) {
@@ -105,19 +105,14 @@ pub async fn make_tls_server<S: DataStore + 'static>(
                         FrameHeader::Mbap(h) => h.transaction_id.get(),
                         FrameHeader::Rtu { .. } => 0,
                     };
-                    let unit_id = UnitId(frame.unit_id());
-                    if let Some(resp_pdu) = handler::process_request(
-                        &frame.pdu,
-                        unit_id,
-                        conn_store.as_ref(),
-                        &rusty_modbus_server::DeviceIdentification::default(),
-                    )
-                    .await
-                    {
-                        let header = MbapHeader::new(txn_id, unit_id.0, resp_pdu.len() as u16);
+                    let unit_id = frame.unit_id();
+                    let destination = Destination::Unit(unit_id);
+                    let answer = respond(conn_store.as_ref(), &frame.pdu, destination).await;
+                    if let Some(pdu) = answer {
+                        let header = MbapHeader::new(txn_id, unit_id, pdu.len() as u16);
                         let resp = Frame {
                             header: FrameHeader::Mbap(header),
-                            pdu: Bytes::from(resp_pdu),
+                            pdu,
                         };
                         if sink.send(resp).await.is_err() {
                             break;

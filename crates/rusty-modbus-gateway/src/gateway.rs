@@ -3,14 +3,16 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use rusty_modbus_frame::frame::FrameHeader;
-use rusty_modbus_rtu::RtuOverTcpFramingPolicy;
-use rusty_modbus_rtu::rtu_tcp::RtuOverTcpTransport;
-use rusty_modbus_tcp::TcpConfig;
+use bytes::BytesMut;
+use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient, RequestOptions, RetryConfig};
+use rusty_modbus_frame::frame::{Frame, FrameHeader};
+use rusty_modbus_frame::rtu::append_frame;
 use rusty_modbus_tcp::config::TcpServerConfig;
 use rusty_modbus_tcp::listener::TcpServerListener;
 use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
+use rusty_modbus_tcp::{TcpConfig, TcpTransport};
 use rusty_modbus_types::{ExceptionCode, TransactionId, UnitId};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 use tokio::time;
 
@@ -134,13 +136,14 @@ async fn handle_tcp_connection(
         if UnitId(unit_id).is_broadcast() {
             // Forward to all backends — fire and forget, no response.
             for backend in route_table.all_backends() {
-                let rtu_frame = translator::mbap_to_rtu(&frame);
-                let tcp_config = TcpConfig::default();
+                let mut bytes = BytesMut::new();
+                if append_frame(&translator::mbap_to_rtu(&frame), &mut bytes).is_err() {
+                    continue;
+                }
                 tokio::spawn(async move {
-                    if let Ok((mut sink, _stream)) =
-                        RtuOverTcpTransport::connect(backend, tcp_config).await
-                    {
-                        let _ = sink.send(rtu_frame).await;
+                    let config = TcpConfig::default();
+                    if let Ok(mut stream) = TcpTransport::connect_stream(&config, backend).await {
+                        let _ = stream.write_all(&bytes).await;
                     }
                 });
             }
@@ -163,93 +166,53 @@ async fn handle_tcp_connection(
             continue;
         };
         let backend_addr = route.backend_addr;
-        let framing_policy = route.rtu_over_tcp_framing_policy;
 
-        // Connect to backend RTU-over-TCP device.
-        let tcp_config = TcpConfig {
-            connect_timeout: serial_timeout,
-            read_timeout: Some(serial_timeout),
-            write_timeout: Some(serial_timeout),
-            ..TcpConfig::default()
-        };
-
-        let rtu_frame = translator::mbap_to_rtu(&frame);
-        let fc = frame.pdu.first().copied().unwrap_or(0);
-
-        let resp_frame = forward_to_backend(
-            backend_addr,
-            tcp_config,
-            framing_policy,
-            rtu_frame,
-            serial_timeout,
-            txn_id,
-            unit_id,
-            fc,
-        )
-        .await;
+        let resp_frame =
+            forward_to_backend(backend_addr, &frame, serial_timeout, txn_id, unit_id).await;
         if tcp_sink.send(resp_frame).await.is_err() {
             break;
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Asks the device behind `backend_addr`, over a connection of its own.
+///
+/// RM-29 rebuilds this. Until then the exception codes stay as they were.
 async fn forward_to_backend(
     backend_addr: SocketAddr,
-    tcp_config: TcpConfig,
-    framing_policy: RtuOverTcpFramingPolicy,
-    rtu_frame: rusty_modbus_frame::Frame,
+    request: &Frame,
     serial_timeout: std::time::Duration,
     txn_id: TransactionId,
     unit_id: u8,
-    fc: u8,
-) -> rusty_modbus_frame::Frame {
-    let Ok((mut rtu_sink, mut rtu_stream)) =
-        RtuOverTcpTransport::connect_with_framing_policy(backend_addr, tcp_config, framing_policy)
-            .await
-    else {
-        return translator::make_exception_frame(
-            txn_id,
-            unit_id,
-            fc,
-            ExceptionCode::GatewayPathUnavailable.code(),
-        );
+) -> Frame {
+    let config = ClientConfig {
+        timeout: serial_timeout,
+        retry: RetryConfig {
+            max_retries: 0,
+            ..RetryConfig::default()
+        },
+        ..ClientConfig::default()
     };
-
-    if rtu_sink.send(rtu_frame).await.is_err() {
-        return translator::make_exception_frame(
-            txn_id,
-            unit_id,
-            fc,
-            ExceptionCode::GatewayPathUnavailable.code(),
-        );
-    }
-
-    if let Ok(Ok(rtu_response)) = time::timeout(serial_timeout, rtu_stream.recv()).await {
-        // Validate the response actually came from the addressed slave and
-        // answers this request before relaying it. On a shared RTU bus a stale
-        // or cross-talk frame from a different slave (or a response to an
-        // earlier transaction) could otherwise be forwarded to the TCP client
-        // stamped with the requested unit_id, masking the mismatch — the client
-        // has no way to detect the substitution. The function code must echo
-        // the request (an exception sets fc | 0x80, so compare modulo that bit).
-        let resp_unit = rtu_response.unit_id();
-        let resp_fc = rtu_response.pdu.first().copied().unwrap_or(0);
-        if resp_unit != unit_id || (resp_fc & 0x7F) != fc {
-            return translator::make_exception_frame(
-                txn_id,
-                unit_id,
-                fc,
-                ExceptionCode::GatewayTargetDeviceFailedToRespond.code(),
-            );
+    let result = match ModbusClient::connect_rtu_over_tcp(backend_addr, config).await {
+        Ok(client) => {
+            let client = client.with(RequestOptions::new().accept_unused_bits(true));
+            client.request(UnitId(unit_id), &request.pdu).await
         }
-        translator::rtu_to_mbap(&rtu_response, txn_id, unit_id)
-    } else {
-        translator::make_exception_frame(
-            txn_id,
-            unit_id,
-            fc,
-            ExceptionCode::GatewayTargetDeviceFailedToRespond.code(),
-        )
-    }
+        Err(error) => Err(error),
+    };
+    let code = match result {
+        // The client has checked that this answers the request. It is empty if the function
+        // has no answer.
+        Ok(pdu) if !pdu.is_empty() => {
+            let header = FrameHeader::Rtu { unit_id };
+            return translator::rtu_to_mbap(&Frame { header, pdu }, txn_id, unit_id);
+        }
+        Err(ClientError::Exception(exception)) => exception.exception_code,
+        Err(ClientError::Connect(_) | ClientError::Refused(_) | ClientError::SendFailed(_)) => {
+            ExceptionCode::GatewayPathUnavailable
+        }
+        Ok(_) | Err(_) => ExceptionCode::GatewayTargetDeviceFailedToRespond,
+    };
+    let function_code = request.pdu.first().copied().unwrap_or(0);
+    translator::make_exception_frame(txn_id, unit_id, function_code, code.code())
 }

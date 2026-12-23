@@ -5,6 +5,7 @@ use rusty_modbus_types::FunctionCode;
 
 /// Errors that can occur during transport operations.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum TransportError {
     /// Underlying I/O error.
     #[error("I/O error: {0}")]

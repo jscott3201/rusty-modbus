@@ -8,6 +8,7 @@ use rcgen::{CertificateParams, CertifiedIssuer, KeyPair};
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
 use rusty_modbus_tls::config::{TlsClientConfig, TlsServerConfig};
+use rusty_modbus_tls::error::TlsError;
 use rusty_modbus_tls::{TlsServerAcceptor, TlsServerListener, TlsTransport};
 use rusty_modbus_types::MbapHeader;
 use tempfile::NamedTempFile;
@@ -489,4 +490,25 @@ async fn client_without_role_extension_yields_null_role() {
         role, None,
         "R-23: cert without the role extension → NULL role"
     );
+}
+
+#[tokio::test]
+async fn a_peer_that_never_answers_the_handshake_costs_only_the_connect_timeout() {
+    let certs = generate_test_certs();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client_config = TlsClientConfig {
+        ca_cert: certs.ca_cert_path.path().to_path_buf(),
+        client_cert: certs.client_cert_path.path().to_path_buf(),
+        client_key: certs.client_key_path.path().to_path_buf(),
+        server_name: None,
+        connect_timeout: Duration::from_millis(200),
+        read_timeout: None,
+        write_timeout: None,
+    };
+
+    let connect = TlsTransport::connect_stream(addr, &client_config);
+    let result = tokio::time::timeout(Duration::from_secs(5), connect).await;
+    let error = result.expect("the connect did not end").err();
+    assert!(matches!(error, Some(TlsError::Timeout)), "{error:?}");
 }

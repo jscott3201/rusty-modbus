@@ -17,7 +17,6 @@ serde = { version = "1", optional = true, default-features = false, features = [
 
 [features]
 default = []
-std = []
 serde = ["dep:serde"]
 
 [package.metadata.docs.rs]

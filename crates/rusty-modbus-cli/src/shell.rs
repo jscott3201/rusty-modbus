@@ -102,14 +102,26 @@ pub async fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> 
             }
             _ => match execute_command(&client, unit_id, &cmd, config.format).await {
                 Ok(()) => {}
-                Err(ClientError::Transport(_)) | Err(ClientError::NotConnected) => {
+                Err(error) if connection_lost(&error, client.is_connected()) => {
+                    let repeat = may_repeat(&cmd, &error);
+                    if !repeat {
+                        eprintln!("Error: {error}");
+                        // `RetriesExhausted` means for a write that the device refused every
+                        // attempt as busy.
+                        if !matches!(error, ClientError::RetriesExhausted { .. }) {
+                            eprintln!(
+                                "The write may have been carried out. Check before you repeat it."
+                            );
+                        }
+                    }
                     eprintln!("Connection lost. Reconnecting...");
                     match connect(&config, unit_id).await {
                         Ok(new_client) => {
                             client = new_client;
                             println!("Reconnected.");
-                            if let Err(e) =
-                                execute_command(&client, unit_id, &cmd, config.format).await
+                            if repeat
+                                && let Err(e) =
+                                    execute_command(&client, unit_id, &cmd, config.format).await
                             {
                                 eprintln!("Error: {e}");
                             }
@@ -127,6 +139,36 @@ pub async fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> 
     }
     println!("Goodbye.");
     Ok(())
+}
+
+/// Whether the shell has to reconnect.
+///
+/// An error that has nothing to do with the connection is only shown.
+fn connection_lost(error: &ClientError, connected: bool) -> bool {
+    let is_about_connection = matches!(
+        error,
+        ClientError::Closed { .. }
+            | ClientError::NotConnected
+            | ClientError::RetriesExhausted { .. }
+            | ClientError::SendFailed(_)
+            | ClientError::Timeout
+    );
+    is_about_connection && !connected
+}
+
+/// Whether the shell runs the command again after it has reconnected.
+///
+/// If sending had begun, the device may have carried out a write, so only the user can
+/// repeat it.
+fn may_repeat(command: &ShellCommand, error: &ClientError) -> bool {
+    !error.sending_began()
+        || matches!(
+            command,
+            ShellCommand::ReadCoils { .. }
+                | ShellCommand::ReadDiscreteInputs { .. }
+                | ShellCommand::ReadHoldingRegisters { .. }
+                | ShellCommand::ReadInputRegisters { .. }
+        )
 }
 
 async fn connect(
@@ -208,5 +250,79 @@ fn print_help() {
     println!("Commands:");
     for line in shell_parser::HELP_LINES {
         println!("  {line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusty_modbus::codec::response::ExceptionResponse;
+    use rusty_modbus_client::CloseReason;
+    use rusty_modbus_types::{ExceptionCode, FunctionCode};
+
+    use super::*;
+
+    #[test]
+    fn a_write_is_repeated_only_if_the_device_cannot_have_done_it() {
+        let (address, quantity) = (0, 1);
+        let reads = [
+            ShellCommand::ReadCoils { address, quantity },
+            ShellCommand::ReadDiscreteInputs { address, quantity },
+            ShellCommand::ReadHoldingRegisters { address, quantity },
+            ShellCommand::ReadInputRegisters { address, quantity },
+        ];
+        let writes = [
+            ShellCommand::WriteCoil {
+                address,
+                value: true,
+            },
+            ShellCommand::WriteCoils {
+                address,
+                values: vec![true],
+            },
+            ShellCommand::WriteRegister { address, value: 1 },
+            ShellCommand::WriteRegisters {
+                address,
+                values: vec![1],
+            },
+        ];
+        let closed = |sending_began| ClientError::Closed {
+            reason: CloseReason::Ended,
+            sending_began,
+        };
+        let retried = ClientError::RetriesExhausted {
+            attempts: 2,
+            last_error: Box::new(ClientError::Timeout),
+        };
+        let failed = ClientError::SendFailed(std::io::ErrorKind::BrokenPipe.into());
+        for (error, was_sent) in [
+            (closed(true), true),
+            (retried, true),
+            (failed, true),
+            (ClientError::Timeout, true),
+            (closed(false), false),
+            (ClientError::NotConnected, false),
+        ] {
+            assert!(connection_lost(&error, false), "{error:?}");
+            assert!(!connection_lost(&error, true), "{error:?}");
+            for read in &reads {
+                assert!(may_repeat(read, &error), "{read:?} after {error:?}");
+            }
+            for write in &writes {
+                assert_eq!(
+                    may_repeat(write, &error),
+                    !was_sent,
+                    "{write:?} after {error:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_exception_is_an_answer_even_if_the_connection_ends_after_it() {
+        let exception = ClientError::Exception(ExceptionResponse {
+            function_code: FunctionCode::from_exception_raw(0x03),
+            exception_code: ExceptionCode::IllegalDataAddress,
+        });
+        assert!(!connection_lost(&exception, false));
     }
 }

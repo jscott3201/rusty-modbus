@@ -8,35 +8,44 @@
 //! | Feature   | Default | Description |
 //! |-----------|---------|-------------|
 //! | `tcp`     | yes     | TCP transport + client |
-//! | `rtu`     | no      | RTU configuration, framing integration, and RTU-over-TCP transport |
-//! | `rtu-serial` | no   | Physical serial transport in addition to `rtu` |
+//! | `rtu`     | no      | Client for RTU over TCP and for serial ports, and the settings of a line |
+//! | `rtu-serial` | no   | Opens serial ports, in addition to `rtu` |
 //! | `rtu-tcp` | no      | Alias for `rtu` without physical serial dependencies |
 //! | `server`  | no      | Modbus server with pluggable data store |
 //! | `gateway` | no      | TCP ↔ RTU bridge gateway |
 //! | `tls`     | no      | TLS 1.3 transport; with `server`, opt-in identity-only mTLS serving |
 //! | `pool`    | no      | Connection pooling with raw-drop retirement + verdict-gated TCP client reuse |
+//! | `registers` | no    | Typed values from registers and bits, and back |
 //! | `full`    | no      | All features above |
+//! | `serde`   | no      | `serde` for `types` and, if enabled, `registers`; not part of `full` |
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::all, clippy::pedantic)]
 
 // Always available — foundation crates.
 pub use rusty_modbus_codec as codec;
+// Not `core`: that name would hide the core library behind `use rusty_modbus::*`.
+pub use rusty_modbus_core as protocol;
 pub use rusty_modbus_frame as frame;
 pub use rusty_modbus_types as types;
 
-// TCP transport + client (default feature).
+// Typed register values.
+#[cfg(feature = "registers")]
+pub use rusty_modbus_registers as registers;
+
+// TCP transport (default feature).
 #[cfg(feature = "tcp")]
 pub use rusty_modbus_tcp as tcp;
 
-#[cfg(feature = "tcp")]
+// One client for Modbus/TCP and RTU.
+#[cfg(any(feature = "tcp", feature = "rtu"))]
 pub use rusty_modbus_client as client;
 
 /// Convenience alias for [`rusty_modbus_client::ModbusClient`].
-#[cfg(feature = "tcp")]
+#[cfg(any(feature = "tcp", feature = "rtu"))]
 pub type Client = rusty_modbus_client::ModbusClient;
 
-// RTU transport.
+// Settings of an RTU line, and serial ports.
 #[cfg(feature = "rtu")]
 pub use rusty_modbus_rtu as rtu;
 

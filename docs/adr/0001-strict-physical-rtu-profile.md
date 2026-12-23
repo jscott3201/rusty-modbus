@@ -1,6 +1,6 @@
 # ADR 0001: Strict physical RTU configuration is additive
 
-Status: accepted
+Status: replaced by [ADR 0012](0012-protocol-cores-and-rtu-frame-end.md)
 
 ## Decision
 

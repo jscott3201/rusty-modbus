@@ -1,7 +1,7 @@
 //! Full-stack client-server conformance tests.
 //!
 //! Exercises every supported function code through the complete stack:
-//! ModbusClient → TCP transport → MBAP framing → ModbusServer → DataStore
+//! ModbusClient → TCP transport → MBAP framing → ModbusServer → InMemoryStore
 //!
 //! Verifies spec-level behaviors:
 //! - §4.3: Four data tables (coils, discrete inputs, holding regs, input regs)
@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient};
+use rusty_modbus_core::client::Reason;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_server::ModbusServer;
 use rusty_modbus_server::config::ServerConfig;
@@ -32,7 +33,6 @@ async fn start_server_with_store(
 ) -> (ModbusServer<InMemoryStore>, std::net::SocketAddr) {
     let config = ServerConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
-        unit_id: UnitId(1),
         ..ServerConfig::default()
     };
     let server = ModbusServer::start(config, store).await.unwrap();
@@ -289,10 +289,10 @@ async fn tcp_007_client_rejects_response_with_wrong_unit_id() {
     let result = client.read_holding_registers(UnitId(1), 0, 1).await;
     assert!(matches!(
         result,
-        Err(ClientError::UnexpectedResponseUnitId {
+        Err(ClientError::BadAnswer(Reason::WrongUnit {
             expected: 1,
-            got: 2
-        })
+            actual: 2
+        }))
     ));
 }
 

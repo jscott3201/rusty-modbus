@@ -568,12 +568,13 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "parking_lot",
  "rusty-modbus-codec",
- "rusty-modbus-frame",
+ "rusty-modbus-core",
+ "rusty-modbus-rtu",
  "rusty-modbus-tcp",
  "rusty-modbus-types",
  "thiserror",
@@ -583,17 +584,27 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-codec"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rusty-modbus-types",
 ]
 
 [[package]]
+name = "rusty-modbus-core"
+version = "0.3.0"
+dependencies = [
+ "rusty-modbus-codec",
+ "rusty-modbus-types",
+ "zerocopy",
+]
+
+[[package]]
 name = "rusty-modbus-frame"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "rusty-modbus-codec",
+ "rusty-modbus-core",
  "rusty-modbus-types",
  "thiserror",
  "tokio-util",
@@ -602,27 +613,33 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-python"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "pyo3",
  "pyo3-async-runtimes",
  "rusty-modbus-client",
- "rusty-modbus-frame",
  "rusty-modbus-server",
- "rusty-modbus-tcp",
  "rusty-modbus-tls",
  "rusty-modbus-types",
  "tokio",
 ]
 
 [[package]]
+name = "rusty-modbus-rtu"
+version = "0.3.0"
+dependencies = [
+ "rusty-modbus-core",
+ "thiserror",
+]
+
+[[package]]
 name = "rusty-modbus-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "parking_lot",
- "rusty-modbus-codec",
+ "rusty-modbus-core",
  "rusty-modbus-frame",
  "rusty-modbus-tcp",
  "rusty-modbus-types",
@@ -633,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-tcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -649,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-modbus-tls"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -663,13 +680,12 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tracing",
- "webpki-roots",
  "x509-parser",
 ]
 
 [[package]]
 name = "rusty-modbus-types"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "zerocopy",
 ]
@@ -918,15 +934,6 @@ name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
-
-[[package]]
-name = "webpki-roots"
-version = "1.0.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
-dependencies = [
- "rustls-pki-types",
-]
 
 [[package]]
 name = "windows-link"

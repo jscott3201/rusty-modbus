@@ -2,7 +2,7 @@
 
 [package]
 name = "rusty-modbus-python"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -18,10 +18,8 @@ crate-type = ["cdylib"]
 [dependencies]
 rusty-modbus-client = { path = "../rusty-modbus-client" }
 rusty-modbus-server = { path = "../rusty-modbus-server" }
-rusty-modbus-tcp = { path = "../rusty-modbus-tcp" }
 rusty-modbus-tls = { path = "../rusty-modbus-tls" }
 rusty-modbus-types = { path = "../rusty-modbus-types" }
-rusty-modbus-frame = { path = "../rusty-modbus-frame" }
 pyo3 = { version = "0.30", features = ["extension-module"] }
 pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }

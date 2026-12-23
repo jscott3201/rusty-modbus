@@ -1,152 +1,39 @@
 //! Integration tests for ModbusClient.
 
+mod support;
+
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use bytes::Bytes;
 use rusty_modbus_client::{
-    ClientConfig, ClientError, ModbusClient, RetryConfig, SessionRetirementReason,
-    SessionReuseVerdict,
+    AnswerError, ClientConfig, ClientError, CloseReason, ModbusClient, Reason, RetryConfig,
+    RtuConfig, RtuSerialFormat, SessionRetirementReason, SessionReuseVerdict,
 };
 use rusty_modbus_codec::EncodeError;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
-use rusty_modbus_tcp::TransportError;
 use rusty_modbus_tcp::config::TcpServerConfig;
 use rusty_modbus_tcp::listener::TcpServerListener;
 use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
 use rusty_modbus_types::{ExceptionCode, MbapHeader, UnitId};
-use tokio::sync::{mpsc, oneshot};
-
-enum SendOutcome {
-    Success,
-    Failure,
-    Timeout,
-}
-
-struct ControlledSink {
-    sent_tx: mpsc::UnboundedSender<Frame>,
-    outcome_rx: mpsc::UnboundedReceiver<SendOutcome>,
-}
-
-impl TransportSink for ControlledSink {
-    async fn send(&mut self, frame: Frame) -> Result<(), TransportError> {
-        self.sent_tx
-            .send(frame)
-            .map_err(|_| TransportError::Disconnected)?;
-        match self.outcome_rx.recv().await {
-            Some(SendOutcome::Success) => Ok(()),
-            Some(SendOutcome::Failure) => Err(TransportError::Io(std::io::Error::other(
-                "controlled send failure",
-            ))),
-            Some(SendOutcome::Timeout) => Err(TransportError::Timeout),
-            None => Err(TransportError::Disconnected),
-        }
-    }
-}
-
-struct ControlledStream {
-    response_rx: mpsc::UnboundedReceiver<Frame>,
-    dropped: Arc<AtomicBool>,
-}
-
-impl TransportStream for ControlledStream {
-    async fn recv(&mut self) -> Result<Frame, TransportError> {
-        self.response_rx
-            .recv()
-            .await
-            .ok_or(TransportError::Disconnected)
-    }
-}
-
-impl Drop for ControlledStream {
-    fn drop(&mut self) {
-        self.dropped
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-struct InitialTimeoutStream {
-    inner: ControlledStream,
-    timeout_observed: Option<oneshot::Sender<()>>,
-}
-
-impl TransportStream for InitialTimeoutStream {
-    async fn recv(&mut self) -> Result<Frame, TransportError> {
-        if let Some(observed) = self.timeout_observed.take() {
-            let _ = observed.send(());
-            return Err(TransportError::Timeout);
-        }
-        self.inner.recv().await
-    }
-}
-
-struct TransportControls {
-    sent_rx: mpsc::UnboundedReceiver<Frame>,
-    outcome_tx: mpsc::UnboundedSender<SendOutcome>,
-    response_tx: mpsc::UnboundedSender<Frame>,
-    stream_dropped: Arc<AtomicBool>,
-}
-
-fn controlled_transport() -> (ControlledSink, ControlledStream, TransportControls) {
-    let (sent_tx, sent_rx) = mpsc::unbounded_channel();
-    let (outcome_tx, outcome_rx) = mpsc::unbounded_channel();
-    let (response_tx, response_rx) = mpsc::unbounded_channel();
-    let stream_dropped = Arc::new(AtomicBool::new(false));
-
-    (
-        ControlledSink {
-            sent_tx,
-            outcome_rx,
-        },
-        ControlledStream {
-            response_rx,
-            dropped: Arc::clone(&stream_dropped),
-        },
-        TransportControls {
-            sent_rx,
-            outcome_tx,
-            response_tx,
-            stream_dropped,
-        },
-    )
-}
-
-fn rtu_frame(unit_id: u8, pdu: impl Into<Bytes>) -> Frame {
-    Frame {
-        header: FrameHeader::Rtu { unit_id },
-        pdu: pdu.into(),
-    }
-}
-
-fn mbap_response(request: &Frame, pdu: impl Into<Bytes>) -> Frame {
-    let txn_id = match request.header {
-        FrameHeader::Mbap(header) => header.transaction_id.get(),
-        FrameHeader::Rtu { .. } => panic!("expected MBAP request"),
-    };
-    let pdu = pdu.into();
-    Frame {
-        header: FrameHeader::Mbap(MbapHeader::new(txn_id, request.unit_id(), pdu.len() as u16)),
-        pdu,
-    }
-}
+use support::{
+    ControlledStream, SendOutcome, TransportControls, controlled_rtu_transport,
+    controlled_transport, mbap_response, mbap_transaction_id, rtu_frame,
+};
+use tokio::sync::mpsc;
 
 async fn poll_once<F: Future>(future: Pin<&mut F>) -> Option<F::Output> {
+    // The task of the client goes first.
+    tokio::task::yield_now().await;
     tokio::select! {
         biased;
         output = future => Some(output),
         () = std::future::ready(()) => None,
     }
-}
-
-fn mbap_transaction_id(frame: &Frame) -> u16 {
-    let FrameHeader::Mbap(header) = frame.header else {
-        panic!("expected MBAP request");
-    };
-    header.transaction_id.get()
 }
 
 /// Start a test server that responds to ReadHoldingRegisters with [0x1234, 0x5678].
@@ -258,6 +145,15 @@ fn default_config() -> ClientConfig {
     }
 }
 
+/// A client on a serial line that is so fast that bytes take no time. The silence before a
+/// request is 1.75 ms, and that after a fault 5 ms. An answer has 19 ms.
+fn serial_client(stream: ControlledStream, config: ClientConfig) -> ModbusClient {
+    let timeout = Duration::from_millis(19);
+    let line = RtuConfig::new(u32::MAX, RtuSerialFormat::EightEvenOne, timeout).unwrap();
+    let line = line.with_quiet_time(Duration::from_millis(5)).unwrap();
+    ModbusClient::from_serial_port(stream, &line, config)
+}
+
 fn assert_quantity_encode_error<T>(result: Result<T, ClientError>, quantity: u16) {
     assert!(
         matches!(
@@ -294,14 +190,20 @@ fn assert_echo_mismatch<T>(
     expected: u16,
     got: u16,
 ) {
+    let field_at = match field {
+        "address" => 0,
+        "value" | "quantity" => 2,
+        "or_mask" => 4,
+        _ => unreachable!(),
+    };
     assert!(
         matches!(
             result,
-            Err(ClientError::UnexpectedResponseEcho {
-                field: got_field,
+            Err(ClientError::BadAnswer(Reason::WrongAnswer(AnswerError::Echo {
+                at,
                 expected: got_expected,
-                got: got_value,
-            }) if got_field == field && got_expected == expected && got_value == got
+                actual,
+            }))) if at == field_at && got_expected == expected && actual == got
         ),
         "expected echo mismatch for {field}: {expected:#06x} != {got:#06x}"
     );
@@ -316,13 +218,10 @@ fn assert_unexpected_length<T>(
     assert!(
         matches!(
             result,
-            Err(ClientError::UnexpectedResponseLength {
-                function_code: got_function_code,
+            Err(ClientError::BadAnswer(Reason::WrongAnswer(AnswerError::Count {
                 expected: got_expected,
                 actual: got_actual,
-            }) if got_function_code == function_code
-                && got_expected == expected
-                && got_actual == actual
+            }))) if got_expected == expected && got_actual == actual
         ),
         "expected response length mismatch for function {function_code:#04x}"
     );
@@ -337,13 +236,10 @@ fn assert_unexpected_padding<T>(
     assert!(
         matches!(
             result,
-            Err(ClientError::UnexpectedResponsePadding {
-                function_code: got_function_code,
-                invalid_mask: got_invalid_mask,
+            Err(ClientError::BadAnswer(Reason::UnusedBits {
+                mask,
                 actual: got_actual,
-            }) if got_function_code == function_code
-                && got_invalid_mask == invalid_mask
-                && got_actual == actual
+            })) if mask == invalid_mask && got_actual == actual
         ),
         "expected response padding mismatch for function {function_code:#04x}"
     );
@@ -458,8 +354,8 @@ async fn broadcast_read_rejected() {
 
 #[tokio::test]
 async fn rtu_broadcast_waits_for_pending_unicast() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_rtu_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_rtu_transport();
+    let client = ModbusClient::from_rtu_stream(stream, default_config());
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut unicast = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -494,8 +390,8 @@ async fn rtu_broadcast_waits_for_pending_unicast() {
 
 #[tokio::test]
 async fn repeated_rtu_broadcasts_send_once_without_response_or_transaction() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_rtu_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_rtu_transport();
+    let client = ModbusClient::from_rtu_stream(stream, default_config());
 
     for value in 0..20 {
         controls.outcome_tx.send(SendOutcome::Success).unwrap();
@@ -523,14 +419,14 @@ async fn repeated_rtu_broadcasts_send_once_without_response_or_transaction() {
     assert_eq!(unicast.await.unwrap(), vec![0x002A]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rtu_broadcast_send_failure_releases_admission() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_rtu_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_rtu_transport();
+    let client = serial_client(stream, default_config());
 
     controls.outcome_tx.send(SendOutcome::Failure).unwrap();
     let result = client.write_single_register(UnitId(0), 1, 1).await;
-    assert!(matches!(result, Err(ClientError::Transport(_))));
+    assert!(matches!(result, Err(ClientError::SendFailed(_))));
     assert_eq!(controls.sent_rx.try_recv().unwrap().unit_id(), 0);
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
@@ -544,8 +440,8 @@ async fn rtu_broadcast_send_failure_releases_admission() {
 
 #[tokio::test]
 async fn cancelled_waiting_rtu_broadcast_does_not_send_or_leak_admission() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_rtu_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_rtu_transport();
+    let client = ModbusClient::from_rtu_stream(stream, default_config());
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut unicast = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -577,14 +473,16 @@ async fn cancelled_waiting_rtu_broadcast_does_not_send_or_leak_admission() {
 
 #[tokio::test]
 async fn cancelled_acquired_rtu_broadcast_releases_admission() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_rtu_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_rtu_transport();
+    let client = ModbusClient::from_rtu_stream(stream, default_config());
 
     let mut cancelled = Box::pin(client.write_single_register(UnitId(0), 1, 1));
     assert!(poll_once(cancelled.as_mut()).await.is_none());
     assert_eq!(controls.sent_rx.try_recv().unwrap().unit_id(), 0);
     drop(cancelled);
 
+    // The first frame goes out to its end, and then the second one.
+    controls.outcome_tx.send(SendOutcome::Success).unwrap();
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     client.write_single_register(UnitId(0), 2, 2).await.unwrap();
     assert_eq!(controls.sent_rx.try_recv().unwrap().unit_id(), 0);
@@ -596,12 +494,12 @@ async fn cancelled_acquired_rtu_broadcast_releases_admission() {
 
 #[tokio::test]
 async fn tcp_broadcast_uses_one_admission_slot_without_global_serialization() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         max_in_flight: 2,
         ..default_config()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut unicast = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -624,8 +522,8 @@ async fn tcp_broadcast_uses_one_admission_slot_without_global_serialization() {
 
 #[tokio::test]
 async fn tcp_response_with_wrong_unit_id_is_rejected() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut request = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -648,10 +546,10 @@ async fn tcp_response_with_wrong_unit_id_is_rejected() {
     assert!(
         matches!(
             result,
-            Err(ClientError::UnexpectedResponseUnitId {
+            Err(ClientError::BadAnswer(Reason::WrongUnit {
                 expected: 1,
-                got: 2
-            })
+                actual: 2
+            }))
         ),
         "expected a typed unit ID mismatch, got {result:?}"
     );
@@ -659,8 +557,8 @@ async fn tcp_response_with_wrong_unit_id_is_rejected() {
 
 #[tokio::test]
 async fn rtu_response_with_wrong_unit_id_is_ignored() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_rtu_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_rtu_transport();
+    let client = ModbusClient::from_rtu_stream(stream, default_config());
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut request = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -681,13 +579,13 @@ async fn rtu_response_with_wrong_unit_id_is_ignored() {
 }
 
 #[tokio::test]
-async fn unicast_send_failure_reclaims_only_its_transaction() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_transport(sink, stream, default_config());
+async fn unicast_send_failure_closes_the_connection() {
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
 
     controls.outcome_tx.send(SendOutcome::Failure).unwrap();
     let result = client.read_holding_registers(UnitId(1), 0, 1).await;
-    assert!(matches!(result, Err(ClientError::Transport(_))));
+    assert!(matches!(result, Err(ClientError::SendFailed(_))));
     assert_eq!(
         client.session_reuse_verdict(),
         SessionReuseVerdict::Retire(SessionRetirementReason::SendFailed)
@@ -696,22 +594,14 @@ async fn unicast_send_failure_reclaims_only_its_transaction() {
     assert_eq!(failed_request.unit_id(), 1);
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
-    let mut request = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
-    assert!(poll_once(request.as_mut()).await.is_none());
-    let sent = controls.sent_rx.try_recv().unwrap();
-    let txn_id = match sent.header {
-        FrameHeader::Mbap(header) => header.transaction_id.get(),
-        FrameHeader::Rtu { .. } => panic!("expected MBAP request"),
-    };
-    controls
-        .response_tx
-        .send(Frame {
-            header: FrameHeader::Mbap(MbapHeader::new(txn_id, 1, 4)),
-            pdu: Bytes::from_static(&[0x03, 0x02, 0x00, 0x2A]),
-        })
-        .unwrap();
-
-    assert_eq!(request.await.unwrap(), vec![0x002A]);
+    let result = client.read_holding_registers(UnitId(1), 0, 1).await;
+    assert!(matches!(result, Err(ClientError::NotConnected)));
+    assert_no_sent_frame(&mut controls);
+    assert!(
+        controls
+            .stream_dropped
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
     assert_eq!(
         client.session_reuse_verdict(),
         SessionReuseVerdict::Retire(SessionRetirementReason::SendFailed)
@@ -719,9 +609,9 @@ async fn unicast_send_failure_reclaims_only_its_transaction() {
 }
 
 #[tokio::test]
-async fn unicast_send_failure_wins_over_early_response() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_transport(sink, stream, default_config());
+async fn early_response_wins_over_unicast_send_failure() {
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
 
     let mut request = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
     assert!(poll_once(request.as_mut()).await.is_none());
@@ -741,13 +631,13 @@ async fn unicast_send_failure_wins_over_early_response() {
     tokio::time::sleep(Duration::from_millis(10)).await;
     controls.outcome_tx.send(SendOutcome::Failure).unwrap();
 
-    assert!(matches!(request.await, Err(ClientError::Transport(_))));
+    assert_eq!(request.await.unwrap(), vec![0x002A]);
 }
 
 #[tokio::test]
 async fn device_identification_broadcast_read_is_rejected_before_transport() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_rtu_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_rtu_transport();
+    let client = ModbusClient::from_rtu_stream(stream, default_config());
 
     let mut request = Box::pin(client.read_device_identification(UnitId(0)));
     let result = poll_once(request.as_mut())
@@ -787,7 +677,6 @@ async fn retry_on_server_device_busy() {
         retry: RetryConfig {
             max_retries: 3,
             retry_delay: Duration::from_millis(50),
-            ..RetryConfig::default()
         },
         ..ClientConfig::default()
     };
@@ -803,17 +692,16 @@ async fn retry_on_server_device_busy() {
 
 #[tokio::test(start_paused = true)]
 async fn retry_policy_mutating_response_timeout_sends_once() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         timeout: Duration::from_millis(20),
         retry: RetryConfig {
             max_retries: 1,
             retry_delay: Duration::from_millis(10),
-            ..RetryConfig::default()
         },
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut request = Box::pin(client.write_single_register(UnitId(1), 7, 0x1234));
@@ -830,18 +718,17 @@ async fn retry_policy_mutating_response_timeout_sends_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn retry_policy_acknowledge_is_terminal_even_when_configured() {
-    let (sink, stream, mut controls) = controlled_transport();
+async fn retry_policy_acknowledge_is_terminal() {
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         timeout: Duration::from_millis(100),
         retry: RetryConfig {
             max_retries: 1,
             retry_delay: Duration::from_millis(10),
-            retryable_exceptions: vec![ExceptionCode::Acknowledge],
         },
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut request = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -870,8 +757,8 @@ async fn retry_policy_acknowledge_is_terminal_even_when_configured() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn attempt_deadline_is_not_delayed_by_periodic_sweep() {
-    let (sink, stream, mut controls) = controlled_transport();
+async fn attempt_deadline_is_exact() {
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         timeout: Duration::from_millis(20),
         retry: RetryConfig {
@@ -880,7 +767,7 @@ async fn attempt_deadline_is_not_delayed_by_periodic_sweep() {
         },
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut request = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -890,26 +777,22 @@ async fn attempt_deadline_is_not_delayed_by_periodic_sweep() {
     tokio::time::advance(Duration::from_millis(20)).await;
     assert!(matches!(
         poll_once(request.as_mut()).await,
-        Some(Err(ClientError::RetriesExhausted {
-            attempts: 1,
-            last_error,
-        })) if matches!(*last_error, ClientError::Timeout)
+        Some(Err(ClientError::Timeout))
     ));
 }
 
 #[tokio::test(start_paused = true)]
 async fn replay_safe_response_timeout_retries_then_succeeds() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         timeout: Duration::from_millis(20),
         retry: RetryConfig {
             max_retries: 1,
             retry_delay: Duration::from_millis(10),
-            ..RetryConfig::default()
         },
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut request = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -948,67 +831,52 @@ async fn replay_safe_response_timeout_retries_then_succeeds() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn transport_timeout_retries_reads_but_not_writes() {
-    let (sink, stream, mut controls) = controlled_transport();
+async fn send_timeout_closes_and_retries_neither_reads_nor_writes() {
     let config = ClientConfig {
         timeout: Duration::from_millis(50),
         retry: RetryConfig {
             max_retries: 1,
             retry_delay: Duration::from_millis(10),
-            ..RetryConfig::default()
         },
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    for is_read in [true, false] {
+        let (stream, mut controls) = controlled_transport();
+        let client = ModbusClient::from_stream(stream, config.clone());
 
-    controls.outcome_tx.send(SendOutcome::Timeout).unwrap();
-    let mut read = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
-    assert!(poll_once(read.as_mut()).await.is_none());
-    assert_eq!(controls.sent_rx.try_recv().unwrap().pdu[0], 0x03);
-
-    controls.outcome_tx.send(SendOutcome::Success).unwrap();
-    tokio::time::advance(Duration::from_millis(10)).await;
-    assert!(poll_once(read.as_mut()).await.is_none());
-    let retry = controls.sent_rx.try_recv().unwrap();
-    controls
-        .response_tx
-        .send(mbap_response(
-            &retry,
-            Bytes::from_static(&[0x03, 0x02, 0x00, 0x2A]),
-        ))
-        .unwrap();
-    assert_eq!(read.await.unwrap(), vec![0x002A]);
-
-    controls.outcome_tx.send(SendOutcome::Timeout).unwrap();
-    let result = client.write_single_register(UnitId(1), 7, 0x1234).await;
-    assert!(matches!(
-        result,
-        Err(ClientError::Transport(TransportError::Timeout))
-    ));
-    assert_eq!(controls.sent_rx.try_recv().unwrap().pdu[0], 0x06);
-    tokio::time::advance(Duration::from_millis(10)).await;
-    assert_no_sent_frame(&mut controls);
+        controls.outcome_tx.send(SendOutcome::Stall).unwrap();
+        let start = tokio::time::Instant::now();
+        let result = if is_read {
+            let read = client.read_holding_registers(UnitId(1), 0, 1).await;
+            read.map(|_| ())
+        } else {
+            client.write_single_register(UnitId(1), 7, 0x1234).await
+        };
+        assert!(matches!(result, Err(ClientError::Timeout)));
+        assert_eq!(start.elapsed(), Duration::from_millis(50));
+        let function_code = if is_read { 0x03 } else { 0x06 };
+        assert_eq!(controls.sent_rx.try_recv().unwrap().pdu[0], function_code);
+        tokio::time::advance(Duration::from_millis(10)).await;
+        assert_no_sent_frame(&mut controls);
+        assert!(!client.is_connected());
+    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn non_timeout_transport_errors_remain_terminal_for_reads() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         retry: RetryConfig {
             max_retries: 3,
             retry_delay: Duration::from_millis(10),
-            ..RetryConfig::default()
         },
         ..default_config()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     controls.outcome_tx.send(SendOutcome::Failure).unwrap();
     let result = client.read_holding_registers(UnitId(1), 0, 1).await;
-    assert!(matches!(
-        result,
-        Err(ClientError::Transport(TransportError::Io(_)))
-    ));
+    assert!(matches!(result, Err(ClientError::SendFailed(_))));
     assert_eq!(controls.sent_rx.try_recv().unwrap().pdu[0], 0x03);
     tokio::time::advance(Duration::from_millis(30)).await;
     assert_no_sent_frame(&mut controls);
@@ -1016,17 +884,16 @@ async fn non_timeout_transport_errors_remain_terminal_for_reads() {
 
 #[tokio::test(start_paused = true)]
 async fn busy_write_retries_after_configured_delay_then_succeeds() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         timeout: Duration::from_millis(50),
         retry: RetryConfig {
             max_retries: 1,
             retry_delay: Duration::from_millis(10),
-            ..RetryConfig::default()
         },
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut write = Box::pin(client.write_single_register(UnitId(1), 7, 0x1234));
@@ -1057,17 +924,16 @@ async fn busy_write_retries_after_configured_delay_then_succeeds() {
 
 #[tokio::test(start_paused = true)]
 async fn every_mutating_typed_function_sends_once_after_response_timeout() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         timeout: Duration::from_millis(20),
         retry: RetryConfig {
             max_retries: 3,
             retry_delay: Duration::from_millis(10),
-            ..RetryConfig::default()
         },
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     assert_mutating_timeout_once(
         &mut controls,
@@ -1115,17 +981,16 @@ async fn every_mutating_typed_function_sends_once_after_response_timeout() {
 
 #[tokio::test(start_paused = true)]
 async fn retry_cap_and_total_operation_envelope_are_exact() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         timeout: Duration::from_millis(20),
         retry: RetryConfig {
             max_retries: 2,
             retry_delay: Duration::from_millis(10),
-            ..RetryConfig::default()
         },
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
     let start = tokio::time::Instant::now();
     let mut request = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
 
@@ -1158,18 +1023,17 @@ async fn retry_cap_and_total_operation_envelope_are_exact() {
 
 #[tokio::test(start_paused = true)]
 async fn logical_operation_holds_one_admission_permit_across_backoff() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         timeout: Duration::from_millis(20),
         max_in_flight: 1,
         retry: RetryConfig {
             max_retries: 1,
             retry_delay: Duration::from_millis(10),
-            ..RetryConfig::default()
         },
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut first = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -1211,7 +1075,7 @@ async fn logical_operation_holds_one_admission_permit_across_backoff() {
 
 #[tokio::test(start_paused = true)]
 async fn expired_sink_wait_does_not_send_orphan_request() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         timeout: Duration::from_millis(20),
         max_in_flight: 2,
@@ -1221,7 +1085,7 @@ async fn expired_sink_wait_does_not_send_orphan_request() {
         },
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     let mut holding_sink = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
     assert!(poll_once(holding_sink.as_mut()).await.is_none());
@@ -1232,7 +1096,10 @@ async fn expired_sink_wait_does_not_send_orphan_request() {
     tokio::time::advance(Duration::from_millis(20)).await;
     assert!(matches!(
         poll_once(waiting.as_mut()).await,
-        Some(Err(ClientError::Timeout))
+        Some(Err(ClientError::Closed {
+            reason: CloseReason::SendingStopped,
+            sending_began: false,
+        }))
     ));
     assert_no_sent_frame(&mut controls);
 
@@ -1244,7 +1111,7 @@ async fn expired_sink_wait_does_not_send_orphan_request() {
 
 #[tokio::test(start_paused = true)]
 async fn cancelled_request_releases_permit_and_deadline_reclaims_slot() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         timeout: Duration::from_millis(20),
         max_in_flight: 1,
@@ -1254,7 +1121,7 @@ async fn cancelled_request_releases_permit_and_deadline_reclaims_slot() {
         },
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut cancelled = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -1279,9 +1146,8 @@ async fn cancelled_request_releases_permit_and_deadline_reclaims_slot() {
 
 #[tokio::test(start_paused = true)]
 async fn reclaim_cancelled_registration_rejects_queued_same_ring_stale_payload() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_transport(
-        sink,
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(
         stream,
         ClientConfig {
             timeout: Duration::from_secs(60),
@@ -1343,9 +1209,8 @@ async fn reclaim_cancelled_registration_rejects_queued_same_ring_stale_payload()
 
 #[tokio::test(start_paused = true)]
 async fn reclaim_timed_out_attempt_rejects_old_payload_and_preserves_operation_permit() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_transport(
-        sink,
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(
         stream,
         ClientConfig {
             timeout: Duration::from_millis(20),
@@ -1353,7 +1218,6 @@ async fn reclaim_timed_out_attempt_rejects_old_payload_and_preserves_operation_p
             retry: RetryConfig {
                 max_retries: 1,
                 retry_delay: Duration::from_millis(10),
-                ..RetryConfig::default()
             },
             ..ClientConfig::default()
         },
@@ -1419,17 +1283,15 @@ async fn reclaim_timed_out_attempt_rejects_old_payload_and_preserves_operation_p
 
 #[tokio::test(start_paused = true)]
 async fn rtu_client_uses_same_read_and_write_retry_classification() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_rtu_transport();
     let config = ClientConfig {
-        timeout: Duration::from_millis(20),
         retry: RetryConfig {
             max_retries: 1,
             retry_delay: Duration::from_millis(10),
-            ..RetryConfig::default()
         },
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_rtu_transport(sink, stream, config);
+    let client = serial_client(stream, config);
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut read = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -1447,6 +1309,8 @@ async fn rtu_client_uses_same_read_and_write_retry_classification() {
         .unwrap();
     assert_eq!(read.await.unwrap(), vec![0x002A]);
 
+    // The line has to be silent before the next request.
+    tokio::time::advance(Duration::from_millis(2)).await;
     assert_mutating_timeout_once(
         &mut controls,
         client.write_single_register(UnitId(1), 0, 1),
@@ -1468,8 +1332,8 @@ async fn shutdown_cancels_pending() {
 
 #[tokio::test]
 async fn zero_active_shutdown_joins_background_tasks_before_return() {
-    let (sink, stream, controls) = controlled_transport();
-    let client = ModbusClient::from_transport(sink, stream, default_config());
+    let (stream, controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
 
     assert_eq!(
         client.session_reuse_verdict(),
@@ -1490,12 +1354,12 @@ async fn zero_active_shutdown_joins_background_tasks_before_return() {
 
 #[tokio::test]
 async fn shutdown_keeps_reader_alive_while_admitted_request_drains() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         shutdown_timeout: Duration::from_secs(1),
         ..default_config()
     };
-    let client = Arc::new(ModbusClient::from_transport(sink, stream, config));
+    let client = Arc::new(ModbusClient::from_stream(stream, config));
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let request_client = Arc::clone(&client);
@@ -1529,13 +1393,13 @@ async fn shutdown_keeps_reader_alive_while_admitted_request_drains() {
 
 #[tokio::test]
 async fn shutdown_wakes_preseal_admission_waiter_without_sending() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         max_in_flight: 1,
         shutdown_timeout: Duration::from_secs(1),
         ..default_config()
     };
-    let client = Arc::new(ModbusClient::from_transport(sink, stream, config));
+    let client = Arc::new(ModbusClient::from_stream(stream, config));
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let first_client = Arc::clone(&client);
@@ -1556,7 +1420,9 @@ async fn shutdown_wakes_preseal_admission_waiter_without_sending() {
     assert!(waiting.is_finished());
     assert!(matches!(
         waiting.await.unwrap(),
-        Err(ClientError::ShuttingDown)
+        Err(ClientError::ShuttingDown {
+            sending_began: false
+        })
     ));
     assert_no_sent_frame(&mut controls);
 
@@ -1567,19 +1433,21 @@ async fn shutdown_wakes_preseal_admission_waiter_without_sending() {
     client.abort();
     assert!(matches!(
         first.await.unwrap(),
-        Err(ClientError::ShuttingDown)
+        Err(ClientError::ShuttingDown {
+            sending_began: true
+        })
     ));
     shutdown.await.unwrap();
 }
 
 #[tokio::test]
 async fn shutdown_drains_broadcast_without_a_transaction_slot() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         shutdown_timeout: Duration::from_secs(1),
         ..default_config()
     };
-    let client = Arc::new(ModbusClient::from_transport(sink, stream, config));
+    let client = Arc::new(ModbusClient::from_stream(stream, config));
 
     let broadcast_client = Arc::clone(&client);
     let broadcast = tokio::spawn(async move {
@@ -1601,7 +1469,7 @@ async fn shutdown_drains_broadcast_without_a_transaction_slot() {
 
 #[tokio::test]
 async fn dropping_registered_requests_reclaims_exact_slots_immediately() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         timeout: Duration::from_secs(60),
         max_in_flight: 1,
@@ -1611,7 +1479,7 @@ async fn dropping_registered_requests_reclaims_exact_slots_immediately() {
         },
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     for _ in 0..16 {
         controls.outcome_tx.send(SendOutcome::Success).unwrap();
@@ -1637,13 +1505,13 @@ async fn dropping_registered_requests_reclaims_exact_slots_immediately() {
 
 #[tokio::test]
 async fn dropping_while_waiting_for_sink_before_dispatch_remains_reuse_eligible() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         max_in_flight: 2,
         shutdown_timeout: Duration::from_secs(1),
         ..default_config()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     let mut first = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
     assert!(poll_once(first.as_mut()).await.is_none());
@@ -1677,8 +1545,8 @@ async fn dropping_while_waiting_for_sink_before_dispatch_remains_reuse_eligible(
 
 #[tokio::test]
 async fn dropping_after_frame_observation_retires_session() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
 
     let mut request = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
     assert!(poll_once(request.as_mut()).await.is_none());
@@ -1698,7 +1566,7 @@ async fn dropping_after_frame_observation_retires_session() {
 
 #[tokio::test(start_paused = true)]
 async fn shutdown_deadline_hard_cancels_registered_request_and_ignores_late_response() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         timeout: Duration::from_secs(60),
         shutdown_timeout: Duration::from_millis(20),
@@ -1708,7 +1576,7 @@ async fn shutdown_deadline_hard_cancels_registered_request_and_ignores_late_resp
         },
         ..ClientConfig::default()
     };
-    let client = Arc::new(ModbusClient::from_transport(sink, stream, config));
+    let client = Arc::new(ModbusClient::from_stream(stream, config));
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let request_client = Arc::clone(&client);
@@ -1727,7 +1595,9 @@ async fn shutdown_deadline_hard_cancels_registered_request_and_ignores_late_resp
     tokio::task::yield_now().await;
     assert!(matches!(
         request.await.unwrap(),
-        Err(ClientError::ShuttingDown)
+        Err(ClientError::ShuttingDown {
+            sending_began: true
+        })
     ));
     shutdown.await.unwrap();
     assert_eq!(
@@ -1747,12 +1617,12 @@ async fn shutdown_deadline_hard_cancels_registered_request_and_ignores_late_resp
 
 #[tokio::test]
 async fn abort_cancels_sink_send_and_sink_mutex_wait_without_a_second_frame() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         max_in_flight: 2,
         ..default_config()
     };
-    let client = Arc::new(ModbusClient::from_transport(sink, stream, config));
+    let client = Arc::new(ModbusClient::from_stream(stream, config));
 
     let sending_client = Arc::clone(&client);
     let sending =
@@ -1768,29 +1638,125 @@ async fn abort_cancels_sink_send_and_sink_mutex_wait_without_a_second_frame() {
     client.abort();
     assert!(matches!(
         sending.await.unwrap(),
-        Err(ClientError::ShuttingDown)
+        Err(ClientError::ShuttingDown {
+            sending_began: true
+        })
     ));
     assert!(matches!(
         waiting.await.unwrap(),
-        Err(ClientError::ShuttingDown)
+        Err(ClientError::ShuttingDown {
+            sending_began: false
+        })
     ));
     assert_no_sent_frame(&mut controls);
     client.shutdown().await;
 }
 
+type Read = Pin<Box<dyn Future<Output = Result<Vec<u16>, ClientError>> + Send>>;
+
+/// Lets a waiting request go on at the moment that another one is cancelled.
+struct GoOnWhenCancelled {
+    requests: Mutex<Option<(Read, Read)>>,
+    outcome_tx: mpsc::UnboundedSender<SendOutcome>,
+    started: Mutex<Option<Read>>,
+}
+
+impl Wake for GoOnWhenCancelled {
+    fn wake(self: Arc<Self>) {
+        let Some((sending, mut waiting)) = self.requests.lock().unwrap().take() else {
+            return;
+        };
+        drop(sending);
+        self.outcome_tx.send(SendOutcome::Success).unwrap();
+        let first_poll = waiting
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        // The request may see the cancellation here already.
+        *self.started.lock().unwrap() = Some(match first_poll {
+            Poll::Ready(result) => Box::pin(std::future::ready(result)),
+            Poll::Pending => waiting,
+        });
+    }
+}
+
+/// `abort` wakes the callers one after another, and a waker can poll another request. That one
+/// must not start any more, or it would wait for ever.
+#[tokio::test(start_paused = true)]
+async fn abort_ends_a_request_that_starts_meanwhile() {
+    let (stream, mut controls) = controlled_transport();
+    let config = ClientConfig {
+        max_in_flight: 3,
+        ..default_config()
+    };
+    let client = Arc::new(ModbusClient::from_stream(stream, config));
+    let read = || -> Read {
+        let client = Arc::clone(&client);
+        Box::pin(async move { client.read_holding_registers(UnitId(1), 0, 1).await })
+    };
+
+    // The number of a request gives its slot, so the next one gets the last slot.
+    for _ in 1..15 {
+        controls.outcome_tx.send(SendOutcome::Success).unwrap();
+        let (value, ()) = tokio::join!(read(), async {
+            let sent = controls.sent_rx.recv().await.unwrap();
+            let answer = mbap_response(&sent, Bytes::from_static(&[0x03, 2, 0, 7]));
+            controls.response_tx.send(answer).unwrap();
+        });
+        assert_eq!(value.unwrap(), [7]);
+    }
+
+    let hook = Arc::new(GoOnWhenCancelled {
+        requests: Mutex::new(None),
+        outcome_tx: controls.outcome_tx.clone(),
+        started: Mutex::new(None),
+    });
+    controls.outcome_tx.send(SendOutcome::Success).unwrap();
+    let mut answered = read();
+    let waker = Waker::from(Arc::clone(&hook));
+    let poll = answered.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(poll.is_pending());
+    assert_eq!(
+        mbap_transaction_id(&controls.sent_rx.try_recv().unwrap()),
+        15
+    );
+
+    let (mut sending, mut waiting) = (read(), read());
+    assert!(poll_once(Pin::new(&mut sending)).await.is_none());
+    assert!(poll_once(Pin::new(&mut waiting)).await.is_none());
+    *hook.requests.lock().unwrap() = Some((sending, waiting));
+
+    client.abort();
+
+    let started = hook.started.lock().unwrap().take().unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(3600), started).await;
+    let result = result.expect("the request hangs");
+    assert!(matches!(
+        result,
+        Err(ClientError::ShuttingDown {
+            sending_began: false
+        })
+    ));
+    assert!(matches!(
+        answered.await,
+        Err(ClientError::ShuttingDown {
+            sending_began: true
+        })
+    ));
+    client.shutdown().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn abort_during_busy_backoff_prevents_retry() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         timeout: Duration::from_secs(1),
         retry: RetryConfig {
             max_retries: 3,
             retry_delay: Duration::from_secs(30),
-            ..RetryConfig::default()
         },
         ..ClientConfig::default()
     };
-    let client = Arc::new(ModbusClient::from_transport(sink, stream, config));
+    let client = Arc::new(ModbusClient::from_stream(stream, config));
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let request_client = Arc::clone(&client);
@@ -1806,7 +1772,9 @@ async fn abort_during_busy_backoff_prevents_retry() {
     client.abort();
     assert!(matches!(
         request.await.unwrap(),
-        Err(ClientError::ShuttingDown)
+        Err(ClientError::ShuttingDown {
+            sending_began: true
+        })
     ));
     tokio::time::advance(Duration::from_secs(30)).await;
     assert_no_sent_frame(&mut controls);
@@ -1815,8 +1783,8 @@ async fn abort_during_busy_backoff_prevents_retry() {
 
 #[tokio::test]
 async fn abort_hard_cancels_broadcast_after_frame_observation() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = Arc::new(ModbusClient::from_transport(sink, stream, default_config()));
+    let (stream, mut controls) = controlled_transport();
+    let client = Arc::new(ModbusClient::from_stream(stream, default_config()));
 
     let broadcast_client = Arc::clone(&client);
     let broadcast = tokio::spawn(async move {
@@ -1829,15 +1797,17 @@ async fn abort_hard_cancels_broadcast_after_frame_observation() {
     client.abort();
     assert!(matches!(
         broadcast.await.unwrap(),
-        Err(ClientError::ShuttingDown)
+        Err(ClientError::ShuttingDown {
+            sending_began: true
+        })
     ));
     client.shutdown().await;
 }
 
 #[tokio::test]
 async fn concurrent_shutdown_callers_share_coordinator_when_one_caller_is_cancelled() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = Arc::new(ModbusClient::from_transport(sink, stream, default_config()));
+    let (stream, mut controls) = controlled_transport();
+    let client = Arc::new(ModbusClient::from_stream(stream, default_config()));
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let request_client = Arc::clone(&client);
@@ -1871,8 +1841,8 @@ async fn concurrent_shutdown_callers_share_coordinator_when_one_caller_is_cancel
 
 #[tokio::test]
 async fn abort_is_idempotent_rejects_new_calls_and_shutdown_still_joins() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
 
     client.abort();
     client.abort();
@@ -1899,12 +1869,8 @@ async fn abort_is_idempotent_rejects_new_calls_and_shutdown_still_joins() {
 
 #[tokio::test]
 async fn rtu_abort_uses_the_generic_cancellation_path() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = Arc::new(ModbusClient::from_rtu_transport(
-        sink,
-        stream,
-        default_config(),
-    ));
+    let (stream, mut controls) = controlled_rtu_transport();
+    let client = Arc::new(ModbusClient::from_rtu_stream(stream, default_config()));
 
     let request_client = Arc::clone(&client);
     let request =
@@ -1913,7 +1879,9 @@ async fn rtu_abort_uses_the_generic_cancellation_path() {
     client.abort();
     assert!(matches!(
         request.await.unwrap(),
-        Err(ClientError::ShuttingDown)
+        Err(ClientError::ShuttingDown {
+            sending_began: true
+        })
     ));
     client.shutdown().await;
 }
@@ -1925,9 +1893,9 @@ fn abort_and_drop_after_runtime_shutdown_do_not_panic() {
             .enable_all()
             .build()
             .unwrap();
-        let (sink, stream, _controls) = controlled_transport();
-        let client = runtime
-            .block_on(async { ModbusClient::from_transport(sink, stream, default_config()) });
+        let (stream, _controls) = controlled_transport();
+        let client =
+            runtime.block_on(async { ModbusClient::from_stream(stream, default_config()) });
         drop(runtime);
         client.abort();
         drop(client);
@@ -1942,10 +1910,9 @@ fn drop_outside_runtime_requests_background_task_cancellation() {
         .enable_all()
         .build()
         .unwrap();
-    let (sink, stream, controls) = controlled_transport();
+    let (stream, controls) = controlled_transport();
     let stream_dropped = Arc::clone(&controls.stream_dropped);
-    let client =
-        runtime.block_on(async { ModbusClient::from_transport(sink, stream, default_config()) });
+    let client = runtime.block_on(async { ModbusClient::from_stream(stream, default_config()) });
 
     std::thread::spawn(move || drop(client)).join().unwrap();
 
@@ -2075,78 +2042,27 @@ fn device_id_basic_response(more_follows: bool, next_object_id: u8, object_id: u
     ]
 }
 
-/// The background reader must survive a benign idle read-timeout. `connect()`
-/// maps `config.timeout` onto the transport read-timeout, so an idle period
-/// longer than `timeout` previously killed the reader (cancel_all + break).
-#[tokio::test]
-async fn idle_reader_survives_read_timeout() {
-    let addr = start_register_server().await;
-    let config = ClientConfig {
-        timeout: Duration::from_millis(300),
-        ..ClientConfig::default()
-    };
-    let client = ModbusClient::connect(addr, config).await.unwrap();
+/// Nothing happens on an idle connection, however long the timeout is.
+#[tokio::test(start_paused = true)]
+async fn an_idle_client_stays_connected() {
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
+    for _ in 0..2 {
+        controls.outcome_tx.send(SendOutcome::Success).unwrap();
+        let (values, ()) = tokio::join!(client.read_holding_registers(UnitId(1), 0, 1), async {
+            let request = controls.sent_rx.recv().await.unwrap();
+            let answer = mbap_response(&request, Bytes::from_static(&[0x03, 2, 0x12, 0x34]));
+            controls.response_tx.send(answer).unwrap();
+        });
+        assert_eq!(values.unwrap(), [0x1234]);
 
-    // First request works.
-    let regs = client
-        .read_holding_registers(UnitId(0xFF), 0, 2)
-        .await
-        .unwrap();
-    assert_eq!(regs, vec![0x1234, 0x5678]);
-
-    // Idle well past the read timeout — the reader must NOT tear down a healthy
-    // connection (several recv() timeouts elapse during this window).
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    assert!(
-        client.is_connected(),
-        "reader died on a benign idle read-timeout"
-    );
-
-    // A request after the idle period still succeeds.
-    let regs = client
-        .read_holding_registers(UnitId(0xFF), 0, 2)
-        .await
-        .unwrap();
-    assert_eq!(regs, vec![0x1234, 0x5678]);
+        tokio::time::sleep(Duration::from_hours(1)).await;
+        assert!(client.is_connected());
+    }
     assert_eq!(
         client.session_reuse_verdict(),
         SessionReuseVerdict::NotQuiescent
     );
-    client.shutdown().await;
-    assert_eq!(
-        client.session_reuse_verdict(),
-        SessionReuseVerdict::ReuseEligible
-    );
-}
-
-#[tokio::test]
-async fn synchronized_idle_reader_timeout_does_not_retire_session() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let (timeout_observed_tx, timeout_observed_rx) = oneshot::channel();
-    let stream = InitialTimeoutStream {
-        inner: stream,
-        timeout_observed: Some(timeout_observed_tx),
-    };
-    let client = ModbusClient::from_transport(sink, stream, default_config());
-
-    timeout_observed_rx.await.unwrap();
-    controls.outcome_tx.send(SendOutcome::Success).unwrap();
-    let mut request = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
-    assert!(poll_once(request.as_mut()).await.is_none());
-    let sent = controls.sent_rx.try_recv().unwrap();
-    controls
-        .response_tx
-        .send(mbap_response(
-            &sent,
-            Bytes::from_static(&[0x03, 0x02, 0x00, 0x2A]),
-        ))
-        .unwrap();
-    assert_eq!(request.await.unwrap(), vec![0x002A]);
-    assert_eq!(
-        client.session_reuse_verdict(),
-        SessionReuseVerdict::NotQuiescent
-    );
-
     client.shutdown().await;
     assert_eq!(
         client.session_reuse_verdict(),
@@ -2156,8 +2072,8 @@ async fn synchronized_idle_reader_timeout_does_not_retire_session() {
 
 #[tokio::test]
 async fn malformed_matching_response_retires_session() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut request = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -2171,7 +2087,12 @@ async fn malformed_matching_response_retires_session() {
         ))
         .unwrap();
 
-    assert!(matches!(request.await, Err(ClientError::Codec(_))));
+    assert!(matches!(
+        request.await,
+        Err(ClientError::BadAnswer(Reason::WrongAnswer(
+            AnswerError::Decode(_)
+        )))
+    ));
     assert_eq!(
         client.session_reuse_verdict(),
         SessionReuseVerdict::Retire(SessionRetirementReason::MalformedResponse)
@@ -2185,8 +2106,8 @@ async fn malformed_matching_response_retires_session() {
 
 #[tokio::test]
 async fn wrong_unit_response_retires_session() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut request = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -2206,10 +2127,10 @@ async fn wrong_unit_response_retires_session() {
 
     assert!(matches!(
         request.await,
-        Err(ClientError::UnexpectedResponseUnitId {
+        Err(ClientError::BadAnswer(Reason::WrongUnit {
             expected: 1,
-            got: 2
-        })
+            actual: 2
+        }))
     ));
     assert_eq!(
         client.session_reuse_verdict(),
@@ -2219,8 +2140,8 @@ async fn wrong_unit_response_retires_session() {
 
 #[tokio::test]
 async fn unknown_response_retires_session() {
-    let (sink, stream, controls) = controlled_transport();
-    let client = ModbusClient::from_transport(sink, stream, default_config());
+    let (stream, controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
     controls
         .response_tx
         .send(Frame {
@@ -2251,8 +2172,8 @@ async fn unknown_response_retires_session() {
 
 #[tokio::test]
 async fn idle_reader_disconnect_retires_session() {
-    let (sink, stream, controls) = controlled_transport();
-    let client = ModbusClient::from_transport(sink, stream, default_config());
+    let (stream, controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
     drop(controls.response_tx);
 
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -2292,8 +2213,13 @@ async fn short_coil_response_is_error_not_panic() {
     // Request 64 coils (needs 8 bytes); server returns 1.
     let result = client.read_coils(UnitId(0xFF), 0, 64).await;
     assert!(
-        matches!(result, Err(ClientError::ShortResponse { .. })),
-        "expected ShortResponse, got {result:?}"
+        matches!(
+            result,
+            Err(ClientError::BadAnswer(Reason::WrongAnswer(
+                AnswerError::Count { .. }
+            )))
+        ),
+        "expected a wrong count, got {result:?}"
     );
     assert_eq!(
         client.session_reuse_verdict(),
@@ -2325,12 +2251,14 @@ async fn wrong_function_code_is_rejected() {
     assert!(
         matches!(
             result,
-            Err(ClientError::UnexpectedResponse {
-                expected: 0x03,
-                got: 0x04
-            })
+            Err(ClientError::BadAnswer(Reason::WrongAnswer(
+                AnswerError::Function {
+                    expected: 0x03,
+                    actual: 0x04
+                }
+            )))
         ),
-        "expected UnexpectedResponse, got {result:?}"
+        "expected a wrong function, got {result:?}"
     );
     assert_eq!(
         client.session_reuse_verdict(),
@@ -2360,8 +2288,13 @@ async fn short_register_response_is_error() {
 
     let result = client.read_holding_registers(UnitId(0xFF), 0, 10).await;
     assert!(
-        matches!(result, Err(ClientError::ShortResponse { .. })),
-        "expected ShortResponse, got {result:?}"
+        matches!(
+            result,
+            Err(ClientError::BadAnswer(Reason::WrongAnswer(
+                AnswerError::Count { .. }
+            )))
+        ),
+        "expected a wrong count, got {result:?}"
     );
 }
 
@@ -2400,8 +2333,13 @@ async fn short_discrete_input_response_is_error_not_panic() {
 
     let result = client.read_discrete_inputs(UnitId(0xFF), 0, 64).await;
     assert!(
-        matches!(result, Err(ClientError::ShortResponse { .. })),
-        "expected ShortResponse, got {result:?}"
+        matches!(
+            result,
+            Err(ClientError::BadAnswer(Reason::WrongAnswer(
+                AnswerError::Count { .. }
+            )))
+        ),
+        "expected a wrong count, got {result:?}"
     );
 }
 
@@ -2424,12 +2362,14 @@ async fn exception_with_mismatched_fc_is_rejected() {
     assert!(
         matches!(
             result,
-            Err(ClientError::UnexpectedResponse {
-                expected: 0x03,
-                got: 0x84
-            })
+            Err(ClientError::BadAnswer(Reason::WrongAnswer(
+                AnswerError::Function {
+                    expected: 0x03,
+                    actual: 0x84
+                }
+            )))
         ),
-        "expected UnexpectedResponse, got {result:?}"
+        "expected a wrong function, got {result:?}"
     );
 }
 
@@ -2591,8 +2531,13 @@ async fn short_input_register_response_is_error() {
 
     let result = client.read_input_registers(UnitId(0xFF), 0, 10).await;
     assert!(
-        matches!(result, Err(ClientError::ShortResponse { .. })),
-        "expected ShortResponse, got {result:?}"
+        matches!(
+            result,
+            Err(ClientError::BadAnswer(Reason::WrongAnswer(
+                AnswerError::Count { .. }
+            )))
+        ),
+        "expected a wrong count, got {result:?}"
     );
 }
 
@@ -2614,8 +2559,13 @@ async fn short_read_write_registers_response_is_error() {
         .read_write_multiple_registers(UnitId(0xFF), 0, 10, 0, &[0x0001])
         .await;
     assert!(
-        matches!(result, Err(ClientError::ShortResponse { .. })),
-        "expected ShortResponse, got {result:?}"
+        matches!(
+            result,
+            Err(ClientError::BadAnswer(Reason::WrongAnswer(
+                AnswerError::Count { .. }
+            )))
+        ),
+        "expected a wrong count, got {result:?}"
     );
 }
 
@@ -2634,8 +2584,13 @@ async fn short_raw_register_response_is_error() {
 
     let result = client.read_holding_registers_raw(UnitId(0xFF), 0, 10).await;
     assert!(
-        matches!(result, Err(ClientError::ShortResponse { .. })),
-        "expected ShortResponse, got {result:?}"
+        matches!(
+            result,
+            Err(ClientError::BadAnswer(Reason::WrongAnswer(
+                AnswerError::Count { .. }
+            )))
+        ),
+        "expected a wrong count, got {result:?}"
     );
 }
 
@@ -2704,10 +2659,9 @@ async fn typed_bit_reads_reject_nonzero_final_padding() {
 
 #[tokio::test]
 async fn raw_holding_register_response_keeps_the_owned_payload_slice() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
     let response_pdu = Bytes::from_static(&[0x03, 0x02, 0x12, 0x34]);
-    let expected_data_ptr = response_pdu[2..].as_ptr();
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut request = Box::pin(client.read_holding_registers_raw(UnitId(1), 0, 1));
@@ -2726,8 +2680,10 @@ async fn raw_holding_register_response_keeps_the_owned_payload_slice() {
         .unwrap();
 
     let raw = request.await.unwrap();
+    // The registers follow a header of 7 bytes, the function code and the byte count.
+    let received_at = controls.read_into.load(std::sync::atomic::Ordering::SeqCst);
     assert_eq!(raw, Bytes::from_static(&[0x12, 0x34]));
-    assert_eq!(raw.as_ptr(), expected_data_ptr);
+    assert_eq!(raw.as_ptr().addr(), received_at + 9);
 }
 
 #[tokio::test]
@@ -2761,16 +2717,19 @@ async fn typed_register_reads_reject_odd_payloads_before_materialization() {
     for result in results {
         assert!(matches!(
             result,
-            Err(ClientError::Codec(
-                rusty_modbus_codec::DecodeError::InvalidRegisterDataLength { length: 3 }
-            ))
+            Err(ClientError::BadAnswer(Reason::WrongAnswer(
+                AnswerError::Count {
+                    expected: 2,
+                    actual: 3
+                }
+            )))
         ));
     }
 }
 
 #[tokio::test]
 async fn response_shape_errors_are_not_retried() {
-    let (sink, stream, mut controls) = controlled_transport();
+    let (stream, mut controls) = controlled_transport();
     let config = ClientConfig {
         retry: RetryConfig {
             max_retries: 3,
@@ -2778,7 +2737,7 @@ async fn response_shape_errors_are_not_retried() {
         },
         ..default_config()
     };
-    let client = ModbusClient::from_transport(sink, stream, config);
+    let client = ModbusClient::from_stream(stream, config);
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut request = Box::pin(client.read_coils(UnitId(1), 0, 1));
@@ -2805,8 +2764,8 @@ async fn response_shape_errors_are_not_retried() {
 
 #[tokio::test]
 async fn rtu_typed_reads_use_shared_response_shape_validation() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_rtu_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_rtu_transport();
+    let client = ModbusClient::from_rtu_stream(stream, default_config());
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();
     let mut request = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
@@ -2825,8 +2784,8 @@ async fn rtu_typed_reads_use_shared_response_shape_validation() {
 
 #[tokio::test]
 async fn register_quantity_above_limit_is_rejected_before_transport() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
 
     assert_quantity_encode_error(client.read_holding_registers(UnitId(1), 0, 126).await, 126);
     assert_quantity_encode_error(
@@ -2848,8 +2807,8 @@ async fn register_quantity_above_limit_is_rejected_before_transport() {
 
 #[tokio::test]
 async fn read_write_registers_accepts_maximum_read_and_write_quantities() {
-    let (sink, stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_transport(sink, stream, default_config());
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, default_config());
     let write_values = vec![0x1234; 121];
 
     controls.outcome_tx.send(SendOutcome::Success).unwrap();

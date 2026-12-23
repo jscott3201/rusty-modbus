@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tomllib
@@ -26,6 +27,7 @@ class RepositoryData:
     pyproject: dict[str, Any]
     fuzz_manifest: dict[str, Any]
     locks: dict[str, dict[str, Any]]
+    publish_order: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,18 @@ def _workspace_manifests(
     return tuple(manifests)
 
 
+def _publish_order(root: Path) -> tuple[str, ...]:
+    path = root / ".github/workflows/publish.yml"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise CheckError(f"cannot read {path}: {error}") from error
+    loops = re.findall(r"for crate in ([^;]*); do", text)
+    if len(loops) != 1:
+        raise CheckError(f"{path} has {len(loops)} 'for crate in' loops; expected 1")
+    return tuple(loops[0].replace("\\", " ").split())
+
+
 def load_repository(root: Path = ROOT) -> RepositoryData:
     root_manifest = _load_toml(root / "Cargo.toml")
     return RepositoryData(
@@ -90,6 +104,7 @@ def load_repository(root: Path = ROOT) -> RepositoryData:
             ),
             "fuzz/Cargo.lock": _load_toml(root / "fuzz/Cargo.lock"),
         },
+        publish_order=_publish_order(root),
     )
 
 
@@ -189,6 +204,30 @@ def _lock_errors(
     for name in sorted(required_names - local_records.keys()):
         errors.append(f"{label}: missing local package record for {name}")
     return errors, len(local_records)
+
+
+def _publish_order_errors(
+    order: tuple[str, ...], packages: list[dict[str, Any]]
+) -> list[str]:
+    """A crate can only be published after every local crate it depends on."""
+    label = ".github/workflows/publish.yml"
+    publishable = {
+        package["name"]: package.get("dependencies") or []
+        for package in packages
+        if isinstance(package.get("name"), str) and package.get("publish") != []
+    }
+    errors = [f"{label}: {name} is listed twice" for name in order if order.count(name) > 1]
+    errors += [f"{label}: {name} is not published" for name in publishable.keys() - set(order)]
+    errors += [f"{label}: {name} is not publishable" for name in set(order) - publishable.keys()]
+    position = {name: index for index, name in enumerate(order)}
+    for name, dependencies in publishable.items():
+        for dependency in dependencies:
+            needed = dependency.get("name")
+            if dependency.get("kind") == "dev" or needed not in publishable:
+                continue
+            if name in position and position.get(needed, -1) > position[name]:
+                errors.append(f"{label}: {name} is published before its dependency {needed}")
+    return errors
 
 
 def validate(
@@ -303,6 +342,12 @@ def validate(
         errors.append(f"cargo metadata: workspace package {name} is missing")
     for name in sorted(metadata_names - workspace_names):
         errors.append(f"cargo metadata: unexpected workspace package {name}")
+
+    errors.extend(
+        _publish_order_errors(
+            data.publish_order, [item for item in metadata_packages if isinstance(item, dict)]
+        )
+    )
 
     edge_count = 0
     expected_requirement = f"^{candidate}"

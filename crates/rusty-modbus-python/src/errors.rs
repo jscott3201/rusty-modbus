@@ -80,7 +80,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// Convert a `ClientError` into the appropriate Python exception.
 pub fn client_error_to_pyerr(err: ClientError) -> PyErr {
     match err {
-        ClientError::Timeout => TimeoutError::new_err("request timed out"),
+        ClientError::Timeout | ClientError::NotSent => TimeoutError::new_err(err.to_string()),
         ClientError::Exception(exc) => {
             let code = exc.exception_code.code();
             let msg = format!(
@@ -91,68 +91,15 @@ pub fn client_error_to_pyerr(err: ClientError) -> PyErr {
             );
             ModbusExceptionError::new_err((msg, code))
         }
-        ClientError::Transport(e) => ConnectionError::new_err(format!("transport error: {e}")),
-        ClientError::NotConnected => ConnectionError::new_err("not connected"),
-        ClientError::ShuttingDown => ConnectionError::new_err("client is shutting down"),
-        ClientError::RetriesExhausted {
-            attempts,
-            last_error,
-        } => {
-            let msg = format!("retries exhausted after {attempts} attempts: {last_error}");
-            RetryError::new_err((msg, attempts))
+        ClientError::RetriesExhausted { attempts, .. } => {
+            RetryError::new_err((err.to_string(), attempts))
         }
-        ClientError::Codec(e) => ModbusError::new_err(format!("codec error: {e}")),
-        ClientError::Encode(e) => ModbusError::new_err(format!("request encode error: {e}")),
-        ClientError::BroadcastReadNotAllowed => {
-            ModbusError::new_err("read operations not allowed on broadcast unit ID")
-        }
-        ClientError::TransactionConflict(id) => {
-            ModbusError::new_err(format!("transaction conflict: {:?}", id))
-        }
-        ClientError::UnexpectedResponseUnitId { expected, got } => ModbusError::new_err(format!(
-            "unexpected response unit ID: expected 0x{expected:02X}, got 0x{got:02X}"
-        )),
-        ClientError::UnexpectedResponse { expected, got } => ModbusError::new_err(format!(
-            "unexpected response function code: expected 0x{expected:02X}, got 0x{got:02X}"
-        )),
-        ClientError::UnexpectedResponseEcho {
-            field,
-            expected,
-            got,
-        } => ModbusError::new_err(format!(
-            "unexpected response echo for {field}: expected 0x{expected:04X}, got 0x{got:04X}"
-        )),
-        ClientError::ShortResponse { expected, actual } => ModbusError::new_err(format!(
-            "short response: need {expected} data bytes for the request, got {actual}"
-        )),
-        ClientError::UnexpectedResponseLength {
-            function_code,
-            expected,
-            actual,
-        } => ModbusError::new_err(format!(
-            "unexpected response length for function 0x{function_code:02X}: expected {expected} data bytes, got {actual}"
-        )),
-        ClientError::UnexpectedResponsePadding {
-            function_code,
-            invalid_mask,
-            actual,
-        } => ModbusError::new_err(format!(
-            "unexpected response padding for function 0x{function_code:02X}: byte 0x{actual:02X} sets bits selected by 0x{invalid_mask:02X}"
-        )),
-        ClientError::UnexpectedFileRecordSubResponseCount { expected, actual } => {
-            ModbusError::new_err(format!(
-                "unexpected FC14 Read File Record response-group count: expected {expected}, got {actual}"
-            ))
-        }
-        ClientError::InvalidDeviceIdentificationContinuation {
-            previous_object_id,
-            next_object_id,
-        } => ModbusError::new_err(format!(
-            "invalid device identification continuation: next object ID 0x{next_object_id:02X} did not advance past 0x{previous_object_id:02X}"
-        )),
-        ClientError::DeviceIdentificationPaginationLimit { limit } => ModbusError::new_err(
-            format!("device identification pagination exceeded {limit} response pages"),
-        ),
+        ClientError::Closed { .. }
+        | ClientError::Connect(_)
+        | ClientError::NotConnected
+        | ClientError::SendFailed(_)
+        | ClientError::ShuttingDown { .. } => ConnectionError::new_err(err.to_string()),
+        _ => ModbusError::new_err(err.to_string()),
     }
 }
 

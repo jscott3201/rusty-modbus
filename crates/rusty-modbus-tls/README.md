@@ -8,6 +8,12 @@ records evidence for TLS transport, the authentication modes, and role parsing.
 These primitives do not by themselves provide a composed secured server or
 interoperability evidence.
 
+`TlsTransport::connect_stream` opens a connection for `ModbusClient::from_stream` of
+[`rusty-modbus-client`](../rusty-modbus-client/README.md). `TlsTransport::connect` returns two
+halves that send and receive frames. `TlsClientConfig::connect_timeout` limits the TCP connection
+and the TLS handshake together. `read_timeout` and `write_timeout` count for the two halves only,
+because the client has its own limits.
+
 `TlsServerAcceptor::new(&TlsServerConfig)` reuses the existing TLS 1.3 and
 512-byte fragment configuration. Its `accept(admitted_tcp_socket, read_timeout,
 write_timeout)` consumes a caller-owned socket, preserves socket options and
@@ -16,6 +22,10 @@ admission limits, handshake deadlines/cancellation and authorization. Cancelling
 the upgrade future closes its socket. Returned frame read/write timeouts are
 explicit; role parsing alone does not authorize requests or prove strict role
 extension validation.
+
+`TlsSink::close` sends the alert `close_notify` (RFC 8446, §6.1) and ends the stream. Call it
+before you drop the two halves. Without it the peer gets an error, because it cannot tell this
+from a connection that somebody cut off. The write timeout applies.
 
 `TlsServerListener` retains its previous API/default behavior: nodelay true,
 unbounded handshake wait, no frame I/O timeouts, and no built-in enforcement of

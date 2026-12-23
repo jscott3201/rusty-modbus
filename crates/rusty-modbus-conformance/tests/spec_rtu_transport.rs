@@ -5,309 +5,132 @@
 
 use std::time::Duration;
 
+use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient};
+use rusty_modbus_core::client::SubmitError;
+use rusty_modbus_rtu::RtuConfigError;
 use rusty_modbus_rtu::config::{
-    DataBits, Parity, RtuConfig, RtuSerialFormat, RtuTimingMode, StopBits, StrictRtuConfig,
+    Parity, ResolvedRtuConfig, RtuConfig, RtuSerialFormat, RtuTimingMode, StopBits,
 };
-use rusty_modbus_rtu::{RtuConfigError, RtuUnitIdRole};
+use rusty_modbus_types::UnitId;
 
-// ── RTU Config Defaults ────────────────────────────────────────────
+const TIMEOUT: Duration = Duration::from_secs(1);
 
-#[test]
-fn rtu_default_baud_rate() {
-    let config = RtuConfig::default();
-    assert_eq!(config.baud_rate, 9600);
+fn resolve(baud_rate: u32, format: RtuSerialFormat) -> ResolvedRtuConfig {
+    RtuConfig::new(baud_rate, format, TIMEOUT)
+        .unwrap()
+        .resolve()
 }
 
-#[test]
-fn rtu_default_data_bits() {
-    let config = RtuConfig::default();
-    assert_eq!(config.data_bits, DataBits::Eight);
-}
+// ── Character format (serial guide V1.02, §2.5.1) ──────────────────
 
 #[test]
-fn rtu_default_parity() {
-    let config = RtuConfig::default();
-    assert_eq!(config.parity, Parity::None);
-}
-
-#[test]
-fn rtu_default_stop_bits() {
-    let config = RtuConfig::default();
-    assert_eq!(config.stop_bits, StopBits::One);
-}
-
-#[test]
-fn legacy_rtu_default_timeout_and_timing_remain_compatible() {
-    let config = RtuConfig::default();
-
-    assert_eq!(config.response_timeout, Duration::from_secs(1));
-    assert_eq!(
-        config.intercharacter_timeout(),
-        Duration::from_nanos(1_718_750)
-    );
-    assert_eq!(config.interframe_delay(), Duration::from_nanos(4_010_417));
-}
-
-#[test]
-fn strict_rtu_default_resolves_to_19200_8e1() {
-    let config = StrictRtuConfig::default();
-    let resolved = config.resolve();
-
-    assert_eq!(config.baud_rate(), 19_200);
-    assert_eq!(config.serial_format(), RtuSerialFormat::EightEvenOne);
-    assert_eq!(config.response_timeout(), Duration::from_secs(1));
-    assert_eq!(resolved.data_bits(), DataBits::Eight);
-    assert_eq!(resolved.parity(), Parity::Even);
-    assert_eq!(resolved.stop_bits(), StopBits::One);
-    assert_eq!(resolved.timing_mode(), RtuTimingMode::CharacterCalculated);
-}
-
-#[test]
-fn strict_rtu_accepts_only_8e1_8o1_and_8n2_raw_formats() {
-    let cases = [
-        (Parity::Even, StopBits::One, RtuSerialFormat::EightEvenOne),
-        (Parity::Odd, StopBits::One, RtuSerialFormat::EightOddOne),
-        (Parity::None, StopBits::Two, RtuSerialFormat::EightNoneTwo),
-    ];
-    for (parity, stop_bits, format) in cases {
-        let raw = RtuConfig {
-            baud_rate: 9_600,
-            data_bits: DataBits::Eight,
-            parity,
-            stop_bits,
-            response_timeout: Duration::from_secs(1),
-        };
-        assert_eq!(
-            StrictRtuConfig::try_from(&raw).unwrap().serial_format(),
-            format
-        );
+fn each_format_has_its_parity_and_stop_bits() {
+    for (format, parity, stop_bits) in [
+        (RtuSerialFormat::EightEvenOne, Parity::Even, StopBits::One),
+        (RtuSerialFormat::EightOddOne, Parity::Odd, StopBits::One),
+        (RtuSerialFormat::EightNoneTwo, Parity::None, StopBits::Two),
+        (RtuSerialFormat::EightNoneOne, Parity::None, StopBits::One),
+    ] {
+        let resolved = resolve(19_200, format);
+        assert_eq!(resolved.parity(), parity);
+        assert_eq!(resolved.stop_bits(), stop_bits);
     }
+}
 
-    let invalid = [
-        (DataBits::Five, Parity::Even, StopBits::One),
-        (DataBits::Six, Parity::Even, StopBits::One),
-        (DataBits::Seven, Parity::Even, StopBits::One),
-        (DataBits::Eight, Parity::None, StopBits::One),
-        (DataBits::Eight, Parity::Even, StopBits::Two),
-        (DataBits::Eight, Parity::Odd, StopBits::Two),
-    ];
-    for (data_bits, parity, stop_bits) in invalid {
-        let raw = RtuConfig {
-            baud_rate: 9_600,
-            data_bits,
-            parity,
-            stop_bits,
-            response_timeout: Duration::from_secs(1),
-        };
-        assert!(matches!(
-            StrictRtuConfig::try_from(&raw),
-            Err(RtuConfigError::InvalidSerialFormat { .. })
-        ));
-    }
-
-    let zero_baud = RtuConfig {
-        baud_rate: 0,
-        data_bits: DataBits::Eight,
-        parity: Parity::Even,
-        stop_bits: StopBits::One,
-        response_timeout: Duration::from_secs(1),
-    };
+#[test]
+fn a_baud_rate_of_zero_is_refused() {
     assert_eq!(
-        StrictRtuConfig::try_from(&zero_baud),
+        RtuConfig::new(0, RtuSerialFormat::EightEvenOne, TIMEOUT),
         Err(RtuConfigError::ZeroBaudRate)
     );
 }
 
-#[test]
-fn strict_rtu_timing_uses_exact_ceiling_and_high_speed_recommendation() {
-    let at_9600 =
-        StrictRtuConfig::new(9_600, RtuSerialFormat::EightEvenOne, Duration::from_secs(1))
-            .unwrap()
-            .resolve();
-    assert_eq!(at_9600.character_time(), Duration::from_nanos(1_145_834));
-    assert_eq!(at_9600.t1_5(), Duration::from_nanos(1_718_750));
-    assert_eq!(at_9600.t3_5(), Duration::from_nanos(4_010_417));
+// ── Unit identifiers (serial guide V1.02, §2.2) ────────────────────
 
-    let irregular =
-        StrictRtuConfig::new(12_345, RtuSerialFormat::EightOddOne, Duration::from_secs(1))
-            .unwrap()
-            .resolve();
-    assert_eq!(irregular.character_time(), Duration::from_nanos(891_050));
-    assert_eq!(irregular.t1_5(), Duration::from_nanos(1_336_574));
-    assert_eq!(irregular.t3_5(), Duration::from_nanos(3_118_672));
+#[tokio::test]
+async fn a_request_can_go_to_units_0_to_247() {
+    let (stream, _device) = tokio::io::duplex(1024);
+    let line = RtuConfig::new(19_200, RtuSerialFormat::EightEvenOne, TIMEOUT).unwrap();
+    let client = ModbusClient::from_serial_port(stream, &line, ClientConfig::default());
 
-    let high_speed = StrictRtuConfig::new(
-        19_201,
-        RtuSerialFormat::EightNoneTwo,
-        Duration::from_secs(1),
-    )
-    .unwrap()
-    .resolve();
-    assert_eq!(high_speed.t1_5(), Duration::from_micros(750));
-    assert_eq!(high_speed.t3_5(), Duration::from_micros(1_750));
-    assert_eq!(
-        high_speed.timing_mode(),
-        RtuTimingMode::FixedHighSpeedRecommendation
-    );
-
-    let maximum = StrictRtuConfig::new(
-        u32::MAX,
-        RtuSerialFormat::EightEvenOne,
-        Duration::from_secs(1),
-    )
-    .unwrap()
-    .resolve();
-    assert_eq!(maximum.character_time(), Duration::from_nanos(3));
-}
-
-#[test]
-fn strict_rtu_unit_id_roles_enforce_serial_address_classes() {
-    for unit_id in [0, 1, 247] {
-        assert_eq!(RtuUnitIdRole::ClientDestination.validate(unit_id), Ok(()));
+    client.write_single_register(UnitId(0), 0, 1).await.unwrap();
+    for unit_id in [1, 247] {
+        let mut request = Box::pin(client.write_single_register(UnitId(unit_id), 0, 1));
+        assert!(futures_util::poll!(&mut request).is_pending());
     }
     for unit_id in [248, 255] {
-        assert!(RtuUnitIdRole::ClientDestination.validate(unit_id).is_err());
-    }
-
-    for unit_id in [1, 247] {
-        assert_eq!(RtuUnitIdRole::ResponderSource.validate(unit_id), Ok(()));
-    }
-    for unit_id in [0, 248, 255] {
-        assert!(RtuUnitIdRole::ResponderSource.validate(unit_id).is_err());
+        let refused = client.write_single_register(UnitId(unit_id), 0, 1).await;
+        assert!(matches!(
+            refused,
+            Err(ClientError::Refused(SubmitError::UnitId(refused))) if refused == unit_id
+        ));
     }
 }
 
-// ── Interframe Delay Calculation ───────────────────────────────────
+// ── t1.5 and t3.5 (serial guide V1.02, §2.5.1.1) ───────────────────
 
 #[test]
-fn interframe_delay_9600_baud() {
-    // At 9600 baud: 3.5 × 11 / 9600 ≈ 4.01 ms
-    // The compatibility method assumes 11 bits despite its raw 8N1 default.
-    let config = RtuConfig::default(); // 9600 baud
-    let delay = config.interframe_delay();
-    let us = delay.as_micros();
-    // Should be approximately 4010 µs
-    assert!((3900..=4100).contains(&us), "9600 baud delay: {us} µs");
+fn timers_through_19200_baud_follow_the_character_time() {
+    // 1.5 and 3.5 characters of 11 bits, and of 10 for 8N1, rounded up.
+    for (baud_rate, format, t1_5, t3_5) in [
+        (9_600, RtuSerialFormat::EightEvenOne, 1_718_750, 4_010_417),
+        (9_600, RtuSerialFormat::EightNoneOne, 1_562_500, 3_645_834),
+        (19_200, RtuSerialFormat::EightOddOne, 859_375, 2_005_209),
+    ] {
+        let resolved = resolve(baud_rate, format);
+        assert_eq!(resolved.t1_5(), Duration::from_nanos(t1_5));
+        assert_eq!(resolved.t3_5(), Duration::from_nanos(t3_5));
+        assert_eq!(resolved.timing_mode(), RtuTimingMode::CharacterCalculated);
+    }
 }
 
 #[test]
-fn interframe_delay_19200_baud_still_calculated() {
-    // At 19200: 3.5 × 11 / 19200 ≈ 2.005 ms — still uses formula
-    let config = RtuConfig {
-        baud_rate: 19200,
-        ..RtuConfig::default()
-    };
-    let delay = config.interframe_delay();
-    let us = delay.as_micros();
-    assert!((1900..=2100).contains(&us), "19200 baud delay: {us} µs");
-}
-
-#[test]
-fn interframe_delay_above_19200_fixed_1750us() {
-    // The serial-line guide recommends fixed 1.75 ms above 19200 baud.
-    for baud in [38400, 57600, 115200, 230400] {
-        let config = RtuConfig {
-            baud_rate: baud,
-            ..RtuConfig::default()
-        };
+fn timers_above_19200_baud_are_fixed() {
+    for baud_rate in [19_201, 38_400, 57_600, 115_200, 230_400] {
+        let resolved = resolve(baud_rate, RtuSerialFormat::EightEvenOne);
+        assert_eq!(resolved.t1_5(), Duration::from_micros(750));
+        assert_eq!(resolved.t3_5(), Duration::from_micros(1_750));
         assert_eq!(
-            config.interframe_delay(),
-            Duration::from_micros(1750),
-            "baud {baud} should use fixed 1750 µs"
+            resolved.timing_mode(),
+            RtuTimingMode::FixedHighSpeedRecommendation
         );
     }
-}
-
-#[test]
-fn interframe_delay_boundary_19200_uses_formula() {
-    // Exactly 19200 should still use the calculated formula, not fixed
-    let config = RtuConfig {
-        baud_rate: 19200,
-        ..RtuConfig::default()
-    };
-    let delay = config.interframe_delay();
-    // Should NOT be exactly 1750 µs (that's the fixed value)
-    assert_ne!(delay, Duration::from_micros(1750));
-}
-
-#[test]
-fn interframe_delay_19201_uses_fixed() {
-    // Just above threshold — should use fixed
-    let config = RtuConfig {
-        baud_rate: 19201,
-        ..RtuConfig::default()
-    };
-    assert_eq!(config.interframe_delay(), Duration::from_micros(1750));
-}
-
-// ── Inter-character Timeout Calculation ───────────────────────────
-
-#[test]
-fn intercharacter_timeout_9600_baud() {
-    // At 9600 baud: 1.5 × 11 / 9600 ≈ 1.719 ms.
-    let config = RtuConfig::default();
-    let timeout = config.intercharacter_timeout();
-    let us = timeout.as_micros();
-    assert!((1700..=1730).contains(&us), "9600 baud timeout: {us} µs");
-}
-
-#[test]
-fn intercharacter_timeout_19200_baud_still_calculated() {
-    // At 19200: 1.5 × 11 / 19200 ≈ 859 µs — still uses formula.
-    let config = RtuConfig {
-        baud_rate: 19200,
-        ..RtuConfig::default()
-    };
-    let timeout = config.intercharacter_timeout();
-    let us = timeout.as_micros();
-    assert!((840..=880).contains(&us), "19200 baud timeout: {us} µs");
-}
-
-#[test]
-fn intercharacter_timeout_above_19200_fixed_750us() {
-    // The serial-line guide recommends fixed 750 µs above 19200 baud.
-    for baud in [38400, 57600, 115200, 230400] {
-        let config = RtuConfig {
-            baud_rate: baud,
-            ..RtuConfig::default()
-        };
-        assert_eq!(
-            config.intercharacter_timeout(),
-            Duration::from_micros(750),
-            "baud {baud} should use fixed 750 µs"
-        );
-    }
-}
-
-#[test]
-fn intercharacter_timeout_boundary_19200_uses_formula() {
-    let config = RtuConfig {
-        baud_rate: 19200,
-        ..RtuConfig::default()
-    };
-
-    assert_ne!(config.intercharacter_timeout(), Duration::from_micros(750));
-}
-
-#[test]
-fn intercharacter_timeout_19201_uses_fixed() {
-    let config = RtuConfig {
-        baud_rate: 19201,
-        ..RtuConfig::default()
-    };
-
-    assert_eq!(config.intercharacter_timeout(), Duration::from_micros(750));
 }
 
 // ── RTU-over-TCP Integration ──────────────────────────────────────
 
+#[test]
+fn the_quiet_time_is_never_shorter_than_t3_5() {
+    let config =
+        |baud_rate| RtuConfig::new(baud_rate, RtuSerialFormat::EightEvenOne, TIMEOUT).unwrap();
+    let default = config(19_200);
+    assert_eq!(default.quiet_time(), Duration::from_millis(200));
+    assert_eq!(default.turnaround_time(), Duration::from_millis(100));
+
+    let t3_5 = default.resolve().t3_5();
+    let shortest = default.with_quiet_time(t3_5).unwrap();
+    assert_eq!(shortest.quiet_time(), t3_5);
+    assert_eq!(shortest.resolve().quiet_time(), t3_5);
+    let quiet_time = t3_5 - Duration::from_nanos(1);
+    assert_eq!(
+        default.with_quiet_time(quiet_time),
+        Err(RtuConfigError::QuietTimeTooShort { quiet_time, t3_5 })
+    );
+
+    // At 110 baud, t3.5 alone is longer than the usual default.
+    let slow = config(110);
+    assert!(slow.resolve().t3_5() > default.quiet_time());
+    assert_eq!(slow.quiet_time(), slow.resolve().t3_5());
+
+    let turnaround = default.with_turnaround_time(Duration::ZERO).resolve();
+    assert_eq!(turnaround.turnaround_time(), Duration::ZERO);
+    assert_eq!(turnaround.quiet_time(), default.quiet_time());
+}
+
 #[tokio::test]
 async fn rtu_over_tcp_round_trip() {
-    use bytes::Bytes;
     use futures_util::{SinkExt, StreamExt};
-    use rusty_modbus_frame::frame::{Frame, FrameHeader};
-    use rusty_modbus_frame::rtu_tcp::RtuOverTcpCodec;
-    use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
+    use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
     use tokio::net::TcpListener;
     use tokio_util::codec::Framed;
 
@@ -317,28 +140,117 @@ async fn rtu_over_tcp_round_trip() {
     // Server echoes one frame
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut framed = Framed::new(stream, RtuOverTcpCodec);
-        if let Some(Ok(frame)) = framed.next().await {
-            let _ = framed.send(frame).await;
-        }
+        let mut framed = Framed::new(stream, RtuOverTcpCodec::new(RtuOverTcpDirection::Request));
+        let frame = framed.next().await.unwrap().unwrap();
+        assert_eq!(frame.unit_id(), 0x01);
+        assert_eq!(&frame.pdu[..], &[0x06, 0x00, 0x6B, 0x00, 0x03]);
+        framed.send(frame).await.unwrap();
     });
 
-    let config = rusty_modbus_tcp::config::TcpConfig::default();
-    let (mut sink, mut stream) =
-        rusty_modbus_rtu::rtu_tcp::RtuOverTcpTransport::connect(addr, config)
+    let client = ModbusClient::connect_rtu_over_tcp(addr, ClientConfig::default())
+        .await
+        .unwrap();
+    // The answer to FC06 is an echo of the request.
+    client
+        .write_single_register(UnitId(0x01), 0x6B, 3)
+        .await
+        .unwrap();
+    server.await.unwrap();
+}
+
+/// The connection closes after a timeout, so no retry can go out. That must not look like a
+/// fault of the network.
+#[tokio::test]
+async fn a_read_from_a_dead_device_over_tcp_is_a_timeout_with_retries_too() {
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let device = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut received = Vec::new();
+        stream.read_to_end(&mut received).await.unwrap();
+        received.len()
+    });
+
+    let config = ClientConfig {
+        timeout: Duration::from_millis(50),
+        ..ClientConfig::default()
+    };
+    assert!(config.retry.max_retries > 0);
+    let client = ModbusClient::connect_rtu_over_tcp(addr, config)
+        .await
+        .unwrap();
+
+    let error = client
+        .read_holding_registers(UnitId(1), 0, 1)
+        .await
+        .unwrap_err();
+    let ClientError::RetriesExhausted { last_error, .. } = error else {
+        panic!("{error:?}");
+    };
+    assert!(matches!(*last_error, ClientError::Timeout));
+    assert_eq!(device.await.unwrap(), 8, "one request was sent");
+}
+
+/// RTU-over-TCP has no request number, so a request whose answer did not come in time
+/// is the last one on its connection.
+#[tokio::test]
+async fn a_late_answer_over_tcp_is_not_the_answer_to_the_next_request() {
+    use rusty_modbus_core::crc::crc16;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::time::timeout;
+
+    let short = Duration::from_millis(50);
+    // The time for the answer ends, or the caller gives up before that.
+    for (client_timeout, caller_gives_up) in [(short, false), (TIMEOUT, true)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let device = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 8];
+            stream.read_exact(&mut request).await.unwrap();
+            let sees_another = stream.read_exact(&mut request).await.is_ok();
+            if sees_another {
+                let mut late = vec![1, 0x03, 2, 0, 99];
+                let crc = crc16(&late);
+                late.extend_from_slice(&crc.to_le_bytes());
+                stream.write_all(&late).await.unwrap();
+            }
+            sees_another
+        });
+
+        let mut config = ClientConfig {
+            timeout: client_timeout,
+            ..ClientConfig::default()
+        };
+        config.retry.max_retries = 0;
+        let client = ModbusClient::connect_rtu_over_tcp(addr, config)
             .await
             .unwrap();
 
-    // Send FC03 request as RTU frame
-    let frame = Frame {
-        header: FrameHeader::Rtu { unit_id: 0x01 },
-        pdu: Bytes::from_static(&[0x03, 0x00, 0x6B, 0x00, 0x03]),
-    };
-    sink.send(frame).await.unwrap();
+        let first = client.read_holding_registers(UnitId(1), 0, 1);
+        if caller_gives_up {
+            assert!(timeout(short, first).await.is_err());
+        } else {
+            let error = first.await.unwrap_err();
+            assert!(matches!(error, ClientError::Timeout), "{error:?}");
+        }
 
-    let resp = stream.recv().await.unwrap();
-    assert_eq!(resp.unit_id(), 0x01);
-    assert_eq!(&resp.pdu[..], &[0x03, 0x00, 0x6B, 0x00, 0x03]);
-
-    server.await.unwrap();
+        let error = client
+            .read_holding_registers(UnitId(1), 7, 1)
+            .await
+            .unwrap_err();
+        assert!(!error.sending_began(), "{error:?}");
+        assert!(!client.is_connected());
+        // The device sees the end while the client still exists.
+        let sees_another = timeout(TIMEOUT, device).await;
+        assert!(!sees_another.expect("the connection is open").unwrap());
+        assert!(matches!(
+            client.read_holding_registers(UnitId(1), 7, 1).await,
+            Err(ClientError::NotConnected)
+        ));
+    }
 }

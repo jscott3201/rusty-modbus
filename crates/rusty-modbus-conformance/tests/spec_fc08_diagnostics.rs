@@ -56,3 +56,11 @@ fn odd_response_data_length_is_malformed() {
         DecodeError::InvalidDiagnosticDataLength { length: 1 }
     );
 }
+
+#[test]
+fn unknown_response_sub_function_is_malformed() {
+    assert_eq!(
+        decode_response(&[0x08, 0x00, 0x05, 0x00, 0x00]).unwrap_err(),
+        DecodeError::UnknownDiagnosticSubFunction(0x0005)
+    );
+}

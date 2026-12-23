@@ -1,6 +1,5 @@
 //! Server admission and shutdown lifecycle regressions.
 
-use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,13 +8,15 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_server::{
-    DataStore, InMemoryStore, ModbusServer, ServerConfig, ServerConfigError, ServerError,
-    ShutdownOutcome, StoreConfig,
+    AsyncStore, BitTable, Bits, BitsMut, InMemoryStore, ModbusServer, RegisterTable, Registers,
+    RegistersMut, ServerConfig, ServerConfigError, ServerError, ShutdownOutcome, StoreConfig,
 };
 use rusty_modbus_tcp::config::TcpConfig;
 use rusty_modbus_tcp::transport::{TransportConnect, TransportSink, TransportStream};
 use rusty_modbus_tcp::{TcpRecvStream, TcpSink, TcpTransport, TransportError};
-use rusty_modbus_types::{ExceptionCode, MbapHeader, UnitId};
+use rusty_modbus_types::{ExceptionCode, MbapHeader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::{Barrier, Notify};
 
 #[derive(Debug, Clone, Copy)]
@@ -67,91 +68,55 @@ impl Drop for CallbackGuard<'_> {
     }
 }
 
-impl DataStore for GateStore {
-    fn read_coils(
+impl AsyncStore for GateStore {
+    async fn read_bits(
         &self,
+        table: BitTable,
         address: u16,
-        quantity: u16,
-        buf: &mut [bool],
-    ) -> impl Future<Output = Result<usize, ExceptionCode>> + Send {
-        self.inner.read_coils(address, quantity, buf)
+        values: BitsMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        self.inner.read_bits(table, address, values).await
     }
 
-    fn write_coil(
+    async fn read_registers(
         &self,
+        table: RegisterTable,
         address: u16,
-        value: bool,
-    ) -> impl Future<Output = Result<(), ExceptionCode>> + Send {
-        self.inner.write_coil(address, value)
-    }
-
-    fn write_coils(
-        &self,
-        address: u16,
-        values: &[bool],
-    ) -> impl Future<Output = Result<(), ExceptionCode>> + Send {
-        self.inner.write_coils(address, values)
-    }
-
-    fn read_discrete_inputs(
-        &self,
-        address: u16,
-        quantity: u16,
-        buf: &mut [bool],
-    ) -> impl Future<Output = Result<usize, ExceptionCode>> + Send {
-        self.inner.read_discrete_inputs(address, quantity, buf)
-    }
-
-    async fn read_holding_registers(
-        &self,
-        _address: u16,
-        quantity: u16,
-        buf: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
+        mut values: RegistersMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        if table == RegisterTable::Input {
+            return self.inner.read_registers(table, address, values).await;
+        }
         self.callback_active.store(true, Ordering::SeqCst);
         let _guard = CallbackGuard(&self.callback_active);
         self.entered.notify_one();
         match self.behavior {
             ReadBehavior::Block => {
                 self.release.notified().await;
-                buf[0] = 0x1234;
-                Ok(usize::from(quantity.min(1)))
+                values.set(0, 0x1234);
+                Ok(())
             }
             ReadBehavior::Error => Err(ExceptionCode::IllegalDataAddress),
             ReadBehavior::Panic => panic!("intentional data store panic"),
         }
     }
 
-    fn write_register(
-        &self,
-        address: u16,
-        value: u16,
-    ) -> impl Future<Output = Result<(), ExceptionCode>> + Send {
-        self.inner.write_register(address, value)
+    async fn write_bits(&self, address: u16, values: Bits<'_>) -> Result<(), ExceptionCode> {
+        self.inner.write_bits(address, values).await
     }
 
-    fn write_registers(
+    async fn write_registers(
         &self,
         address: u16,
-        values: &[u16],
-    ) -> impl Future<Output = Result<(), ExceptionCode>> + Send {
-        self.inner.write_registers(address, values)
-    }
-
-    fn read_input_registers(
-        &self,
-        address: u16,
-        quantity: u16,
-        buf: &mut [u16],
-    ) -> impl Future<Output = Result<usize, ExceptionCode>> + Send {
-        self.inner.read_input_registers(address, quantity, buf)
+        values: Registers<'_>,
+    ) -> Result<(), ExceptionCode> {
+        self.inner.write_registers(address, values).await
     }
 }
 
 fn server_config(shutdown_timeout: Duration) -> ServerConfig {
     ServerConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
-        unit_id: UnitId(1),
         shutdown_timeout,
         ..ServerConfig::default()
     }
@@ -195,7 +160,7 @@ async fn assert_exact_rebind(addr: SocketAddr) {
 }
 
 #[tokio::test]
-async fn invalid_config_is_rejected_before_bind_and_large_transaction_limit_is_accepted() {
+async fn invalid_config_is_rejected_before_bind() {
     let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let occupied_addr = occupied.local_addr().unwrap();
     let store = Arc::new(InMemoryStore::new(StoreConfig::default()));
@@ -213,15 +178,6 @@ async fn invalid_config_is_rejected_before_bind_and_large_transaction_limit_is_a
     ));
 
     config.max_connections = 1;
-    config.max_transactions = 0;
-    assert!(matches!(
-        ModbusServer::start(config.clone(), Arc::clone(&store)).await,
-        Err(ServerError::InvalidConfig(
-            ServerConfigError::ZeroMaxTransactions
-        ))
-    ));
-
-    config.max_transactions = 1;
     config.shutdown_timeout = Duration::ZERO;
     assert!(matches!(
         ModbusServer::start(config, Arc::clone(&store)).await,
@@ -231,15 +187,9 @@ async fn invalid_config_is_rejected_before_bind_and_large_transaction_limit_is_a
     ));
     drop(occupied);
 
-    let server = ModbusServer::start(
-        ServerConfig {
-            max_transactions: 17,
-            ..server_config(Duration::from_secs(1))
-        },
-        store,
-    )
-    .await
-    .unwrap();
+    let server = ModbusServer::start(server_config(Duration::from_secs(1)), store)
+        .await
+        .unwrap();
     assert_eq!(server.stop().await, ShutdownOutcome::Drained);
 }
 
@@ -272,7 +222,86 @@ async fn idle_connection_exits_and_clean_stop_releases_exact_address() {
 }
 
 #[tokio::test]
+async fn a_slow_store_on_one_connection_does_not_hold_up_another() {
+    let store = Arc::new(GateStore::new(ReadBehavior::Block));
+    let server = ModbusServer::start(server_config(Duration::from_secs(1)), Arc::clone(&store))
+        .await
+        .unwrap();
+    let (mut slow_sink, mut slow_stream) = connect(server.local_addr()).await;
+    slow_sink.send(read_request(1)).await.unwrap();
+    store.wait_until_entered().await;
+
+    // This one reads an input register, for which the store does not wait.
+    let (mut sink, mut stream) = connect(server.local_addr()).await;
+    let request = Frame {
+        pdu: Bytes::from_static(&[0x04, 0x00, 0x00, 0x00, 0x01]),
+        ..read_request(2)
+    };
+    sink.send(request).await.unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(2), stream.recv()).await;
+    assert_eq!(answer.unwrap().unwrap().pdu[..], [0x04, 2, 0, 0]);
+    assert!(store.callback_active());
+
+    store.release();
+    assert_eq!(
+        slow_stream.recv().await.unwrap().pdu[..],
+        [0x03, 2, 0x12, 0x34]
+    );
+}
+
+#[tokio::test]
 async fn admitted_request_drains_but_buffered_next_frame_is_rejected() {
+    stop_with_a_second_request(false).await;
+}
+
+/// The server has not read the second frame yet when it closes the connection. The client
+/// must see the end of the connection and not a reset, which could overtake the answer.
+#[tokio::test]
+async fn admitted_request_drains_but_unread_next_frame_is_rejected() {
+    stop_with_a_second_request(true).await;
+}
+
+/// A client that never stops sending must not hold up the stop until its time limit.
+#[tokio::test]
+async fn a_client_that_keeps_sending_does_not_delay_the_stop() {
+    let store = Arc::new(InMemoryStore::new(StoreConfig::default()));
+    let server = ModbusServer::start(server_config(Duration::from_secs(5)), store)
+        .await
+        .unwrap();
+    let (mut sink, mut stream) = connect(server.local_addr()).await;
+    let sender = tokio::spawn(async move { while sink.send(read_request(1)).await.is_ok() {} });
+    let first = stream.recv().await;
+    assert!(first.is_ok(), "{first:?}");
+    let receiver = tokio::spawn(async move { while stream.recv().await.is_ok() {} });
+
+    assert_eq!(server.stop().await, ShutdownOutcome::Drained);
+    sender.await.unwrap();
+    receiver.await.unwrap();
+}
+
+/// The client ends its side while its request runs, and goes on to read.
+#[tokio::test]
+async fn a_client_that_has_ended_its_side_still_gets_its_answer() {
+    let store = Arc::new(GateStore::new(ReadBehavior::Block));
+    let server = ModbusServer::start(server_config(Duration::from_secs(1)), Arc::clone(&store))
+        .await
+        .unwrap();
+    let mut client = TcpStream::connect(server.local_addr()).await.unwrap();
+    let request = [0, 1, 0, 0, 0, 6, 1, 3, 0, 0, 0, 1];
+    client.write_all(&request).await.unwrap();
+    store.wait_until_entered().await;
+    client.shutdown().await.unwrap();
+    store.release();
+
+    let mut received = Vec::new();
+    client.read_to_end(&mut received).await.unwrap();
+    assert_eq!(received, [0, 1, 0, 0, 0, 5, 1, 3, 2, 0x12, 0x34]);
+    wait_until(|| server.metrics().active_connections == 0).await;
+}
+
+/// Stops a server that has started on one of two requests. If `unread`, the second one
+/// arrives after that.
+async fn stop_with_a_second_request(unread: bool) {
     let store = Arc::new(GateStore::new(ReadBehavior::Block));
     let server = Arc::new(
         ModbusServer::start(server_config(Duration::from_secs(1)), Arc::clone(&store))
@@ -282,8 +311,13 @@ async fn admitted_request_drains_but_buffered_next_frame_is_rejected() {
     let addr = server.local_addr();
     let (mut sink, mut stream) = connect(addr).await;
     sink.send(read_request(1)).await.unwrap();
-    sink.send(read_request(2)).await.unwrap();
-    store.wait_until_entered().await;
+    if unread {
+        store.wait_until_entered().await;
+        sink.send(read_request(2)).await.unwrap();
+    } else {
+        sink.send(read_request(2)).await.unwrap();
+        store.wait_until_entered().await;
+    }
     assert_eq!(server.metrics().active_requests, 1);
 
     let stop_server = Arc::clone(&server);
@@ -297,10 +331,8 @@ async fn admitted_request_drains_but_buffered_next_frame_is_rejected() {
         panic!("expected MBAP response");
     };
     assert_eq!(header.transaction_id.get(), 1);
-    assert!(matches!(
-        stream.recv().await,
-        Err(TransportError::Disconnected)
-    ));
+    let end = stream.recv().await;
+    assert!(matches!(end, Err(TransportError::Disconnected)), "{end:?}");
     assert_eq!(stop.await.unwrap(), ShutdownOutcome::Drained);
     assert_eq!(server.metrics().active_requests, 0);
     assert_eq!(server.metrics().active_connections, 0);

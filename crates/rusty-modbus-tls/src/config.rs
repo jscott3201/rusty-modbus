@@ -25,7 +25,7 @@ pub struct TlsClientConfig {
     ///   (the address passed to [`TlsTransport::connect`](crate::TlsTransport::connect)),
     ///   which must appear as an IP SAN in the server certificate.
     pub server_name: Option<String>,
-    /// Connection timeout. Default: 5s.
+    /// The time that the TCP connection and the TLS handshake may take together. Default: 5s.
     pub connect_timeout: Duration,
     /// Read timeout. Default: 30s.
     pub read_timeout: Option<Duration>,

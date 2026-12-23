@@ -6,13 +6,8 @@ use std::env;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use bytes::Bytes;
-use rusty_modbus::frame::Frame;
-use rusty_modbus::frame::frame::FrameHeader;
-use rusty_modbus::tcp::TransportSink;
-use rusty_modbus::tcp::TransportStream;
+use rusty_modbus::client::{ClientConfig, ModbusClient};
 use rusty_modbus::tls::{TlsClientConfig, TlsTransport};
-use rusty_modbus::types::MbapHeader;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -34,24 +29,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // `Some("hostname".into())` to verify a DNS-SAN cert by name instead.
         server_name: None,
         connect_timeout: Duration::from_secs(5),
-        read_timeout: Some(Duration::from_secs(5)),
-        write_timeout: Some(Duration::from_secs(5)),
+        ..TlsClientConfig::default()
     };
 
-    let (mut sink, mut stream) = TlsTransport::connect(addr, &config).await?;
+    let stream = TlsTransport::connect_stream(addr, &config).await?;
     println!("TLS 1.3 connection established to {addr}");
 
-    // ReadHoldingRegisters: FC 0x03, addr=0, qty=5.
-    let pdu = Bytes::from_static(&[0x03, 0x00, 0x00, 0x00, 0x05]);
-    let header = MbapHeader::new(1, 0xFF, 5);
-    let frame = Frame {
-        header: FrameHeader::Mbap(header),
-        pdu,
-    };
-    sink.send(frame).await?;
+    let client = ModbusClient::from_stream(stream, ClientConfig::default());
+    let values = client
+        .read_holding_registers(client.unit_id(), 0, 5)
+        .await?;
+    println!("Holding registers 0 to 4: {values:?}");
 
-    let response = stream.recv().await?;
-    println!("Response: {} bytes", response.pdu.len());
-
+    client.shutdown().await;
     Ok(())
 }

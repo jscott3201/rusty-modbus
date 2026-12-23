@@ -1,25 +1,21 @@
-//! RTU serial codec for Modbus framing.
+//! RTU frames as [`Frame`] values.
 //!
-//! Frame boundaries on serial are determined by inter-character silence
-//! (3.5 character times), which is handled by the transport layer.
-//! This codec validates the CRC-16 and extracts the PDU from a complete frame.
+//! An RTU client goes by the expected length: [`decode_response`] finds the end of an
+//! answer with the pending request. [`RtuCodec`] is for a buffer that is known to hold
+//! one whole frame.
 
-use bytes::{BufMut, BytesMut};
-use rusty_modbus_types::{MAX_PDU_SIZE, MAX_RTU_ADU_SIZE};
+use bytes::BytesMut;
+use rusty_modbus_core::crc::crc16;
+use rusty_modbus_core::rtu::{self, AduError, PendingRequest};
+use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN};
 use tokio_util::codec::{Decoder, Encoder};
 
-use crate::crc::{crc16, verify_crc};
 use crate::error::FrameError;
 use crate::frame::{Frame, FrameHeader};
 
-/// Minimum RTU frame size: `unit_id`(1) + FC(1) + CRC(2).
-const MIN_RTU_FRAME: usize = 4;
-const MIN_PDU_LENGTH: usize = 1;
-
-/// RTU codec for serial Modbus framing.
+/// RTU codec for a buffer that holds one whole frame.
 ///
-/// Frame boundaries are determined by inter-character silence (handled by the
-/// transport layer). This codec validates CRC and extracts the PDU.
+/// It checks the CRC and extracts the PDU, and does not look for the end of the frame.
 #[derive(Debug, Default)]
 pub struct RtuCodec;
 
@@ -28,39 +24,11 @@ impl Decoder for RtuCodec {
     type Error = FrameError;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
-        // Need at least unit_id + FC + CRC_lo + CRC_hi.
-        if src.len() < MIN_RTU_FRAME {
-            return Ok(None);
+        match rtu::check_frame(src) {
+            Ok(_) => Ok(Some(split_frame(src, src.len()))),
+            Err(AduError::TooShort { .. }) => Ok(None),
+            Err(error) => Err(error.into()),
         }
-        if src.len() > MAX_RTU_ADU_SIZE {
-            return Err(FrameError::PduLengthOverflow {
-                length: src.len() - 3,
-                maximum: MAX_PDU_SIZE,
-            });
-        }
-
-        // For serial transport the entire frame is in the buffer (the transport
-        // delivers complete frames after silence detection). Validate CRC over
-        // the whole buffer.
-        if !verify_crc(src) {
-            let data_end = src.len() - 2;
-            let expected = crc16(&src[..data_end]);
-            let actual = u16::from_le_bytes([src[data_end], src[data_end + 1]]);
-            return Err(FrameError::CrcMismatch { expected, actual });
-        }
-
-        let unit_id = src[0];
-
-        // Consume the entire buffer and freeze into a Bytes handle.
-        let adu = src.split_to(src.len()).freeze();
-
-        // PDU is everything between the unit_id byte and the trailing 2-byte CRC.
-        let pdu = adu.slice(1..adu.len() - 2);
-
-        Ok(Some(Frame {
-            header: FrameHeader::Rtu { unit_id },
-            pdu,
-        }))
     }
 }
 
@@ -68,46 +36,81 @@ impl Encoder<Frame> for RtuCodec {
     type Error = FrameError;
 
     fn encode(&mut self, item: Frame, dst: &mut BytesMut) -> Result<(), Self::Error> {
-        let unit_id = match item.header {
-            FrameHeader::Rtu { unit_id } => unit_id,
-            FrameHeader::Mbap(h) => h.unit_id,
-        };
-        validate_outgoing_pdu(item.pdu.len())?;
-
-        // Reserve space: unit_id(1) + PDU + CRC(2).
-        dst.reserve(1 + item.pdu.len() + 2);
-
-        dst.put_u8(unit_id);
-        dst.put_slice(&item.pdu);
-
-        // CRC-16 is computed over [unit_id, pdu...].
-        // Build a temporary slice from what we just wrote.
-        let crc_start = dst.len() - 1 - item.pdu.len();
-        let crc = crc16(&dst[crc_start..]);
-        dst.put_u16_le(crc);
-
-        Ok(())
+        append_frame(&item, dst)
     }
 }
 
-fn validate_outgoing_pdu(pdu_len: usize) -> Result<(), FrameError> {
-    if pdu_len < MIN_PDU_LENGTH {
-        return Err(FrameError::InvalidPduLength {
-            length: pdu_len,
-            minimum: MIN_PDU_LENGTH,
-        });
+/// Takes the first response off the start of `src`, or returns `None` if more bytes
+/// are needed.
+///
+/// The length comes from the function code, the counts and the `pending` request, as
+/// [`response_length`](rtu::response_length) has it. The CRC is checked once, at that
+/// length. The frame can be from another unit than the request went to.
+///
+/// # Errors
+///
+/// Returns [`FrameError`] when no length can be found or the CRC is wrong. The end of
+/// the frame is then unknown, and `src` is as it was.
+pub fn decode_response(
+    src: &mut BytesMut,
+    pending: Option<&PendingRequest<'_>>,
+) -> Result<Option<Frame>, FrameError> {
+    let length = rtu::response_length(src, pending)?;
+    take_frame(src, length)
+}
+
+/// Takes a frame of `length` bytes off the start of `src`, once they are there.
+pub(crate) fn take_frame(
+    src: &mut BytesMut,
+    length: Option<usize>,
+) -> Result<Option<Frame>, FrameError> {
+    let Some(adu_len) = length.filter(|&length| length <= src.len()) else {
+        return Ok(None);
+    };
+    rtu::check_frame(&src[..adu_len])?;
+    Ok(Some(split_frame(src, adu_len)))
+}
+
+/// Take a checked ADU off the start of `src` and slice the PDU out of it, with no copy.
+fn split_frame(src: &mut BytesMut, adu_len: usize) -> Frame {
+    let unit_id = src[0];
+    let adu = src.split_to(adu_len).freeze();
+    Frame {
+        header: FrameHeader::Rtu { unit_id },
+        pdu: adu.slice(1..adu_len - RTU_CRC_LEN),
     }
-    if pdu_len > MAX_PDU_SIZE {
+}
+
+/// Encodes `frame` with its CRC at the end of `dst`, which an error leaves as it was.
+///
+/// # Errors
+///
+/// Returns [`FrameError`] when the PDU is empty or has more than 253 bytes.
+pub fn append_frame(frame: &Frame, dst: &mut BytesMut) -> Result<(), FrameError> {
+    let length = frame.pdu.len();
+    if length == 0 {
+        return Err(FrameError::InvalidPduLength { length, minimum: 1 });
+    }
+    if length > MAX_PDU_SIZE {
         return Err(FrameError::PduLengthOverflow {
-            length: pdu_len,
+            length,
             maximum: MAX_PDU_SIZE,
         });
     }
+
+    let start = dst.len();
+    dst.reserve(1 + length + RTU_CRC_LEN);
+    dst.extend_from_slice(&[frame.unit_id()]);
+    dst.extend_from_slice(&frame.pdu);
+    let crc = crc16(&dst[start..]);
+    dst.extend_from_slice(&crc.to_le_bytes());
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use rusty_modbus_types::MAX_RTU_ADU_SIZE;
+
     use super::*;
 
     /// Build a valid RTU frame: [`unit_id`, pdu..., `crc_lo`, `crc_hi`].
@@ -172,6 +175,46 @@ mod tests {
     }
 
     #[test]
+    fn encode_appends_and_an_error_leaves_the_buffer_as_it_was() {
+        let frame = |pdu: &[u8]| Frame {
+            header: FrameHeader::Rtu { unit_id: 1 },
+            pdu: bytes::Bytes::copy_from_slice(pdu),
+        };
+        let mut dst = BytesMut::from(&[0xAA, 0xBB][..]);
+        RtuCodec.encode(frame(&[3, 0, 0, 0, 1]), &mut dst).unwrap();
+        assert_eq!(dst[..2], [0xAA, 0xBB]);
+        assert_eq!(dst[2..], make_rtu_frame(1, &[3, 0, 0, 0, 1]));
+
+        let before = dst.clone();
+        for pdu in [&[][..], &[3; MAX_PDU_SIZE + 1]] {
+            assert!(RtuCodec.encode(frame(pdu), &mut dst).is_err());
+            assert_eq!(dst, before);
+        }
+    }
+
+    #[test]
+    fn encode_has_the_rules_of_the_core() {
+        for pdu_len in 0..=MAX_PDU_SIZE + 2 {
+            let pdu = vec![0x41; pdu_len];
+            let frame = Frame {
+                header: FrameHeader::Rtu { unit_id: 0x11 },
+                pdu: bytes::Bytes::from(pdu.clone()),
+            };
+            let mut appended = BytesMut::new();
+            let mut buffer = [0; MAX_RTU_ADU_SIZE + 2];
+
+            let result = append_frame(&frame, &mut appended);
+            match rtu::encode(0x11, &pdu, &mut buffer) {
+                Ok(len) => {
+                    result.unwrap();
+                    assert_eq!(appended, buffer[..len]);
+                }
+                Err(_) => assert!(result.is_err(), "{pdu_len} bytes"),
+            }
+        }
+    }
+
+    #[test]
     fn encode_rejects_empty_pdu() {
         let frame = Frame {
             header: FrameHeader::Rtu { unit_id: 0x01 },
@@ -207,5 +250,41 @@ mod tests {
 
         let err = codec.decode(&mut buf).unwrap_err();
         assert!(matches!(err, FrameError::PduLengthOverflow { .. }));
+    }
+
+    #[test]
+    fn a_response_can_need_its_request() {
+        let pdu = &[0x08, 0, 0, 1, 2, 3];
+        let request = PendingRequest::new(1, pdu);
+        let mut echo = make_rtu_frame(1, pdu);
+
+        let mut src = BytesMut::from(&echo[..]);
+        assert!(matches!(
+            decode_response(&mut src, None),
+            Err(FrameError::IndeterminateRtuFrameLength {
+                function_code: 0x08
+            })
+        ));
+        assert_eq!(src[..], echo, "an error leaves the bytes");
+
+        let mut part = src.split_to(8);
+        assert!(
+            decode_response(&mut part, Some(&request))
+                .unwrap()
+                .is_none()
+        );
+        part.unsplit(src);
+        part.extend_from_slice(&[0xFF]);
+        let frame = decode_response(&mut part, Some(&request)).unwrap().unwrap();
+        assert_eq!((frame.unit_id(), &frame.pdu[..]), (1, &pdu[..]));
+        assert_eq!(part[..], [0xFF]);
+
+        echo[8] ^= 1;
+        let mut src = BytesMut::from(&echo[..]);
+        assert!(matches!(
+            decode_response(&mut src, Some(&request)),
+            Err(FrameError::CrcMismatch { .. })
+        ));
+        assert_eq!(src[..], echo, "an error leaves the bytes");
     }
 }

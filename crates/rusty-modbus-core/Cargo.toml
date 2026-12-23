@@ -1,0 +1,17 @@
+[package]
+name = "rusty-modbus-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Modbus framing, RTU timing, client and server cores without I/O (no_std)"
+readme = "README.md"
+
+[dependencies]
+rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.3.0", default-features = false }
+rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.3.0", default-features = false }
+zerocopy = "0.8"

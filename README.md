@@ -10,17 +10,23 @@ and a diagnostic CLI.
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 > [!WARNING]
-> **The RTU client and the gateway are not ready for live equipment.** Use them
-> on a test bench only.
->
-> - After a timeout, an RTU client can return the late answer as the result of
->   the next request. This affects serial and RTU-over-TCP.
-> - A serial response that arrives in pieces or with a bad CRC ends the client's
->   connection.
-> - The gateway opens a connection for each request, so requests can overlap on
->   one RTU line.
->
-> Modbus TCP matches each response to its request and does not have these faults.
+> **The gateway is not ready for live equipment.** Use it on a test bench only. It
+> opens a connection for each request, so requests can overlap on one RTU line.
+
+Four limits remain for an RTU client:
+
+- The serial client has been tested on simulated lines only, and not yet on real RS-485
+  hardware.
+- RTU has no request number. After a timeout, the client sends nothing on a serial line
+  until it has been quiet for a set time, 200 ms by default. An answer that comes even
+  later can still be taken for the answer to the next request. The response timeout and the
+  quiet time together have to cover your slowest device.
+- After a fault, a new client does not know that an old answer can still come. An
+  RTU-over-TCP bridge can pass one from its serial side to the new connection, and a serial
+  port that is opened again can receive one. The first request can take it for its own. Wait
+  at least as long as your slowest device takes to answer before you open a new client.
+- Some serial adapters return the bytes that the client sends. The answer to many writes
+  is a copy of the request, so such a write looks answered even if no device is there.
 
 ## Conformance scope
 
@@ -38,15 +44,16 @@ state or imply Modbus Organization conformance testing or certification.
 ## Features
 
 - **Transport components** — Modbus/TCP, a physical serial RTU client, an RTU-over-TCP extension, and TLS 1.3 primitives with mutual authentication enabled by default
-- **Pipelined async client** — 16-slot transaction ring with background reader task
-- **Pluggable server** — async `DataStore` trait for custom register backends
+- **One async client** — up to 16 requests at a time on Modbus/TCP and TLS, and the same type for serial lines and RTU over TCP
+- **Pluggable server** — async `AsyncStore` trait for your own data, and several units behind one address
 - **TCP-to-RTU-over-TCP gateway** — request routing and frame translation; no physical serial gateway
 - **Connection pooling** — two-pool architecture with idle eviction and reconnect backoff
-- **YAML simulator** — runnable static TCP device maps with fail-loud configuration validation and parseable readiness output
+- **Simulator** — a TCP device with several units that can be silent, slow, refuse requests, change their word order or restart, from a test or from a JSON file
 - **CLI tool** — read/write/server/shell/dashboard/discover commands with JSON output
 - **Python bindings** — CPython 3.14/3.14t wheels with typed async/sync clients and server stores
 - **Conformance evidence** — 70 requirement rows and the live Rust conformance-test inventory in the [profile ledger](docs/conformance/ledger.md)
-- **`no_std` foundation** — types and codec crates work without allocator
+- **Typed register values** — integers, floats, text and bits in every word and byte order, with scaling, plausible ranges and "not available" markers
+- **`no_std` foundation** — the types, codec, registers and core crates work without allocator
 - **Unsafe-code policy** — workspace library crates use `#![forbid(unsafe_code)]`
 - **Zero clippy warnings**, fast `dev` CI and broader release-gate CI
 
@@ -54,7 +61,7 @@ state or imply Modbus Organization conformance testing or certification.
 
 ```toml
 [dependencies]
-rusty-modbus = "0.2"
+rusty-modbus = "0.3"
 tokio = { version = "1", features = ["full"] }
 ```
 
@@ -85,28 +92,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The `rusty-modbus` facade crate enables the `tcp` client feature by default.
-Enable `server`, `rtu`, `tls`, `pool`, `gateway`, or `full` when those modules
-are needed.
+Enable `server`, `rtu`, `tls`, `pool`, `gateway`, `registers`, or `full` when
+those modules are needed.
 
 ## Simulator
 
-The `rusty-modbus-sim` package installs a separate executable for validated
-static device configurations:
+`rusty-modbus-sim` is a Modbus/TCP device to test clients against. It has one or more
+units, and each of them can misbehave while a test runs: no answer, a late one, an
+exception, another word order, or a restart. As a library it also connects in memory, for
+tests that pause the clock. As a program it reads one JSON file:
 
 ```bash
-cargo run -p rusty-modbus-sim -- crates/rusty-modbus-sim/examples/basic.yaml
+cargo run -p rusty-modbus-sim -- crates/rusty-modbus-sim/examples/faults.json
 
 # After publication to crates.io
 cargo install rusty-modbus-sim
-rusty-modbus-sim device.yaml
+rusty-modbus-sim device.json
 ```
 
-Successful bind writes
-`RUSTY_MODBUS_SIM_READY address=<SocketAddr> unit_id=<u8>` to stdout. Dynamic
-update modes, fault entries, unknown fields, invalid block ranges, and
-overlapping blocks are rejected before bind. The
-[simulator README](crates/rusty-modbus-sim/README.md) defines the YAML and
-process-output contracts.
+When it listens, it writes `RUSTY_MODBUS_SIM_READY address=<SocketAddr> units=<ids>` to
+stdout. A file with an unknown field or with faults that contradict each other is refused
+before that. The [simulator README](crates/rusty-modbus-sim/README.md) has the controls, the
+configuration and the output.
 
 ## Python Quick Start
 
@@ -228,15 +235,17 @@ scripts/bench-suite.sh all
 crates/
   rusty-modbus-types/       Enums, newtypes, constants (no_std, zerocopy)
   rusty-modbus-codec/       Sans-IO encode/decode (no_std)
-  rusty-modbus-frame/       Tokio codecs, CRC-16, owned Bytes types
+  rusty-modbus-registers/   Typed values from registers and bits, and back (no_std)
+  rusty-modbus-core/        Framing, RTU timing, client and server cores without I/O (no_std)
+  rusty-modbus-frame/       Tokio codecs
   rusty-modbus-tcp/         Transport traits + TCP implementation
-  rusty-modbus-rtu/         Serial + RTU-over-TCP transport
+  rusty-modbus-rtu/         Settings of an RTU line, and serial ports
   rusty-modbus-tls/         TLS 1.3 transport (rustls + ring)
   rusty-modbus-pool/        Two-pool connection pooling
-  rusty-modbus-client/      Pipelined async client
-  rusty-modbus-server/      Pluggable DataStore server
+  rusty-modbus-client/      Async client for TCP, TLS, serial lines and RTU over TCP
+  rusty-modbus-server/      Server on TCP and TLS, with your own data behind it
   rusty-modbus-gateway/     TCP <-> RTU-over-TCP bridge
-  rusty-modbus-sim/         YAML simulator library, executable, and device profiles
+  rusty-modbus-sim/         Simulated device with units that misbehave, library and program
   rusty-modbus-cli/         CLI binary (read/write/server/shell/dashboard/discover)
   rusty-modbus/             Facade crate with feature flags
   rusty-modbus-conformance/ Requirement-oriented test suite
@@ -251,19 +260,22 @@ The `rusty-modbus` facade crate re-exports subcrates behind feature flags:
 | Feature   | Default | Pulls In |
 |-----------|---------|----------|
 | `tcp`     | yes     | `rusty-modbus-tcp`, `rusty-modbus-client` |
-| `rtu`     | no      | `rusty-modbus-rtu` |
+| `rtu`     | no      | `rusty-modbus-rtu`, `rusty-modbus-client` |
+| `rtu-serial` | no   | `rtu` + serial ports |
 | `rtu-tcp` | no      | alias for `rtu` |
 | `tls`     | no      | `rusty-modbus-tls` (rustls + ring) |
 | `server`  | no      | `rusty-modbus-server` |
 | `gateway` | no      | `rusty-modbus-gateway` + `rtu` |
 | `pool`    | no      | `rusty-modbus-pool` |
+| `registers` | no    | `rusty-modbus-registers` |
 | `full`    | no      | all of the above |
+| `serde`   | no      | `serde` for `rusty-modbus-types` and, if enabled, `rusty-modbus-registers`; not part of `full` |
 
 ## Function-code capability inventory
 
 The client exposes **14** typed function codes. The server dispatches all 19
-standard codes: the built-in `InMemoryStore` serves **17**, and the `DataStore`
-trait exposes hooks for the remaining two.
+standard codes: the built-in `InMemoryStore` serves **17**, and the `AsyncStore`
+trait has methods for the remaining two.
 
 | Function Code | Name | Client | Server |
 |---------------|------|--------|--------|
@@ -287,11 +299,11 @@ trait exposes hooks for the remaining two.
 | 0x18 | Read FIFO Queue | yes | yes |
 | 0x2B/0x0E | Read Device Identification (MEI) | yes | yes |
 
-† Dispatched to a `DataStore` method; the built-in `InMemoryStore` returns
+† Dispatched to an `AsyncStore` method; the built-in `InMemoryStore` returns
 `IllegalFunction`. Implement the trait method to serve device-specific counters.
 
 The serial-line diagnostics codes (0x07/0x08/0x0B/0x0C/0x11) are accepted over
-Modbus/TCP through `DataStore` methods. Their defaults return `IllegalFunction`;
+Modbus/TCP through `AsyncStore` methods. Their defaults return `IllegalFunction`;
 override them for device-specific behavior. This table is an API inventory, not
 a blanket conformance claim.
 

@@ -45,8 +45,14 @@ pub struct Address(pub u16);
 pub struct Quantity(pub u16);
 
 /// The four primary Modbus data tables from Spec V1.1b3 §4.3.
+///
+/// `serde` writes the names of ADR 0011, such as `holding_register`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum DataTable {
     /// Single-bit, read-only. Provided by I/O system.
     DiscreteInput,

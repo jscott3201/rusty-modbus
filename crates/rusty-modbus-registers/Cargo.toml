@@ -1,0 +1,31 @@
+[package]
+name = "rusty-modbus-registers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Typed values from Modbus registers and bits, and back (no_std)"
+readme = "README.md"
+
+[dependencies]
+rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.3.0", default-features = false }
+serde = { version = "1", optional = true, default-features = false, features = ["derive"] }
+
+[features]
+default = []
+serde = ["dep:serde", "rusty-modbus-types/serde"]
+
+[dev-dependencies]
+proptest = { version = "1.11.0", default-features = false, features = ["std"] }
+ron = "0.12"
+# Turns `serde` on for the tests of a plain `cargo test --workspace`, as CI runs it.
+rusty-modbus-registers = { path = ".", features = ["serde"] }
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
+serde_json = "1"
+
+[package.metadata.docs.rs]
+all-features = true

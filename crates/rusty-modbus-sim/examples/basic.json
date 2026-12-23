@@ -1,0 +1,20 @@
+{
+  "listen_addr": "127.0.0.1:0",
+  "device": 1,
+  "units": [
+    {
+      "id": 1,
+      "vendor_name": "Example",
+      "product_code": "BASIC",
+      "revision": "1.0",
+      "registers": {
+        "holding": [
+          { "note": "setpoint, and three that are free", "address": 0, "count": 4, "initial": [4660] }
+        ],
+        "coils": [
+          { "address": 0, "count": 4, "initial": [true] }
+        ]
+      }
+    }
+  ]
+}

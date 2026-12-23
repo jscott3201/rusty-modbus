@@ -82,6 +82,7 @@ impl ClientConfig {
             max_in_flight: self.max_in_flight,
             retry,
             shutdown_timeout: Duration::from_secs_f64(self.shutdown_timeout_secs),
+            ..rusty_modbus_client::ClientConfig::default()
         }
     }
 }
@@ -120,7 +121,6 @@ impl RetryConfig {
         rusty_modbus_client::RetryConfig {
             max_retries: self.max_retries,
             retry_delay: Duration::from_millis(self.retry_delay_ms),
-            ..rusty_modbus_client::RetryConfig::default()
         }
     }
 }

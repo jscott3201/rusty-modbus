@@ -1,6 +1,7 @@
 # ADR 0010: Bounded sequential identity-only TLS serving foundation
 
-Status: accepted
+Status: accepted. Amended by [ADR 0013](0013-server-core.md): the store trait is now
+`AsyncStore`, a server can have several units, and `max_transactions` is gone.
 
 ## Owner decision and scope
 

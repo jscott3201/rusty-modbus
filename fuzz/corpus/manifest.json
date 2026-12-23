@@ -5,7 +5,9 @@
     "mbap_stream",
     "rtu_assembler",
     "rtu_frame",
-    "rtu_tcp_stream"
+    "rtu_tcp_stream",
+    "server_request",
+    "client_input"
   ],
   "entries": [
     {
@@ -130,8 +132,8 @@
         "RTU-004"
       ],
       "class": "boundary",
-      "source": "Exact t3.5 byte boundary followed by the obsolete prior deadline token.",
-      "contract": "The byte closes the valid candidate, starts another, and makes the old callback harmlessly stale.",
+      "source": "Exact t3.5 byte boundary followed by a timer set for the prior deadline.",
+      "contract": "The byte closes the valid candidate and starts another, which the old timer does not end.",
       "sha256": "b3aea1b750585bbca87be0a0165b3e7388ca02a094509440219839d6c5104f9e"
     },
     {
@@ -208,7 +210,7 @@
       ],
       "class": "valid",
       "source": "Two CRC-unambiguous RTU examples concatenated for the extension stream.",
-      "contract": "Coalesced data emits both current first-valid-CRC frames with bounded calls.",
+      "contract": "Coalesced data emits both response frames with bounded calls.",
       "sha256": "2c21f0b5936c775fd33ebaf845ba30cded12d039f2e20e6a8c8a65ff0131570a"
     },
     {
@@ -219,7 +221,7 @@
       ],
       "class": "valid",
       "source": "CRC-unambiguous FC03 response split across varying append widths.",
-      "contract": "Fragmentation does not change the decoded frame for an unambiguous CRC boundary.",
+      "contract": "Fragmentation does not change the decoded response frame.",
       "sha256": "60c10cffb976cba564ff51d87081b35cceafd6927ad759fd07011d26717f4281"
     },
     {
@@ -240,8 +242,8 @@
         "EXT-003"
       ],
       "class": "regression",
-      "source": "Exact first-valid-CRC-prefix regression from spec_parser_resilience.rs.",
-      "contract": "Compatibility framing emits the four-byte valid prefix; strict request and response decoders do not fall back to compatibility scanning.",
+      "source": "Seven bytes whose first four have a valid CRC, from the removed CRC-scanning mode.",
+      "contract": "The valid prefix is not taken for a frame: the length rules ask for more bytes in both directions.",
       "sha256": "1cdbe3982ced4b41f3dc1ec5c7b4abb5fc6c985a831b8ae0141e12643e163f98"
     },
     {
@@ -265,6 +267,251 @@
       "source": "The exact-maximum CRC-miss regression with one additional byte.",
       "contract": "A CRC miss beyond 256 bytes returns an expected framing error without decoder reuse.",
       "sha256": "8869dc0a6d9c5641bc6c68948b2399d618a0a4802d4e41783779152590c9f10b"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-001__server_request__oversize.bin",
+      "requirement_ids": [
+        "APP-001"
+      ],
+      "class": "boundary",
+      "source": "Derived from the MAX_PDU_SIZE boundary in rusty-modbus-types.",
+      "contract": "A 254-byte PDU is answered with 03 and never reaches the store.",
+      "sha256": "18fed2ed8cb01596563f2fa25c05fbb1478164ecd9c6504256ced2242d75e41e"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-003__server_request__last-address.bin",
+      "requirement_ids": [
+        "APP-003"
+      ],
+      "class": "boundary",
+      "source": "MODBUS Application Protocol V1.1b3 FC03 request shape at the end of the address space.",
+      "contract": "A range past address 0xFFFF is answered with 02 and never reaches the store.",
+      "sha256": "af8d77269812965ad20131c545dcbd520672bd103f73dae5694b288faa532d4e"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-004_APP-011__server_request__fc01-2000.bin",
+      "requirement_ids": [
+        "APP-004",
+        "APP-011"
+      ],
+      "class": "boundary",
+      "source": "MODBUS Application Protocol V1.1b3 FC01 quantity limit.",
+      "contract": "The largest read ends at the last address and fills 250 bytes.",
+      "sha256": "952e8cf0cc9cac66a5f343cd49694d5d2d3c37d8a8ea0a8c6f1a9d0134933cf6"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-008_APP-019__server_request__fc17-limits.bin",
+      "requirement_ids": [
+        "APP-008",
+        "APP-019"
+      ],
+      "class": "boundary",
+      "source": "MODBUS Application Protocol V1.1b3 FC17 quantity limits.",
+      "contract": "Both limits pass, and registers that the store leaves out are sent as zero.",
+      "sha256": "f0d5a47cd335b8c0c8a071eb1e2ad6381f9c8ee0d89bbc559df5ba5cd37a2196"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-009__server_request__fifo-32.bin",
+      "requirement_ids": [
+        "APP-009"
+      ],
+      "class": "boundary",
+      "source": "MODBUS Application Protocol V1.1b3 FC18 queue limit.",
+      "contract": "A store that has 32 registers in its queue is answered with 03.",
+      "sha256": "4ac1bf81b253891bd90269ad9611887074b47c415a072dc30ea8304f3c7f6ede"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-016__server_request__server-id-length.bin",
+      "requirement_ids": [
+        "APP-016"
+      ],
+      "class": "malformed",
+      "source": "Derived from the 251 bytes that an FC11 answer has room for.",
+      "contract": "A store that returns 252 bytes is answered with 04.",
+      "sha256": "d1e2b1fa1d411f7161bcf366ff55852acc39db4c0c7ead3aa00e68a13010cd40"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-020__server_request__file-read-groups.bin",
+      "requirement_ids": [
+        "APP-020"
+      ],
+      "class": "valid",
+      "source": "MODBUS Application Protocol V1.1b3 FC14 example request.",
+      "contract": "Both groups are read into one answer.",
+      "sha256": "1383c52d5c8f877b565fbc617fddec2d4ff5c402146760d30489f4347716865a"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-020__server_request__file-write-failure.bin",
+      "requirement_ids": [
+        "APP-020"
+      ],
+      "class": "valid",
+      "source": "MODBUS Application Protocol V1.1b3 FC15 request shape with two groups.",
+      "contract": "The second group fails, and the answer is the exception code of the store.",
+      "sha256": "cc881761ce52458135be53b7ab0742eac6e8add1db9dca4af388ec9f2cfdf395"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-021__server_request__device-id-more.bin",
+      "requirement_ids": [
+        "APP-021"
+      ],
+      "class": "valid",
+      "source": "MODBUS Application Protocol V1.1b3 regular device identification request.",
+      "contract": "The objects need two answers, so the first one names the next object.",
+      "sha256": "7f98f313f7272ab8eeb5b4bcdac5aacf03818c23c41b37ebae89382d2f97c651"
+    },
+    {
+      "target": "server_request",
+      "path": "server_request/APP-022__server_request__broadcast-fc10.bin",
+      "requirement_ids": [
+        "APP-022"
+      ],
+      "class": "valid",
+      "source": "MODBUS Application Protocol V1.1b3 FC10 example request.",
+      "contract": "A broadcast write runs and is not answered.",
+      "sha256": "c6309c43569c72e1979e421f5c7ab762abdd9737f7e184db453a431ee7464435"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/APP-011__client_input__unused-bits.bin",
+      "requirement_ids": [
+        "APP-011"
+      ],
+      "class": "malformed",
+      "source": "An answer to a read of three bits that sets a fourth one, in strict mode.",
+      "contract": "The request fails, and the connection goes on.",
+      "sha256": "9b1ca530d374724f78343dbd8d25d6127e9760b5703dd04f40f396d26e397c86"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/APP-016__client_input__busy-and-sent-again.bin",
+      "requirement_ids": [
+        "APP-016"
+      ],
+      "class": "valid",
+      "source": "Exception 0x06 to a read and to a write, and then the answers to their second attempts.",
+      "contract": "The answers belong to the new transaction numbers, and each request has one result.",
+      "sha256": "b8e4ed53ec0aa17a7c54328006eba9f06ab8b5ffa4e36e0f03251cea20f795ca"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/APP-016__client_input__exception-without-a-code.bin",
+      "requirement_ids": [
+        "APP-016"
+      ],
+      "class": "regression",
+      "source": "An exception to a custom function that has only its function code, on Modbus/TCP.",
+      "contract": "The exception is no answer, and the request fails.",
+      "sha256": "2412718a5f49848401467505b5f7849e74ff3f533253c800f7cdcb775acc7178"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/APP-016__client_input__timed-exception-with-more-than-a-code.bin",
+      "requirement_ids": [
+        "APP-016"
+      ],
+      "class": "regression",
+      "source": "An exception 0x06 to a custom function with two bytes after the code, from the timed assembler.",
+      "contract": "The frame counts as a wrong answer and not as busy.",
+      "sha256": "69d4301da40adce0fcd5f159d4f5e311a19026a1b9d169795a6cbbfa708f8a30"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/EXT-002__client_input__two-answers.bin",
+      "requirement_ids": [
+        "EXT-002"
+      ],
+      "class": "boundary",
+      "source": "The same answer twice in one group of bytes on RTU over TCP.",
+      "contract": "The first one is the answer, and the second one closes the connection.",
+      "sha256": "bcf148479943bb336e0ed8d049d049ff5062a145e3977afeaed418f0a4c5eff6"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/RTU-008__client_input__answer-after-another-unit.bin",
+      "requirement_ids": [
+        "RTU-008"
+      ],
+      "class": "valid",
+      "source": "A frame from another unit and then the answer, one byte at a time on a serial line.",
+      "contract": "The frame is passed over, and the answer reaches the request.",
+      "sha256": "e318cbda87c27b4782c496b122d935b8f79eb6fc48f886aae92a8a15c0a9b42a"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/RTU-008__client_input__stated-length.bin",
+      "requirement_ids": [
+        "RTU-008"
+      ],
+      "class": "valid",
+      "source": "An answer to a custom function whose length the caller states.",
+      "contract": "The count in the frame gives its end, however the bytes are split.",
+      "sha256": "3d3ef7384ef7dae9bec0e12acb83ca915ce102290407a3cb15fdbc1bf3925333"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/RTU-008__client_input__timed-answer-of-another-length.bin",
+      "requirement_ids": [
+        "RTU-008"
+      ],
+      "class": "regression",
+      "source": "An answer to a custom function with fewer bytes than its count says, from the timed assembler.",
+      "contract": "The answer does not have the length that the caller states, and the request fails.",
+      "sha256": "d2b06f1955db3cb8458eb3644d3cb2d5472a614115a0d8b94e096e8b8ef7c2c5"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/RTU-009__client_input__damaged-answer.bin",
+      "requirement_ids": [
+        "RTU-009"
+      ],
+      "class": "malformed",
+      "source": "An answer with a wrong CRC, and then the right one.",
+      "contract": "The first one ends the request, and the second one is dropped.",
+      "sha256": "2f403358ff82392ccae9cfc4bd290a17267b240b4160047b01d35649bbbf0c19"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/TCP-002__client_input__header-after-an-answer.bin",
+      "requirement_ids": [
+        "TCP-002"
+      ],
+      "class": "malformed",
+      "source": "A good answer, and then a header whose protocol identifier is not 0.",
+      "contract": "The first request is answered, and the header ends all others and closes the connection.",
+      "sha256": "ac8841e14b3aca4d50545b9d0e12e72a801d71d2633c6a7f16307f5abbc7c579"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/TCP-004_TCP-006__client_input__answers-out-of-order.bin",
+      "requirement_ids": [
+        "TCP-004",
+        "TCP-006"
+      ],
+      "class": "valid",
+      "source": "Answers to four pipelined requests in another order, the first one twice, in groups of seven bytes.",
+      "contract": "Each request gets its own answer once, and the second copy is dropped and counted.",
+      "sha256": "6e2757580232c3d4bd2be713d2f40ced4f221bbf368405c0bc741b1fc0d342ba"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/TCP-007__client_input__answers-that-do-not-fit.bin",
+      "requirement_ids": [
+        "TCP-007"
+      ],
+      "class": "malformed",
+      "source": "Answers with a known transaction number and another unit, function or count.",
+      "contract": "Each one fails its request only, and the connection goes on.",
+      "sha256": "96764dfdd58c27a2b6cfa0190ccf3cb19d90b59159119f364da7599ba304667f"
     }
   ]
 }

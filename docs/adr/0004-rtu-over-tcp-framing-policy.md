@@ -1,6 +1,6 @@
 # ADR 0004: RTU-over-TCP framing is an explicit bounded extension policy
 
-Status: accepted
+Status: accepted, amended by [ADR 0012](0012-protocol-cores-and-rtu-frame-end.md)
 
 ## Decision
 

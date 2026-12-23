@@ -11,8 +11,8 @@ on:
       - 'scripts/test-fuzz.py'
       - 'deny.toml'
       - 'crates/rusty-modbus-codec/**'
+      - 'crates/rusty-modbus-core/**'
       - 'crates/rusty-modbus-frame/**'
-      - 'crates/rusty-modbus-rtu/**'
       - 'crates/rusty-modbus-types/**'
       - 'docs/conformance/**'
   schedule:
@@ -90,6 +90,8 @@ jobs:
           cargo +"$FUZZ_NIGHTLY" fuzz build --fuzz-dir fuzz --target-dir fuzz/target --features assembler rtu_assembler
           cargo +"$FUZZ_NIGHTLY" fuzz build --fuzz-dir fuzz --target-dir fuzz/target --features frame rtu_frame
           cargo +"$FUZZ_NIGHTLY" fuzz build --fuzz-dir fuzz --target-dir fuzz/target --features frame rtu_tcp_stream
+          cargo +"$FUZZ_NIGHTLY" fuzz build --fuzz-dir fuzz --target-dir fuzz/target --features server server_request
+          cargo +"$FUZZ_NIGHTLY" fuzz build --fuzz-dir fuzz --target-dir fuzz/target --features client client_input
       - name: Replay explicit retained files
         run: python3 scripts/fuzz.py replay
       - name: Verify lockfiles are unchanged
@@ -122,6 +124,12 @@ jobs:
           - target: rtu_tcp_stream
             seed_offset: 3005
             feature: frame
+          - target: server_request
+            seed_offset: 3006
+            feature: server
+          - target: client_input
+            seed_offset: 3007
+            feature: client
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master

@@ -1,156 +1,100 @@
 //! Client error types.
 
-use rusty_modbus_codec::response::ExceptionResponse;
-use rusty_modbus_codec::{DecodeError, EncodeError};
-use rusty_modbus_tcp::TransportError;
-use rusty_modbus_types::TransactionId;
+use std::io;
 
-/// Errors that can occur during client operations.
+use rusty_modbus_codec::EncodeError;
+use rusty_modbus_codec::response::ExceptionResponse;
+use rusty_modbus_core::client::{CloseReason, Reason, SubmitError};
+use rusty_modbus_tcp::TransportError;
+
+/// Why a request, or a new connection, failed.
+///
+/// [`sending_began`](Self::sending_began) says whether a write can have reached the device, or
+/// can still do so.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ClientError {
-    /// One request attempt reached its deadline.
+    /// No answer came in time, or sending took too long.
     ///
-    /// For a mutating request, this error does not prove that the server did
-    /// not execute the write.
+    /// The result of a write is unknown, see [`sending_began`](Self::sending_began). If sending
+    /// took too long on Modbus/TCP or RTU over TCP, the connection is closed.
     #[error("request timed out")]
     Timeout,
 
-    /// Server returned a Modbus exception.
+    /// The request waited too long for its turn, and nothing was sent.
+    #[error("the request was not sent: the connection or the line was busy")]
+    NotSent,
+
+    /// The device answered with an exception.
     ///
-    /// `Acknowledge` (`0x05`) means the server accepted the request and is still
-    /// processing it. The client returns that code here without treating it as
-    /// completed success or replaying the request.
+    /// `Acknowledge` (`0x05`) means that the device has accepted the request and is still at
+    /// work on it. The client does not count it as success, and does not send the request
+    /// again.
     #[error("Modbus exception: {0:?}")]
     Exception(ExceptionResponse),
 
-    /// Transport-level error (disconnect, I/O, framing).
+    /// What came back is damaged, or is no answer to the request.
     ///
-    /// A send error does not prove that the transport wrote zero request bytes.
-    #[error("transport error: {0}")]
-    Transport(#[from] TransportError),
+    /// The reason is one of [`WrongUnit`](Reason::WrongUnit),
+    /// [`WrongAnswer`](Reason::WrongAnswer), [`UnusedBits`](Reason::UnusedBits),
+    /// [`WrongCrc`](Reason::WrongCrc) and [`NoLength`](Reason::NoLength). It has the expected
+    /// and the received value.
+    #[error("bad answer: {0}")]
+    BadAnswer(Reason),
 
-    /// Codec encode/decode error.
-    #[error("codec error: {0}")]
-    Codec(#[from] DecodeError),
+    /// Sending the request failed. A part of it may have left. On Modbus/TCP and RTU over TCP,
+    /// the connection is closed.
+    #[error("sending failed: {0}")]
+    SendFailed(#[source] io::Error),
 
-    /// Request could not be encoded because caller-supplied arguments violate
-    /// Modbus wire limits.
-    #[error("request encode error: {0}")]
-    Encode(#[from] EncodeError),
-
-    /// Transaction ID collision — slot already occupied.
-    #[error("transaction ID conflict: {0:?}")]
-    TransactionConflict(TransactionId),
-
-    /// A Modbus/TCP response used the request's transaction ID but carried a
-    /// different Unit Identifier.
-    #[error("unexpected response unit ID: expected {expected:#04x}, got {got:#04x}")]
-    UnexpectedResponseUnitId {
-        /// Unit Identifier carried by the request.
-        expected: u8,
-        /// Unit Identifier carried by the response.
-        got: u8,
+    /// The connection closed before the answer came.
+    #[error("the connection closed: {reason}")]
+    Closed {
+        /// What led to that.
+        reason: CloseReason,
+        /// Whether sending this request had begun.
+        sending_began: bool,
     },
 
-    /// Client is not connected.
+    /// The client was shut down or aborted before the answer came.
+    #[error("the client is shutting down")]
+    ShuttingDown {
+        /// Whether sending this request had begun.
+        sending_began: bool,
+    },
+
+    /// The connection is closed, or the client has been shut down. A new connection needs a
+    /// new client.
     #[error("not connected")]
     NotConnected,
 
-    /// Max retries exhausted.
-    #[error("retries exhausted after {attempts} attempts: {last_error}")]
-    RetriesExhausted {
-        /// Number of attempts made.
-        attempts: u32,
-        /// The last error encountered.
-        last_error: Box<ClientError>,
-    },
+    /// No connection could be made.
+    #[error("cannot connect: {0}")]
+    Connect(#[from] TransportError),
 
-    /// Read operation attempted on broadcast Unit ID (0x00).
+    /// The arguments of the request are outside the limits of the protocol.
+    #[error("request encode error: {0}")]
+    Encode(#[from] EncodeError),
+
+    /// The client cannot send this request.
+    #[error("request refused: {0}")]
+    Refused(#[from] SubmitError),
+
+    /// A function that cannot be broadcast was asked for unit 0, which means all units.
     #[error("read operations are not allowed on broadcast unit ID (0x00)")]
     BroadcastReadNotAllowed,
 
-    /// Client is shutting down — in-flight request was cancelled.
-    #[error("client is shutting down")]
-    ShuttingDown,
-
-    /// The server's response function code did not echo the request's
-    /// (Modbus V1.1b3 §4.4: a normal response repeats the FC, an error sets
-    /// `fc | 0x80`). Guards against a stale or misrouted frame being delivered
-    /// for a transaction slot it does not belong to.
-    #[error("unexpected response function code: expected {expected:#04x}, got {got:#04x}")]
-    UnexpectedResponse {
-        /// The function code that was requested.
-        expected: u8,
-        /// The function code the server actually returned.
-        got: u8,
+    /// The request failed in a way after which it may be sent again, and no retry is left or
+    /// could be sent. This comes only if [`RetryConfig`](crate::RetryConfig) allows retries.
+    #[error("retries exhausted after {attempts} attempts: {last_error}")]
+    RetriesExhausted {
+        /// How often sending began.
+        attempts: u32,
+        /// What went wrong in the last attempt.
+        last_error: Box<ClientError>,
     },
 
-    /// The server's write response did not echo a request field required by
-    /// the Modbus function definition. Write responses for FC05, FC06, FC0F,
-    /// FC10, and FC16 are confirmations of the requested address/value/masks;
-    /// accepting a different echo would report success for the wrong mutation.
-    #[error("unexpected response echo for {field}: expected {expected:#06x}, got {got:#06x}")]
-    UnexpectedResponseEcho {
-        /// Field that failed to echo, such as `address`, `value`, or `quantity`.
-        field: &'static str,
-        /// Requested field value.
-        expected: u16,
-        /// Field value returned by the server.
-        got: u16,
-    },
-
-    /// The server returned fewer data bytes than the requested quantity needs.
-    /// Rejecting this prevents a malicious or buggy peer from truncating a read
-    /// (and, for bit reads, from triggering an out-of-bounds index).
-    #[error("short response: need {expected} data bytes for the request, got {actual}")]
-    ShortResponse {
-        /// Data bytes required to satisfy the request.
-        expected: usize,
-        /// Data bytes the server actually returned.
-        actual: usize,
-    },
-
-    /// The server returned more data bytes than the initiating read requested.
-    #[error(
-        "unexpected response length for function {function_code:#04x}: expected {expected} data bytes, got {actual}"
-    )]
-    UnexpectedResponseLength {
-        /// Function code of the initiating request.
-        function_code: u8,
-        /// Exact data length required by the request.
-        expected: usize,
-        /// Data bytes returned by the server.
-        actual: usize,
-    },
-
-    /// A bit-read response set high bits outside the requested quantity.
-    #[error(
-        "unexpected response padding for function {function_code:#04x}: byte {actual:#04x} sets bits selected by {invalid_mask:#04x}"
-    )]
-    UnexpectedResponsePadding {
-        /// Function code of the initiating request.
-        function_code: u8,
-        /// Mask selecting the unused high bits in the final byte.
-        invalid_mask: u8,
-        /// Final response byte containing invalid padding.
-        actual: u8,
-    },
-
-    /// A normal FC14 Read File Record response contained a different number of
-    /// response groups than the validated request contained sub-request groups.
-    #[error(
-        "unexpected FC14 Read File Record response-group count: expected {expected}, got {actual}"
-    )]
-    UnexpectedFileRecordSubResponseCount {
-        /// Number of validated request sub-groups.
-        expected: usize,
-        /// Number of normal-response groups returned by the server.
-        actual: usize,
-    },
-
-    /// A Read Device Identification continuation did not advance to a higher
-    /// object ID. Without this guard, a malformed peer can keep the client in
-    /// an unbounded `more_follows` loop.
+    /// A page of the device identification says that the next page does not start after it.
     #[error(
         "invalid device identification continuation: next object ID {next_object_id:#04x} did not advance past {previous_object_id:#04x}"
     )]
@@ -161,11 +105,40 @@ pub enum ClientError {
         next_object_id: u8,
     },
 
-    /// A Read Device Identification response chain exceeded the maximum number
-    /// of Basic identification pages the client will follow.
+    /// The basic device identification has more pages than the client follows.
     #[error("device identification pagination exceeded {limit} response pages")]
     DeviceIdentificationPaginationLimit {
         /// Maximum number of response pages followed for the request.
         limit: u8,
     },
+}
+
+impl ClientError {
+    /// Whether sending the request had begun, in any attempt.
+    ///
+    /// If it had, the result of a write is unknown: it may have been carried out, or still be on
+    /// its way. To be sure that no more of it is sent, close the connection with
+    /// [`abort`](crate::ModbusClient::abort). If sending had not begun, nothing was sent, and it
+    /// is safe to make the request again.
+    #[must_use]
+    pub const fn sending_began(&self) -> bool {
+        match self {
+            Self::Closed { sending_began, .. } | Self::ShuttingDown { sending_began } => {
+                *sending_began
+            }
+            Self::Timeout
+            | Self::Exception(_)
+            | Self::BadAnswer(_)
+            | Self::SendFailed(_)
+            | Self::RetriesExhausted { .. }
+            | Self::InvalidDeviceIdentificationContinuation { .. }
+            | Self::DeviceIdentificationPaginationLimit { .. } => true,
+            Self::NotSent
+            | Self::NotConnected
+            | Self::Connect(_)
+            | Self::Encode(_)
+            | Self::Refused(_)
+            | Self::BroadcastReadNotAllowed => false,
+        }
+    }
 }

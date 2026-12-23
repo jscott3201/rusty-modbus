@@ -1,7 +1,8 @@
 //! Server extension behavior for non-standard function codes.
 
+mod support;
+
 use std::collections::HashSet;
-use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,13 +11,14 @@ use bytes::Bytes;
 use futures_util::future::join_all;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_server::{
-    DataStore, DeviceIdentification, InMemoryStore, ModbusServer, ServerConfig, ShutdownOutcome,
-    StoreConfig, handler,
+    AsyncStore, BitTable, Bits, BitsMut, DeviceIdentification, InMemoryStore, ModbusServer,
+    RegisterTable, Registers, RegistersMut, ServerConfig, ShutdownOutcome, StoreConfig, Units,
 };
 use rusty_modbus_tcp::config::TcpConfig;
 use rusty_modbus_tcp::transport::{TransportConnect, TransportSink, TransportStream};
 use rusty_modbus_tcp::{TcpTransport, TransportError};
 use rusty_modbus_types::{ExceptionCode, MAX_PDU_SIZE, MbapHeader, UnitId};
+use support::process_request;
 use tokio::sync::Barrier;
 
 const CUSTOM_FC: u8 = 0x41;
@@ -66,85 +68,47 @@ impl CustomStore {
     }
 }
 
-impl DataStore for CustomStore {
-    fn read_coils(
+impl AsyncStore for CustomStore {
+    async fn read_bits(
         &self,
+        table: BitTable,
         address: u16,
-        quantity: u16,
-        buf: &mut [bool],
-    ) -> impl Future<Output = Result<usize, ExceptionCode>> + Send {
-        self.inner.read_coils(address, quantity, buf)
+        values: BitsMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        self.inner.read_bits(table, address, values).await
     }
 
-    fn write_coil(
+    async fn read_registers(
         &self,
+        table: RegisterTable,
         address: u16,
-        value: bool,
-    ) -> impl Future<Output = Result<(), ExceptionCode>> + Send {
-        self.inner.write_coil(address, value)
+        values: RegistersMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        self.inner.read_registers(table, address, values).await
     }
 
-    fn write_coils(
-        &self,
-        address: u16,
-        values: &[bool],
-    ) -> impl Future<Output = Result<(), ExceptionCode>> + Send {
-        self.inner.write_coils(address, values)
+    async fn write_bits(&self, address: u16, values: Bits<'_>) -> Result<(), ExceptionCode> {
+        self.inner.write_bits(address, values).await
     }
 
-    fn read_discrete_inputs(
+    async fn write_registers(
         &self,
         address: u16,
-        quantity: u16,
-        buf: &mut [bool],
-    ) -> impl Future<Output = Result<usize, ExceptionCode>> + Send {
-        self.inner.read_discrete_inputs(address, quantity, buf)
+        values: Registers<'_>,
+    ) -> Result<(), ExceptionCode> {
+        self.inner.write_registers(address, values).await
     }
 
-    fn read_holding_registers(
+    async fn custom_function(
         &self,
-        address: u16,
-        quantity: u16,
-        buf: &mut [u16],
-    ) -> impl Future<Output = Result<usize, ExceptionCode>> + Send {
-        self.inner.read_holding_registers(address, quantity, buf)
-    }
-
-    fn write_register(
-        &self,
-        address: u16,
-        value: u16,
-    ) -> impl Future<Output = Result<(), ExceptionCode>> + Send {
-        self.inner.write_register(address, value)
-    }
-
-    fn write_registers(
-        &self,
-        address: u16,
-        values: &[u16],
-    ) -> impl Future<Output = Result<(), ExceptionCode>> + Send {
-        self.inner.write_registers(address, values)
-    }
-
-    fn read_input_registers(
-        &self,
-        address: u16,
-        quantity: u16,
-        buf: &mut [u16],
-    ) -> impl Future<Output = Result<usize, ExceptionCode>> + Send {
-        self.inner.read_input_registers(address, quantity, buf)
-    }
-
-    async fn handle_custom_function(
-        &self,
-        unit_id: UnitId,
+        unit_id: u8,
         function_code: u8,
         request_data: &[u8],
         response_data: &mut [u8],
     ) -> Result<usize, ExceptionCode> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.observations.lock().unwrap().push(Observation {
-            unit_id,
+            unit_id: UnitId(unit_id),
             function_code,
             request_data: request_data.to_vec(),
             response_capacity: response_data.len(),
@@ -172,14 +136,13 @@ impl DataStore for CustomStore {
     }
 }
 
-async fn respond<S: DataStore>(store: &S, pdu: &[u8], unit_id: UnitId) -> Option<Vec<u8>> {
-    handler::process_request(pdu, unit_id, store, &DeviceIdentification::default()).await
+async fn respond<S: AsyncStore>(store: &S, pdu: &[u8], unit_id: UnitId) -> Option<Vec<u8>> {
+    process_request(pdu, unit_id, store, &DeviceIdentification::default()).await
 }
 
 fn server_config() -> ServerConfig {
     ServerConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
-        unit_id: UNIT,
         shutdown_timeout: Duration::from_secs(1),
         ..ServerConfig::default()
     }
@@ -329,7 +292,7 @@ async fn concurrent_calls_use_independent_response_buffers() {
     let responses = join_all(
         requests
             .iter()
-            .map(|request| handler::process_request(request, UNIT, &store, &device_id)),
+            .map(|request| process_request(request, UNIT, &store, &device_id)),
     )
     .await;
 
@@ -356,7 +319,7 @@ async fn concurrent_calls_use_independent_response_buffers() {
 #[tokio::test]
 async fn tcp_response_preserves_mbap_identity() {
     let store = Arc::new(CustomStore::new(CustomBehavior::Fixed(vec![0xDE, 0xAD])));
-    let server = ModbusServer::start(server_config(), Arc::clone(&store))
+    let server = ModbusServer::start(server_config(), Units::device(UNIT, Arc::clone(&store)))
         .await
         .unwrap();
     let (mut sink, mut stream) = connect(server.local_addr()).await;
@@ -381,9 +344,36 @@ async fn tcp_response_preserves_mbap_identity() {
 }
 
 #[tokio::test]
+async fn the_hook_gets_the_unit_id_of_the_request() {
+    let store = Arc::new(CustomStore::new(CustomBehavior::EchoRequest));
+    let server = ModbusServer::start(server_config(), Units::device(UNIT, Arc::clone(&store)))
+        .await
+        .unwrap();
+    let (mut sink, mut stream) = connect(server.local_addr()).await;
+
+    // Units 0 and 255 are the device itself, but the hook can tell them apart.
+    let unit_ids = [UNIT, UnitId(0), UnitId(255)];
+    for unit_id in unit_ids {
+        sink.send(Frame {
+            header: FrameHeader::Mbap(MbapHeader::new(1, unit_id.0, 1)),
+            pdu: Bytes::from_static(&[CUSTOM_FC]),
+        })
+        .await
+        .unwrap();
+        stream.recv().await.unwrap();
+    }
+    let observed: Vec<_> = store
+        .observations()
+        .iter()
+        .map(|seen| seen.unit_id)
+        .collect();
+    assert_eq!(observed, unit_ids);
+}
+
+#[tokio::test]
 async fn custom_hook_panic_reclaims_connection_and_request() {
     let store = Arc::new(CustomStore::new(CustomBehavior::Panic));
-    let server = ModbusServer::start(server_config(), Arc::clone(&store))
+    let server = ModbusServer::start(server_config(), Units::device(UNIT, Arc::clone(&store)))
         .await
         .unwrap();
     let (mut sink, mut stream) = connect(server.local_addr()).await;

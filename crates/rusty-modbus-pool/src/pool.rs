@@ -7,19 +7,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
+use tokio::net::TcpStream;
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
-use rusty_modbus_tcp::{
-    TcpIdleObservation, TcpRecvStream, TcpSink, TcpTransport, TransportConnect, inspect_idle_tcp,
-};
+use rusty_modbus_tcp::{TcpConfig, TcpIdleObservation, TcpTransport, inspect_idle_tcp};
 
 #[cfg(feature = "client")]
 use rusty_modbus_client::{
     ClientConfig, ClientError, ModbusClient, RetryConfig, SessionReuseVerdict,
 };
-#[cfg(feature = "client")]
-use rusty_modbus_tcp::transport::TransportSink;
 
 use crate::backoff::Backoff;
 use crate::config::PoolConfig;
@@ -38,10 +35,8 @@ use crate::config::PriorityProbeConfig;
 pub(crate) struct PoolEntry {
     /// Remote address this connection is connected to.
     pub addr: SocketAddr,
-    /// Write half.
-    pub sink: TcpSink,
-    /// Read half.
-    pub stream: TcpRecvStream,
+    /// The connection, with nothing on it.
+    pub stream: TcpStream,
     /// When this connection was last returned to the pool.
     pub last_used: Instant,
     /// Whether this connection is to a priority device.
@@ -76,22 +71,7 @@ pub(crate) enum IdleEntryInspection {
 
 /// Inspect one idle entry without consuming its receive data.
 pub(crate) fn inspect_idle_entry(entry: PoolEntry) -> IdleEntryInspection {
-    let PoolEntry {
-        addr,
-        sink,
-        stream,
-        last_used,
-        is_priority,
-    } = entry;
-    let (sink, stream, observation) = inspect_idle_tcp(sink, stream);
-    let entry = PoolEntry {
-        addr,
-        sink,
-        stream,
-        last_used,
-        is_priority,
-    };
-
+    let observation = inspect_idle_tcp(&entry.stream);
     if matches!(observation, TcpIdleObservation::NoAdverseSignal) {
         IdleEntryInspection::Retain(entry)
     } else {
@@ -165,9 +145,15 @@ const fn idle_observation_reason(observation: TcpIdleObservation) -> &'static st
         TcpIdleObservation::QueuedInput => "queued_input",
         TcpIdleObservation::PeerClosed => "peer_closed",
         TcpIdleObservation::SocketError(_) => "socket_error",
-        TcpIdleObservation::MismatchedHalves => "mismatched_halves",
         _ => "other",
     }
+}
+
+async fn connect(
+    config: TcpConfig,
+    addr: SocketAddr,
+) -> Result<TcpStream, rusty_modbus_tcp::TransportError> {
+    TcpTransport::connect_stream(&config, addr).await
 }
 
 /// Shared mutable pool state.
@@ -191,6 +177,8 @@ pub(crate) struct PoolInner {
     active_connections: usize,
     /// Whether the pool is shutting down.
     pub shutting_down: bool,
+    /// The halves of a raw lease have the timeouts of this.
+    pub tcp_config: TcpConfig,
     /// Successful connections committed to the pool lifecycle.
     connections_created: u64,
     /// Connector futures that resolved with an error after reservation.
@@ -541,7 +529,7 @@ impl ConnectionPool {
     pub fn new(config: PoolConfig) -> Self {
         Self::new_with_priority_maintenance_runtime(
             config,
-            TcpTransport::connect,
+            connect,
             tokio::time::sleep,
             tokio::time::sleep,
         )
@@ -556,10 +544,8 @@ impl ConnectionPool {
         fallback_wait: W,
     ) -> Self
     where
-        C: Fn(rusty_modbus_tcp::TcpConfig, SocketAddr) -> F + Clone + Send + 'static,
-        F: Future<Output = Result<(TcpSink, TcpRecvStream), rusty_modbus_tcp::TransportError>>
-            + Send
-            + 'static,
+        C: Fn(TcpConfig, SocketAddr) -> F + Clone + Send + 'static,
+        F: Future<Output = Result<TcpStream, rusty_modbus_tcp::TransportError>> + Send + 'static,
         R: Fn(Duration) -> RF + Clone + Send + 'static,
         RF: Future<Output = ()> + Send + 'static,
         W: Fn(Duration) -> WF + Clone + Send + 'static,
@@ -571,6 +557,7 @@ impl ConnectionPool {
             active_priority: HashMap::new(),
             active_connections: 0,
             shutting_down: false,
+            tcp_config: config.tcp_config.clone(),
             connections_created: 0,
             connection_failures: 0,
             connections_retired: 0,
@@ -634,7 +621,7 @@ impl ConnectionPool {
     /// - [`PoolError::ConnectionFailed`] if establishing a new connection fails.
     pub async fn get(&self, addr: SocketAddr) -> Result<PooledConnection, PoolError> {
         let tcp_config = self.config.tcp_config.clone();
-        self.get_with_connector(addr, move || TcpTransport::connect(tcp_config, addr))
+        self.get_with_connector(addr, move || connect(tcp_config, addr))
             .await
     }
 
@@ -670,7 +657,7 @@ impl ConnectionPool {
     ) -> Result<PooledConnection, PoolError> {
         let tcp_config = self.config.tcp_config.clone();
         self.get_with_acquisition_timeout_and_connector(addr, timeout, move || {
-            TcpTransport::connect(tcp_config, addr)
+            connect(tcp_config, addr)
         })
         .await
     }
@@ -684,7 +671,7 @@ impl ConnectionPool {
     ) -> Result<PooledConnection, PoolError>
     where
         C: FnOnce() -> F,
-        F: Future<Output = Result<(TcpSink, TcpRecvStream), rusty_modbus_tcp::TransportError>>,
+        F: Future<Output = Result<TcpStream, rusty_modbus_tcp::TransportError>>,
     {
         let acquisition = self.acquire_immediate(addr)?;
         Self::finish_acquisition(acquisition, connector).await
@@ -700,7 +687,7 @@ impl ConnectionPool {
     ) -> Result<PooledConnection, PoolError>
     where
         C: FnOnce() -> F,
-        F: Future<Output = Result<(TcpSink, TcpRecvStream), rusty_modbus_tcp::TransportError>>,
+        F: Future<Output = Result<TcpStream, rusty_modbus_tcp::TransportError>>,
     {
         let acquisition = self.acquire_with_timeout(addr, timeout).await?;
         Self::finish_acquisition(acquisition, connector).await
@@ -900,7 +887,7 @@ impl ConnectionPool {
     ) -> Result<PooledConnection, PoolError>
     where
         C: FnOnce() -> F,
-        F: Future<Output = Result<(TcpSink, TcpRecvStream), rusty_modbus_tcp::TransportError>>,
+        F: Future<Output = Result<TcpStream, rusty_modbus_tcp::TransportError>>,
     {
         match acquisition {
             Acquisition::Reused(connection) => Ok(connection),
@@ -908,10 +895,9 @@ impl ConnectionPool {
                 // Connect outside the lock while `reservation` owns the active
                 // charge and any tentatively evicted entry.
                 match connector().await {
-                    Ok((sink, stream)) => {
+                    Ok(stream) => {
                         let entry = PoolEntry {
                             addr: reservation.addr,
-                            sink,
                             stream,
                             last_used: Instant::now(),
                             is_priority: reservation.is_priority,
@@ -1082,10 +1068,8 @@ impl ConnectionPool {
         maintenance_stop: &watch::Receiver<bool>,
     ) -> Vec<tokio::task::JoinHandle<()>>
     where
-        C: Fn(rusty_modbus_tcp::TcpConfig, SocketAddr) -> F + Clone + Send + 'static,
-        F: Future<Output = Result<(TcpSink, TcpRecvStream), rusty_modbus_tcp::TransportError>>
-            + Send
-            + 'static,
+        C: Fn(TcpConfig, SocketAddr) -> F + Clone + Send + 'static,
+        F: Future<Output = Result<TcpStream, rusty_modbus_tcp::TransportError>> + Send + 'static,
         R: Fn(Duration) -> RF + Clone + Send + 'static,
         RF: Future<Output = ()> + Send + 'static,
         W: Fn(Duration) -> WF + Clone + Send + 'static,
@@ -1174,7 +1158,7 @@ struct PriorityMaintenanceTask<C, R, W> {
     connector: C,
     retry_wait: R,
     fallback_wait: W,
-    tcp_config: rusty_modbus_tcp::TcpConfig,
+    tcp_config: TcpConfig,
     backoff_config: crate::BackoffConfig,
     addr: SocketAddr,
     cap: usize,
@@ -1202,10 +1186,8 @@ enum PriorityConnectOutcome {
 impl<C, R, W> PriorityMaintenanceTask<C, R, W> {
     async fn run<F, RF, WF>(mut self)
     where
-        C: Fn(rusty_modbus_tcp::TcpConfig, SocketAddr) -> F + Clone + Send + 'static,
-        F: Future<Output = Result<(TcpSink, TcpRecvStream), rusty_modbus_tcp::TransportError>>
-            + Send
-            + 'static,
+        C: Fn(TcpConfig, SocketAddr) -> F + Clone + Send + 'static,
+        F: Future<Output = Result<TcpStream, rusty_modbus_tcp::TransportError>> + Send + 'static,
         R: Fn(Duration) -> RF + Clone + Send + 'static,
         RF: Future<Output = ()> + Send + 'static,
         W: Fn(Duration) -> WF + Clone + Send + 'static,
@@ -1334,8 +1316,8 @@ impl<C, R, W> PriorityMaintenanceTask<C, R, W> {
 
     async fn connect<F>(&mut self, reservation: PendingReservation) -> PriorityConnectOutcome
     where
-        C: Fn(rusty_modbus_tcp::TcpConfig, SocketAddr) -> F,
-        F: Future<Output = Result<(TcpSink, TcpRecvStream), rusty_modbus_tcp::TransportError>>,
+        C: Fn(TcpConfig, SocketAddr) -> F,
+        F: Future<Output = Result<TcpStream, rusty_modbus_tcp::TransportError>>,
     {
         let connecting = (self.connector)(self.tcp_config.clone(), self.addr);
         let connect_result = tokio::select! {
@@ -1346,19 +1328,18 @@ impl<C, R, W> PriorityMaintenanceTask<C, R, W> {
             result = connecting => result,
         };
 
-        let Ok((sink, stream)) = connect_result else {
+        let Ok(stream) = connect_result else {
             reservation.fail();
             return PriorityConnectOutcome::Failed;
         };
         if priority_maintenance_should_stop(&self.maintenance_stop) {
-            drop((sink, stream));
+            drop(stream);
             drop(reservation);
             return PriorityConnectOutcome::Stopped;
         }
 
         reservation.commit_priority_idle_if_needed(PoolEntry {
             addr: self.addr,
-            sink,
             stream,
             last_used: Instant::now(),
             is_priority: true,
@@ -1391,21 +1372,15 @@ impl<C, R, W> PriorityMaintenanceTask<C, R, W> {
 }
 
 fn priority_background_required(config: &PoolConfig) -> bool {
-    if config.pre_connect || config.priority_replenishment {
-        return true;
-    }
-
     #[cfg(feature = "client")]
-    {
-        config
-            .priority_devices
-            .iter()
-            .any(|device| device.probe.is_some())
-    }
+    let probes = config
+        .priority_devices
+        .iter()
+        .any(|device| device.probe.is_some());
     #[cfg(not(feature = "client"))]
-    {
-        false
-    }
+    let probes = false;
+
+    config.pre_connect || config.priority_replenishment || probes
 }
 
 #[cfg(feature = "client")]
@@ -1492,6 +1467,7 @@ async fn run_priority_probe(
             ..RetryConfig::default()
         },
         shutdown_timeout: config.timeout(),
+        ..ClientConfig::default()
     };
     let session = connection
         .into_reusable_client(client_config)
@@ -1555,13 +1531,10 @@ async fn run_priority_probe(
 }
 
 #[cfg(feature = "client")]
-async fn execute_priority_probe<S>(
-    client: &ModbusClient<S>,
+async fn execute_priority_probe(
+    client: &ModbusClient,
     config: PriorityProbeConfig,
-) -> Result<(), ClientError>
-where
-    S: TransportSink + Send + 'static,
-{
+) -> Result<(), ClientError> {
     let unit_id = config.unit_id();
     let address = config.address().0;
     let quantity = config.quantity().0;
@@ -1694,8 +1667,7 @@ mod tests {
     use std::time::Duration;
 
     use rusty_modbus_frame::FrameHeader;
-    use rusty_modbus_tcp::TransportStream;
-    use rusty_modbus_tcp::{TcpConfig, TransportError};
+    use rusty_modbus_tcp::{TransportError, TransportStream};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::oneshot::error::TryRecvError;
     use tokio::sync::{Barrier, mpsc, oneshot};
@@ -1717,7 +1689,7 @@ mod tests {
 
     enum GatedConnectCompletion {
         SyntheticSuccess,
-        Supplied((TcpSink, TcpRecvStream)),
+        Supplied(TcpStream),
         Failure,
     }
 
@@ -1741,10 +1713,10 @@ mod tests {
             );
         }
 
-        fn succeed_with(self, halves: (TcpSink, TcpRecvStream)) {
+        fn succeed_with(self, stream: TcpStream) {
             assert!(
                 self.complete
-                    .send(GatedConnectCompletion::Supplied(halves))
+                    .send(GatedConnectCompletion::Supplied(stream))
                     .is_ok(),
                 "priority maintenance attempt should remain pending"
             );
@@ -1977,9 +1949,9 @@ mod tests {
 
                     match complete_rx.await {
                         Ok(GatedConnectCompletion::SyntheticSuccess) => {
-                            Ok(connected_halves().await)
+                            Ok(connected_stream().await)
                         }
-                        Ok(GatedConnectCompletion::Supplied(halves)) => Ok(halves),
+                        Ok(GatedConnectCompletion::Supplied(stream)) => Ok(stream),
                         Ok(GatedConnectCompletion::Failure) | Err(_) => {
                             Err(TransportError::Disconnected)
                         }
@@ -2120,31 +2092,28 @@ mod tests {
         (started_rx, release_tx)
     }
 
-    async fn connected_halves_with_peer() -> ((TcpSink, TcpRecvStream), tokio::net::TcpStream) {
+    async fn connected_stream_with_peer() -> (TcpStream, TcpStream) {
         let listener = tokio::net::TcpListener::bind(test_addr(0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let (halves, accepted) = tokio::join!(
-            TcpTransport::connect(TcpConfig::default(), addr),
-            listener.accept()
-        );
-        (halves.unwrap(), accepted.unwrap().0)
+        let (stream, accepted) =
+            tokio::join!(connect(TcpConfig::default(), addr), listener.accept());
+        (stream.unwrap(), accepted.unwrap().0)
     }
 
-    async fn connected_halves() -> (TcpSink, TcpRecvStream) {
-        let (halves, mut peer) = connected_halves_with_peer().await;
+    async fn connected_stream() -> TcpStream {
+        let (stream, mut peer) = connected_stream_with_peer().await;
         // Keep synthetic transport peers clean until their client half closes.
         tokio::spawn(async move {
             let mut buffer = [0_u8; 64];
             while peer.read(&mut buffer).await.unwrap_or(0) != 0 {}
         });
-        halves
+        stream
     }
 
     async fn idle_entry(addr: SocketAddr, last_used: Instant) -> PoolEntry {
-        let (sink, stream) = connected_halves().await;
+        let stream = connected_stream().await;
         PoolEntry {
             addr,
-            sink,
             stream,
             last_used,
             is_priority: false,
@@ -2155,12 +2124,11 @@ mod tests {
         addr: SocketAddr,
         last_used: Instant,
         is_priority: bool,
-    ) -> (PoolEntry, tokio::net::TcpStream) {
-        let ((sink, stream), peer) = connected_halves_with_peer().await;
+    ) -> (PoolEntry, TcpStream) {
+        let (stream, peer) = connected_stream_with_peer().await;
         (
             PoolEntry {
                 addr,
-                sink,
                 stream,
                 last_used,
                 is_priority,
@@ -2209,7 +2177,7 @@ mod tests {
                 entered_tx
                     .send(())
                     .expect("pending connector entry receiver should remain live");
-                pending::<Result<(TcpSink, TcpRecvStream), TransportError>>().await
+                pending::<Result<TcpStream, TransportError>>().await
             })
             .await
         });
@@ -2227,7 +2195,7 @@ mod tests {
                 entered_tx
                     .send(())
                     .expect("pending connector entry receiver should remain live");
-                pending::<Result<(TcpSink, TcpRecvStream), TransportError>>().await
+                pending::<Result<TcpStream, TransportError>>().await
             })
             .await
         });
@@ -2235,7 +2203,7 @@ mod tests {
     }
 
     async fn acquired_connection(pool: &ConnectionPool, addr: SocketAddr) -> PooledConnection {
-        pool.get_with_connector(addr, || async { Ok(connected_halves().await) })
+        pool.get_with_connector(addr, || async { Ok(connected_stream().await) })
             .await
             .expect("test connector should establish a connection")
     }
@@ -2887,14 +2855,14 @@ mod tests {
         pool.capacity_changed.notify_waiters();
         assert_metrics(&pool, 1, 1, 1, 0, 0);
 
-        let (redundant_halves, mut redundant_peer) = connected_halves_with_peer().await;
+        let (redundant_stream, mut redundant_peer) = connected_stream_with_peer().await;
         let (redundant_dropped_tx, redundant_dropped_rx) = oneshot::channel();
         tokio::spawn(async move {
             let mut byte = [0_u8; 1];
             let result = redundant_peer.read(&mut byte).await;
             let _ = redundant_dropped_tx.send(result);
         });
-        pending.succeed_with(redundant_halves);
+        pending.succeed_with(redundant_stream);
         let fallback = next_fallback_wait(&mut fallbacks).await;
 
         assert_eq!(pool.active_count(), 0);
@@ -2990,7 +2958,7 @@ mod tests {
         let ordinary_lease = pool
             .get_with_connector(ordinary_addr, || {
                 ordinary_connector_calls.fetch_add(1, Ordering::SeqCst);
-                async { Ok(connected_halves().await) }
+                async { Ok(connected_stream().await) }
             })
             .await
             .expect("ordinary budget should commit independently");
@@ -3145,7 +3113,7 @@ mod tests {
     #[tokio::test]
     async fn failed_pre_connect_releases_for_demand_and_retry_exits_when_full() {
         let addr = test_addr(15_201);
-        let demand_halves = connected_halves().await;
+        let demand_stream = connected_stream().await;
         let config = pre_connect_config(vec![crate::PriorityDevice::new(addr, 1)]);
         let (pool, mut attempts, mut retries, _fallbacks) =
             pool_with_gated_priority_maintenance(config);
@@ -3168,7 +3136,7 @@ mod tests {
                         demand_connector_tx
                             .send(())
                             .expect("demand connector receiver should remain live");
-                        Ok(demand_halves)
+                        Ok(demand_stream)
                     },
                 )
                 .await
@@ -3264,13 +3232,13 @@ mod tests {
     #[tokio::test]
     async fn shutdown_cooperatively_stops_pending_pre_connect_without_idle_resurrection() {
         let addr = test_addr(15_203);
-        let demand_halves = connected_halves().await;
+        let demand_stream = connected_stream().await;
         let config = pre_connect_config(vec![crate::PriorityDevice::new(addr, 2)]);
         let (pool, mut attempts, _retries, _fallbacks) =
             pool_with_gated_priority_maintenance(config);
         let attempt = next_priority_maintenance_attempt(&mut attempts).await;
         let demand = pool
-            .get_with_connector(addr, move || async move { Ok(demand_halves) })
+            .get_with_connector(addr, move || async move { Ok(demand_stream) })
             .await
             .expect("the second device charge should remain available to demand");
         assert_eq!(pool.active_count(), 2);
@@ -3309,13 +3277,12 @@ mod tests {
                 None,
             )
         };
-        let (sink, stream) = connected_halves().await;
+        let stream = connected_stream().await;
         assert_eq!(pool.active_count(), 1);
 
         pool.shutdown();
         reservation.commit_priority_idle_if_needed(PoolEntry {
             addr,
-            sink,
             stream,
             last_used: Instant::now(),
             is_priority: true,
@@ -3464,10 +3431,6 @@ mod tests {
             )),
             "socket_error"
         );
-        assert_eq!(
-            idle_observation_reason(TcpIdleObservation::MismatchedHalves),
-            "mismatched_halves"
-        );
     }
 
     #[tokio::test]
@@ -3499,14 +3462,14 @@ mod tests {
         let entry = wait_for_entry_observation(entry, TcpIdleObservation::QueuedInput).await;
         pool.inner.lock().idle.push(entry);
 
-        let (replacement_halves, mut replacement_peer) = connected_halves_with_peer().await;
+        let (replacement_stream, mut replacement_peer) = connected_stream_with_peer().await;
         let (connector_entered_tx, connector_entered_rx) = oneshot::channel();
         let mut connection = pool
             .get_with_connector(addr, move || async move {
                 connector_entered_tx
                     .send(())
                     .expect("connector entry receiver should remain live");
-                Ok(replacement_halves)
+                Ok(replacement_stream)
             })
             .await
             .expect("queued idle input should be replaced by a fresh connection");
@@ -3536,14 +3499,14 @@ mod tests {
         let entry = wait_for_entry_observation(entry, TcpIdleObservation::PeerClosed).await;
         pool.inner.lock().idle.push(entry);
 
-        let replacement_halves = connected_halves().await;
+        let replacement_stream = connected_stream().await;
         let (connector_entered_tx, connector_entered_rx) = oneshot::channel();
         let connection = pool
             .get_with_connector(addr, move || async move {
                 connector_entered_tx
                     .send(())
                     .expect("connector entry receiver should remain live");
-                Ok(replacement_halves)
+                Ok(replacement_stream)
             })
             .await
             .expect("closed idle connection should be replaced");
@@ -3692,7 +3655,7 @@ mod tests {
         let addr = test_addr(15_100);
         let pool = Arc::new(ConnectionPool::new(test_config(1)));
         let first = acquired_connection(&pool, addr).await;
-        let replacement_halves = connected_halves().await;
+        let replacement_stream = connected_stream().await;
 
         let waiting_pool = Arc::clone(&pool);
         let waiter = tokio::spawn(async move {
@@ -3700,7 +3663,7 @@ mod tests {
                 .get_with_acquisition_timeout_and_connector(
                     addr,
                     Duration::from_secs(5),
-                    move || async move { Ok(replacement_halves) },
+                    move || async move { Ok(replacement_stream) },
                 )
                 .await
         });
@@ -3727,7 +3690,7 @@ mod tests {
         let addr = test_addr(15_101);
         let pool = Arc::new(ConnectionPool::new(test_config(1)));
         let mut first = acquired_connection(&pool, addr).await;
-        let replacement_halves = connected_halves().await;
+        let replacement_stream = connected_stream().await;
         let (entered_tx, mut entered_rx) = oneshot::channel();
 
         let waiting_pool = Arc::clone(&pool);
@@ -3740,7 +3703,7 @@ mod tests {
                         entered_tx
                             .send(())
                             .expect("fresh connector entry receiver should remain live");
-                        Ok(replacement_halves)
+                        Ok(replacement_stream)
                     },
                 )
                 .await
@@ -3777,7 +3740,7 @@ mod tests {
         let pool = Arc::new(ConnectionPool::new(config));
         let priority = acquired_connection(&pool, priority_addr).await;
         let non_priority = acquired_connection(&pool, non_priority_addr).await;
-        let replacement_halves = connected_halves().await;
+        let replacement_stream = connected_stream().await;
 
         let waiting_pool = Arc::clone(&pool);
         let waiter = tokio::spawn(async move {
@@ -3785,7 +3748,7 @@ mod tests {
                 .get_with_acquisition_timeout_and_connector(
                     priority_addr,
                     Duration::from_secs(5),
-                    move || async move { Ok(replacement_halves) },
+                    move || async move { Ok(replacement_stream) },
                 )
                 .await
         });
@@ -4069,7 +4032,7 @@ mod tests {
                     .get_with_acquisition_timeout_and_connector(
                         addr,
                         Duration::from_secs(5),
-                        || async { Ok(connected_halves().await) },
+                        || async { Ok(connected_stream().await) },
                     )
                     .await?;
                 tokio::task::yield_now().await;
@@ -4251,12 +4214,12 @@ mod tests {
         let pool = ConnectionPool::new(test_config(1));
         let entry = idle_entry(idle_addr, Instant::now()).await;
         pool.inner.lock().idle.push(entry);
-        let replacement_halves = connected_halves().await;
+        let replacement_stream = connected_stream().await;
 
         let connection = pool
             .get_with_connector(
                 replacement_addr,
-                move || async move { Ok(replacement_halves) },
+                move || async move { Ok(replacement_stream) },
             )
             .await
             .unwrap();

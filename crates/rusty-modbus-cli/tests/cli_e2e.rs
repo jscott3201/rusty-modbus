@@ -8,15 +8,16 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use rusty_modbus_client::{ClientConfig, ModbusClient};
-use rusty_modbus_sim::{ModbusSimulator, generic_io};
+use rusty_modbus_sim::{ModbusSimulator, SimConfig, generic_io};
 use rusty_modbus_types::UnitId;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::time;
 
 async fn start_sim() -> (ModbusSimulator, std::net::SocketAddr) {
-    let mut sim = ModbusSimulator::from_config(generic_io()).unwrap();
+    let mut sim = ModbusSimulator::from_config(SimConfig::device(generic_io(UnitId(1)))).unwrap();
     let addr = sim.start().await.unwrap();
     (sim, addr)
 }
@@ -31,8 +32,9 @@ fn config() -> ClientConfig {
 #[tokio::test]
 async fn read_holding_registers_human() {
     let (mut sim, addr) = start_sim().await;
-    sim.set_holding_register(0, 100).unwrap();
-    sim.set_holding_register(1, 200).unwrap();
+    let unit = sim.unit(UnitId(1)).unwrap();
+    unit.set_holding_register(0, 100).unwrap();
+    unit.set_holding_register(1, 200).unwrap();
 
     let client = ModbusClient::connect(addr, config()).await.unwrap();
     let regs = client
@@ -85,9 +87,10 @@ async fn write_multiple_registers_via_client() {
 #[tokio::test]
 async fn read_coils_via_client() {
     let (mut sim, addr) = start_sim().await;
-    sim.set_coil(0, true).unwrap();
-    sim.set_coil(1, false).unwrap();
-    sim.set_coil(2, true).unwrap();
+    let unit = sim.unit(UnitId(1)).unwrap();
+    unit.set_coil(0, true).unwrap();
+    unit.set_coil(1, false).unwrap();
+    unit.set_coil(2, true).unwrap();
 
     let client = ModbusClient::connect(addr, config()).await.unwrap();
     let coils = client.read_coils(UnitId(1), 0, 3).await.unwrap();
@@ -112,7 +115,8 @@ async fn write_coil_via_client() {
 #[tokio::test]
 async fn read_input_registers_via_client() {
     let (mut sim, addr) = start_sim().await;
-    sim.set_input_register(0, 999).unwrap();
+    let unit = sim.unit(UnitId(1)).unwrap();
+    unit.set_input_register(0, 999).unwrap();
 
     let client = ModbusClient::connect(addr, config()).await.unwrap();
     let regs = client.read_input_registers(UnitId(1), 0, 1).await.unwrap();
@@ -138,7 +142,8 @@ async fn connection_refused_returns_error() {
 #[tokio::test]
 async fn json_logging_goes_to_stderr_without_polluting_stdout() {
     let (mut sim, addr) = start_sim().await;
-    sim.set_holding_register(0, 100).unwrap();
+    let unit = sim.unit(UnitId(1)).unwrap();
+    unit.set_holding_register(0, 100).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_modbus"))
         .args([
@@ -263,6 +268,92 @@ async fn server_command_serves_seeded_memory_store() {
 
     assert_eq!(regs, vec![0xBEEF]);
     assert_eq!(coils, vec![true]);
+}
+
+/// The first connection takes a read and its retry, and closes without an answer.
+#[tokio::test]
+async fn shell_reconnects_if_the_connection_closes_after_a_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut request = [0; 12];
+        let (mut first, _) = listener.accept().await.unwrap();
+        for _ in 0..2 {
+            first.read_exact(&mut request).await.unwrap();
+        }
+        drop(first);
+
+        let (mut second, _) = listener.accept().await.unwrap();
+        second.read_exact(&mut request).await.unwrap();
+        let [id_high, id_low, ..] = request;
+        let answer = [id_high, id_low, 0, 0, 0, 5, 1, 3, 2, 0x12, 0x34];
+        second.write_all(&answer).await.unwrap();
+        // The shell closes the connection.
+        let _ = second.read(&mut request).await;
+    });
+
+    let (stdout, stderr) = run_shell(addr, 1, "read holding-registers 0 1\nexit\n").await;
+    server.abort();
+
+    assert!(stdout.contains("Reconnected."), "{stdout}\n{stderr}");
+    assert!(stdout.contains("4660"), "{stdout}\n{stderr}");
+}
+
+/// The first connection takes a write and closes without an answer. The device may have
+/// done the write, so the shell must not send it again by itself.
+#[tokio::test]
+async fn shell_does_not_repeat_a_write_after_a_lost_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut write = [0; 12];
+        let (mut first, _) = listener.accept().await.unwrap();
+        first.read_exact(&mut write).await.unwrap();
+        drop(first);
+
+        let (mut second, _) = listener.accept().await.unwrap();
+        let mut rest = Vec::new();
+        second.read_to_end(&mut rest).await.unwrap();
+        (write, rest)
+    });
+
+    let (stdout, stderr) = run_shell(addr, 20, "write register 7 5\nexit\n").await;
+    let (write, rest) = time::timeout(Duration::from_secs(30), server)
+        .await
+        .expect("the shell did not reconnect")
+        .unwrap();
+
+    assert_eq!(write[7..], [6, 0, 7, 0, 5]);
+    assert_eq!(rest, b"", "{stdout}\n{stderr}");
+    assert!(stdout.contains("Reconnected."), "{stdout}\n{stderr}");
+    assert!(stderr.contains("may have been carried out"), "{stderr}");
+}
+
+/// Runs the shell with a timeout in seconds and these lines as its input. Returns what it
+/// wrote to both outputs.
+async fn run_shell(addr: SocketAddr, timeout: u8, input: &str) -> (String, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_modbus"))
+        .args(["--host", &addr.to_string(), "--unit-id", "1"])
+        .args(["--timeout", &timeout.to_string()])
+        .args(["--format", "json", "shell"])
+        // The shell keeps its history there.
+        .env("HOME", env!("CARGO_TARGET_TMPDIR"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).await.unwrap();
+    drop(stdin);
+
+    let output = time::timeout(Duration::from_secs(30), child.wait_with_output())
+        .await
+        .expect("the shell did not end")
+        .unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (text(&output.stdout), text(&output.stderr))
 }
 
 fn parse_server_listen_addr(line: &str) -> SocketAddr {

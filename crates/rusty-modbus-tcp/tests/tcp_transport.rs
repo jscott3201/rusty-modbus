@@ -5,14 +5,15 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use bytes::Bytes;
 use rusty_modbus_codec::{ResponsePdu, decode_response};
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
-use rusty_modbus_tcp::TcpTransport;
 use rusty_modbus_tcp::config::{AccessControl, AccessMode, TcpConfig, TcpServerConfig};
 use rusty_modbus_tcp::listener::TcpServerListener;
 use rusty_modbus_tcp::transport::{TransportConnect, TransportSink, TransportStream};
+use rusty_modbus_tcp::{TcpTransport, TransportError};
 use rusty_modbus_types::MbapHeader;
 
 /// Helper: build a Frame with MBAP header for sending.
@@ -300,4 +301,71 @@ async fn concurrent_accepts_respect_connection_limit_atomically() {
     drop(listener);
 
     assert_eq!(metrics.snapshot().active_connections, 0);
+}
+
+#[tokio::test]
+async fn closing_a_sink_ends_only_its_own_direction() {
+    let (listener, addr) = start_server().await;
+    let (client, server) = tokio::join!(
+        TcpTransport::connect(TcpConfig::default(), addr),
+        listener.accept()
+    );
+    let (mut sink, mut stream) = client.unwrap();
+    let (mut server_sink, mut server_stream, _peer, _guard) = server.unwrap();
+
+    sink.close().await.unwrap();
+
+    let end = server_stream.recv().await;
+    assert!(matches!(end, Err(TransportError::Disconnected)), "{end:?}");
+    server_sink
+        .send(make_request_frame(7, 1, &[0x03, 2, 0, 0]))
+        .await
+        .unwrap();
+    assert_eq!(stream.recv().await.unwrap().pdu[..], [0x03, 2, 0, 0]);
+}
+
+/// The peer does not read, so a part of the last frame stays behind and holds up the end.
+#[tokio::test]
+async fn the_write_timeout_applies_to_the_end() {
+    let (listener, addr) = start_server().await;
+    let config = TcpConfig {
+        write_timeout: Some(Duration::from_millis(10)),
+        ..TcpConfig::default()
+    };
+    let timed_out = async {
+        loop {
+            let (client, server) = tokio::join!(
+                TcpTransport::connect(config.clone(), addr),
+                listener.accept()
+            );
+            let (mut sink, _stream) = client.unwrap();
+            let _server = server.unwrap();
+            while sink
+                .send(make_request_frame(1, 1, &[0x41; 253]))
+                .await
+                .is_ok()
+            {}
+            // The operating system can make space after the last try. Then this starts again.
+            if matches!(sink.close().await, Err(TransportError::Timeout)) {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), timed_out)
+        .await
+        .expect("the end has no time limit");
+}
+
+/// A sink that has no way to tell its peer.
+struct WithoutAnEnd;
+
+impl TransportSink for WithoutAnEnd {
+    async fn send(&mut self, _: Frame) -> Result<(), TransportError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_sink_need_not_have_an_end() {
+    assert!(WithoutAnEnd.close().await.is_ok());
 }

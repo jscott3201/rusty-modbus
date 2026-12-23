@@ -185,6 +185,7 @@ class ConformanceLedgerTests(unittest.TestCase):
         data = copy.deepcopy(self.canonical)
         finding = data["findings"][0]
         finding["status"] = "mitigated"
+        finding.pop("status_reason", None)
         self.assert_invalid(data, ".status_reason must be non-blank")
 
     def test_finding_status_transitions_are_ledger_driven(self) -> None:
@@ -217,7 +218,7 @@ class ConformanceLedgerTests(unittest.TestCase):
         self.assertEqual(findings["F-008"]["status"], "closed")
         self.assertEqual(findings["F-009"]["status"], "closed")
         self.assertEqual(findings["F-010"]["status"], "closed")
-        self.assertEqual(findings["F-011"]["status"], "mitigated")
+        self.assertEqual(findings["F-011"]["status"], "closed")
 
         follow_ups = {item["id"]: item for item in self.canonical["follow_ups"]}
         self.assertEqual(follow_ups["ISSUE-90"]["status"], "closed")
@@ -274,10 +275,9 @@ class ConformanceLedgerTests(unittest.TestCase):
             "TCP-011": "PR-401, PR-701",
             "TCP-013": "PR-403",
             "RTU-001": "PR-101",
-            "RTU-004": "PR-102, PR-103",
+            "RTU-004": "PR-103",
             "RTU-005": "PR-102",
             "RTU-007": "PR-101",
-            "RTU-008": "PR-102",
             "RTU-009": "PR-103",
             "RTU-010": "PR-103",
             "RTU-012": "PR-702",
@@ -289,7 +289,7 @@ class ConformanceLedgerTests(unittest.TestCase):
             "CONF-001": "PR-001",
             "CONF-002": "PR-001, PR-703",
             "CONF-003": "PR-102",
-            "CONF-004": "PR-102, PR-103, PR-702",
+            "CONF-004": "PR-103, PR-702",
             "CONF-005": "PR-703",
             "CONF-006": "PR-002, PR-601",
             "CONF-007": "PR-704",

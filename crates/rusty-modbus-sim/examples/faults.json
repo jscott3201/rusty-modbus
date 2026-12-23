@@ -1,0 +1,45 @@
+{
+  "listen_addr": "127.0.0.1:0",
+  "device": 1,
+  "unserved": "target_failed_to_respond",
+  "units": [
+    {
+      "id": 1,
+      "note": "the gateway, with registers of its own",
+      "registers": {
+        "holding": [{ "address": 0, "count": 4, "initial": [100, 200, 300, 400] }]
+      },
+      "faults": [
+        {
+          "note": "this register is not there",
+          "type": "exception",
+          "trigger": { "function": 3, "address": 100 },
+          "code": 2
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "note": "a meter behind it",
+      "product_code": "METER",
+      "registers": {
+        "input": [
+          {
+            "note": "voltage 230.0 and current 12.5, each a float of two registers",
+            "address": 0,
+            "count": 4,
+            "initial": [17254, 0, 16712, 0],
+            "values": [{ "address": 0, "registers": 2, "count": 2 }]
+          }
+        ]
+      },
+      "faults": [
+        { "note": "a slow serial line", "type": "delay", "delay_ms": 20, "max_delay_ms": 80, "seed": 1 },
+        { "note": "a loose cable", "type": "silence", "start_ms": 10000, "end_ms": 15000 },
+        { "note": "a firmware update", "type": "word_order", "start_ms": 20000 },
+        { "type": "restart", "start_ms": 30000, "end_ms": 32000, "registers": "initial" }
+      ]
+    }
+  ],
+  "restarts": [{ "note": "the gateway starts again", "start_ms": 60000, "end_ms": 65000 }]
+}

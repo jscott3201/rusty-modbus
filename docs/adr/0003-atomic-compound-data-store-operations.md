@@ -1,6 +1,8 @@
 # ADR 0003: Compound register operations use explicit atomic callbacks
 
-Status: accepted
+Status: accepted. Amended by [ADR 0013](0013-server-core.md): the FC 0x17 method returns no
+register count, and the trait is now `AsyncStore`, with the methods `mask_write_register` and
+`read_write_registers`. The Python names are the same as here.
 
 ## Decision
 

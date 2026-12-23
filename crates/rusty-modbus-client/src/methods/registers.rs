@@ -1,270 +1,157 @@
-//! Register access methods — FC 03, 04, 06, 10, 16, 17, 18.
+//! Registers: FC 0x03, 0x04, 0x06, 0x10, 0x16 and 0x17.
 
 use bytes::Bytes;
+use rusty_modbus_codec::EncodeError;
 use rusty_modbus_codec::request::{
     MaskWriteRegisterRequest, ReadHoldingRegistersRequest, ReadInputRegistersRequest,
     ReadWriteMultipleRegistersRequest, WriteMultipleRegistersRequest, WriteSingleRegisterRequest,
 };
-use rusty_modbus_frame::OwnedResponsePdu;
-use rusty_modbus_types::{Address, FunctionCode, Quantity, UnitId};
+use rusty_modbus_types::{Address, MAX_RW_WRITE_REGISTERS, MAX_WRITE_REGISTERS, Quantity, UnitId};
 
-use rusty_modbus_tcp::transport::TransportSink;
-
-use crate::client::{ModbusClient, RequestKind};
+use crate::client::ModbusClient;
 use crate::error::ClientError;
-use crate::methods::{
-    MAX_READ_WRITE_MULTIPLE_WRITE_REGISTERS, MAX_WRITE_MULTIPLE_REGISTERS, checked_byte_count_len,
-    checked_quantity_len, encode_request, validate_register_response_shape,
-};
+use crate::methods::{checked_byte_count, checked_quantity, data, registers};
 
-impl<S: TransportSink + Send + 'static> ModbusClient<S> {
+const MAX_BYTES: usize = 2 * MAX_WRITE_REGISTERS as usize;
+
+/// Registers as a write request has them.
+struct Values {
+    quantity: u16,
+    byte_count: u8,
+    bytes: [u8; MAX_BYTES],
+}
+
+impl Values {
+    fn new(values: &[u16], maximum: u16) -> Result<Self, EncodeError> {
+        let quantity = checked_quantity(values.len(), maximum)?;
+        let mut bytes = [0; MAX_BYTES];
+        for (bytes, value) in bytes.as_chunks_mut().0.iter_mut().zip(values) {
+            *bytes = value.to_be_bytes();
+        }
+        Ok(Self {
+            quantity,
+            byte_count: checked_byte_count(2 * values.len(), 2, u8::MAX)?,
+            bytes,
+        })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.byte_count)]
+    }
+}
+
+impl ModbusClient {
     /// Read holding registers (FC 0x03).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] on timeout, transport failure, or Modbus exception.
+    /// Returns [`ClientError`] if the request cannot be sent, if no good answer comes, or if
+    /// the answer is an exception.
     pub async fn read_holding_registers(
         &self,
         unit_id: UnitId,
         address: u16,
         quantity: u16,
     ) -> Result<Vec<u16>, ClientError> {
-        if unit_id.is_broadcast() {
-            return Err(ClientError::BroadcastReadNotAllowed);
-        }
-
-        let req = ReadHoldingRegistersRequest {
-            address: Address(address),
-            quantity: Quantity(quantity),
-        };
-        let mut buf = [0u8; 5];
-        let len = encode_request(&req, &mut buf)?;
-
-        let response = self
-            .send_with_retry(
-                unit_id,
-                FunctionCode::ReadHoldingRegisters,
-                &buf[..len],
-                RequestKind::ReplaySafe,
-            )
+        let values = self
+            .read_holding_registers_raw(unit_id, address, quantity)
             .await?;
-
-        let result = match response {
-            OwnedResponsePdu::ReadHoldingRegisters(rhr) => {
-                self.finish_typed_response(validate_register_response_shape(
-                    FunctionCode::ReadHoldingRegisters.code(),
-                    quantity,
-                    &rhr.register_data,
-                ))?;
-                Ok(rhr.registers().collect())
-            }
-            OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
-            _ => Err(ClientError::Codec(
-                rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
-            )),
-        };
-        self.finish_typed_response(result)
+        Ok(registers(&values))
     }
 
-    /// Read holding registers returning raw bytes (FC 0x03, zero-copy variant).
+    /// Read holding registers as they are in the answer, two bytes each, high byte first
+    /// (FC 0x03).
+    ///
+    /// The bytes are not copied. They are a part of the receive buffer, which stays in memory
+    /// for as long as they do.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] on timeout, transport failure, or Modbus exception.
+    /// Returns [`ClientError`] if the request cannot be sent, if no good answer comes, or if
+    /// the answer is an exception.
     pub async fn read_holding_registers_raw(
         &self,
         unit_id: UnitId,
         address: u16,
         quantity: u16,
     ) -> Result<Bytes, ClientError> {
-        if unit_id.is_broadcast() {
-            return Err(ClientError::BroadcastReadNotAllowed);
-        }
-
-        let req = ReadHoldingRegistersRequest {
+        let request = ReadHoldingRegistersRequest {
             address: Address(address),
             quantity: Quantity(quantity),
         };
-        let mut buf = [0u8; 5];
-        let len = encode_request(&req, &mut buf)?;
-
-        let response = self
-            .send_with_retry(
-                unit_id,
-                FunctionCode::ReadHoldingRegisters,
-                &buf[..len],
-                RequestKind::ReplaySafe,
-            )
-            .await?;
-
-        let result = match response {
-            OwnedResponsePdu::ReadHoldingRegisters(rhr) => {
-                self.finish_typed_response(validate_register_response_shape(
-                    FunctionCode::ReadHoldingRegisters.code(),
-                    quantity,
-                    &rhr.register_data,
-                ))?;
-                Ok(rhr.register_data)
-            }
-            OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
-            _ => Err(ClientError::Codec(
-                rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
-            )),
-        };
-        self.finish_typed_response(result)
+        let answer = self.call(unit_id, &request).await?;
+        Ok(data(answer, 2))
     }
 
     /// Read input registers (FC 0x04).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] on timeout, transport failure, or Modbus exception.
+    /// Returns [`ClientError`] if the request cannot be sent, if no good answer comes, or if
+    /// the answer is an exception.
     pub async fn read_input_registers(
         &self,
         unit_id: UnitId,
         address: u16,
         quantity: u16,
     ) -> Result<Vec<u16>, ClientError> {
-        if unit_id.is_broadcast() {
-            return Err(ClientError::BroadcastReadNotAllowed);
-        }
-
-        let req = ReadInputRegistersRequest {
+        let request = ReadInputRegistersRequest {
             address: Address(address),
             quantity: Quantity(quantity),
         };
-        let mut buf = [0u8; 5];
-        let len = encode_request(&req, &mut buf)?;
-
-        let response = self
-            .send_with_retry(
-                unit_id,
-                FunctionCode::ReadInputRegisters,
-                &buf[..len],
-                RequestKind::ReplaySafe,
-            )
-            .await?;
-
-        let result = match response {
-            OwnedResponsePdu::ReadInputRegisters(rir) => {
-                self.finish_typed_response(validate_register_response_shape(
-                    FunctionCode::ReadInputRegisters.code(),
-                    quantity,
-                    &rir.register_data,
-                ))?;
-                Ok(rir.registers().collect())
-            }
-            OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
-            _ => Err(ClientError::Codec(
-                rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
-            )),
-        };
-        self.finish_typed_response(result)
+        let answer = self.call(unit_id, &request).await?;
+        Ok(registers(&data(answer, 2)))
     }
 
     /// Write a single register (FC 0x06).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] on timeout, transport failure, or Modbus exception.
+    /// Returns [`ClientError`] if the request cannot be sent, if no good answer comes, or if
+    /// the answer is an exception.
     pub async fn write_single_register(
         &self,
         unit_id: UnitId,
         address: u16,
         value: u16,
     ) -> Result<(), ClientError> {
-        let req = WriteSingleRegisterRequest {
+        let request = WriteSingleRegisterRequest {
             address: Address(address),
             value,
         };
-        let mut buf = [0u8; 5];
-        let len = encode_request(&req, &mut buf)?;
-
-        if unit_id.is_broadcast() {
-            return self.send_broadcast(&buf[..len]).await;
-        }
-
-        let response = self
-            .send_with_retry(
-                unit_id,
-                FunctionCode::WriteSingleRegister,
-                &buf[..len],
-                RequestKind::Mutating,
-            )
-            .await?;
-
-        let result = match response {
-            OwnedResponsePdu::WriteSingleRegister(resp) => {
-                self.finish_typed_response(expect_echo("address", address, resp.address.0))?;
-                expect_echo("value", value, resp.value)
-            }
-            OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
-            _ => Err(ClientError::Codec(
-                rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
-            )),
-        };
-        self.finish_typed_response(result)
+        self.call(unit_id, &request).await?;
+        Ok(())
     }
 
     /// Write multiple registers (FC 0x10).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] on timeout, transport failure, or Modbus exception.
+    /// Returns [`ClientError`] if the request cannot be sent, if no good answer comes, or if
+    /// the answer is an exception.
     pub async fn write_multiple_registers(
         &self,
         unit_id: UnitId,
         address: u16,
         values: &[u16],
     ) -> Result<(), ClientError> {
-        let quantity = checked_quantity_len(values.len(), MAX_WRITE_MULTIPLE_REGISTERS)?;
-        let byte_count = checked_byte_count_len(values.len() * 2)?;
-        let mut value_bytes = vec![0u8; values.len() * 2];
-        for (i, &v) in values.iter().enumerate() {
-            value_bytes[i * 2..i * 2 + 2].copy_from_slice(&v.to_be_bytes());
-        }
-
-        let req = WriteMultipleRegistersRequest {
+        let values = Values::new(values, MAX_WRITE_REGISTERS)?;
+        let request = WriteMultipleRegistersRequest {
             address: Address(address),
-            quantity: Quantity(quantity),
-            byte_count,
-            register_values: &value_bytes,
+            quantity: Quantity(values.quantity),
+            byte_count: values.byte_count,
+            register_values: values.bytes(),
         };
-
-        let mut buf = [0u8; 256];
-        let len = encode_request(&req, &mut buf)?;
-
-        if unit_id.is_broadcast() {
-            return self.send_broadcast(&buf[..len]).await;
-        }
-
-        let response = self
-            .send_with_retry(
-                unit_id,
-                FunctionCode::WriteMultipleRegisters,
-                &buf[..len],
-                RequestKind::Mutating,
-            )
-            .await?;
-
-        let result = match response {
-            OwnedResponsePdu::WriteMultipleRegisters(resp) => {
-                self.finish_typed_response(expect_echo("address", address, resp.address.0))?;
-                expect_echo("quantity", quantity, resp.quantity.0)
-            }
-            OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
-            _ => Err(ClientError::Codec(
-                rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
-            )),
-        };
-        self.finish_typed_response(result)
+        self.call(unit_id, &request).await?;
+        Ok(())
     }
 
     /// Mask write register (FC 0x16).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] on timeout, transport failure, or Modbus exception.
+    /// Returns [`ClientError`] if the request cannot be sent, if no good answer comes, or if
+    /// the answer is an exception.
     pub async fn mask_write_register(
         &self,
         unit_id: UnitId,
@@ -272,48 +159,23 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         and_mask: u16,
         or_mask: u16,
     ) -> Result<(), ClientError> {
-        let req = MaskWriteRegisterRequest {
+        let request = MaskWriteRegisterRequest {
             address: Address(address),
             and_mask,
             or_mask,
         };
-        let mut buf = [0u8; 7];
-        let len = encode_request(&req, &mut buf)?;
-
-        if unit_id.is_broadcast() {
-            return self.send_broadcast(&buf[..len]).await;
-        }
-
-        let response = self
-            .send_with_retry(
-                unit_id,
-                FunctionCode::MaskWriteRegister,
-                &buf[..len],
-                RequestKind::Mutating,
-            )
-            .await?;
-
-        let result = match response {
-            OwnedResponsePdu::MaskWriteRegister(resp) => {
-                self.finish_typed_response(expect_echo("address", address, resp.address.0))?;
-                self.finish_typed_response(expect_echo("and_mask", and_mask, resp.and_mask))?;
-                expect_echo("or_mask", or_mask, resp.or_mask)
-            }
-            OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
-            _ => Err(ClientError::Codec(
-                rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
-            )),
-        };
-        self.finish_typed_response(result)
+        self.call(unit_id, &request).await?;
+        Ok(())
     }
 
-    /// Read and write multiple registers simultaneously (FC 0x17).
+    /// Write and read multiple registers in one request (FC 0x17).
     ///
-    /// The write is executed before the read per Spec §6.17.
+    /// The device writes before it reads (V1.1b3, §6.17).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] on timeout, transport failure, or Modbus exception.
+    /// Returns [`ClientError`] if the request cannot be sent, if no good answer comes, or if
+    /// the answer is an exception.
     pub async fn read_write_multiple_registers(
         &self,
         unit_id: UnitId,
@@ -322,65 +184,16 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
         write_address: u16,
         write_values: &[u16],
     ) -> Result<Vec<u16>, ClientError> {
-        if unit_id.is_broadcast() {
-            return Err(ClientError::BroadcastReadNotAllowed);
-        }
-
-        let write_quantity =
-            checked_quantity_len(write_values.len(), MAX_READ_WRITE_MULTIPLE_WRITE_REGISTERS)?;
-        let write_byte_count = checked_byte_count_len(write_values.len() * 2)?;
-        let mut value_bytes = vec![0u8; write_values.len() * 2];
-        for (i, &v) in write_values.iter().enumerate() {
-            value_bytes[i * 2..i * 2 + 2].copy_from_slice(&v.to_be_bytes());
-        }
-
-        let req = ReadWriteMultipleRegistersRequest {
+        let values = Values::new(write_values, MAX_RW_WRITE_REGISTERS)?;
+        let request = ReadWriteMultipleRegistersRequest {
             read_address: Address(read_address),
             read_quantity: Quantity(read_quantity),
             write_address: Address(write_address),
-            write_quantity: Quantity(write_quantity),
-            write_byte_count,
-            write_register_values: &value_bytes,
+            write_quantity: Quantity(values.quantity),
+            write_byte_count: values.byte_count,
+            write_register_values: values.bytes(),
         };
-
-        let mut buf = [0u8; 256];
-        let len = encode_request(&req, &mut buf)?;
-
-        let response = self
-            .send_with_retry(
-                unit_id,
-                FunctionCode::ReadWriteMultipleRegisters,
-                &buf[..len],
-                RequestKind::Mutating,
-            )
-            .await?;
-
-        let result = match response {
-            OwnedResponsePdu::ReadWriteMultipleRegisters(rw) => {
-                self.finish_typed_response(validate_register_response_shape(
-                    FunctionCode::ReadWriteMultipleRegisters.code(),
-                    read_quantity,
-                    &rw.register_data,
-                ))?;
-                Ok(rw.registers().collect())
-            }
-            OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
-            _ => Err(ClientError::Codec(
-                rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
-            )),
-        };
-        self.finish_typed_response(result)
-    }
-}
-
-fn expect_echo(field: &'static str, expected: u16, got: u16) -> Result<(), ClientError> {
-    if expected == got {
-        Ok(())
-    } else {
-        Err(ClientError::UnexpectedResponseEcho {
-            field,
-            expected,
-            got,
-        })
+        let answer = self.call(unit_id, &request).await?;
+        Ok(registers(&data(answer, 2)))
     }
 }

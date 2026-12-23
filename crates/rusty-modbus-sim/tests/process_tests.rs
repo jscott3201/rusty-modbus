@@ -15,7 +15,7 @@ use tokio::time;
 
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(30);
 const HELP: &str = "Usage: rusty-modbus-sim <CONFIG>\n\n\
-                    Run a Modbus/TCP simulator from one validated YAML file.\n\n\
+                    Run a Modbus/TCP simulator from one JSON configuration file.\n\n\
                     Options:\n  -h, --help  Print help\n";
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
@@ -27,7 +27,7 @@ impl TempConfig {
     fn new(contents: &str) -> Self {
         let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "rusty-modbus-sim-{}-{sequence}.yaml",
+            "rusty-modbus-sim-{}-{sequence}.json",
             std::process::id()
         ));
         fs::write(&path, contents).unwrap();
@@ -45,11 +45,19 @@ impl Drop for TempConfig {
     }
 }
 
-fn valid_yaml(listen_addr: SocketAddr) -> String {
+/// Two units, not in the order of their ids, with these fields in the block of the first.
+fn json(listen_addr: SocketAddr, block: &str) -> String {
     format!(
-        "device:\n  unit_id: 1\n  listen_addr: {listen_addr}\n\
-         registers:\n  holding:\n    - address: 0\n      count: 2\n      initial: [48879]\n\
-         faults: []\n"
+        r#"{{
+            "listen_addr": "{listen_addr}",
+            "device": 7,
+            "units": [
+                {{ "id": 7, "registers": {{ "holding": [
+                    {{ "address": 0, "count": 2, {block} }}
+                ] }} }},
+                {{ "id": 3 }}
+            ]
+        }}"#
     )
 }
 
@@ -80,7 +88,7 @@ async fn next_stdout_line(lines: &mut Lines<BufReader<ChildStdout>>) -> String {
         .expect("simulator stdout closed before the expected record")
 }
 
-fn parse_readiness(line: &str) -> (SocketAddr, u8) {
+fn parse_readiness(line: &str) -> (SocketAddr, Vec<u8>) {
     let mut fields = line.split_whitespace();
     assert_eq!(fields.next(), Some("RUSTY_MODBUS_SIM_READY"));
     let address: SocketAddr = fields
@@ -89,18 +97,15 @@ fn parse_readiness(line: &str) -> (SocketAddr, u8) {
         .expect("readiness address field")
         .parse()
         .expect("readiness SocketAddr");
-    let unit_id: u8 = fields
+    let units: Vec<u8> = fields
         .next()
-        .and_then(|field| field.strip_prefix("unit_id="))
-        .expect("readiness unit_id field")
-        .parse()
-        .expect("readiness unit ID");
+        .and_then(|field| field.strip_prefix("units="))
+        .expect("readiness units field")
+        .split(',')
+        .map(|id| id.parse().expect("readiness unit ID"))
+        .collect();
     assert_eq!(fields.next(), None, "unexpected readiness field");
-    assert_eq!(
-        line,
-        format!("RUSTY_MODBUS_SIM_READY address={address} unit_id={unit_id}")
-    );
-    (address, unit_id)
+    (address, units)
 }
 
 #[tokio::test]
@@ -118,7 +123,7 @@ async fn help_and_bad_arguments_have_stable_streams_and_exit_codes() {
         "rusty-modbus-sim: missing CONFIG\nTry 'rusty-modbus-sim --help' for usage.\n"
     );
 
-    let extra = output(&["one.yaml", "two.yaml"]).await;
+    let extra = output(&["one.json", "two.json"]).await;
     assert_eq!(extra.status.code(), Some(2));
     assert!(extra.stdout.is_empty());
     assert!(
@@ -129,9 +134,9 @@ async fn help_and_bad_arguments_have_stable_streams_and_exit_codes() {
 }
 
 #[tokio::test]
-async fn file_yaml_and_semantic_errors_exit_without_readiness() {
+async fn file_json_and_semantic_errors_exit_without_readiness() {
     let missing_path = std::env::temp_dir().join(format!(
-        "rusty-modbus-sim-missing-{}.yaml",
+        "rusty-modbus-sim-missing-{}.json",
         std::process::id()
     ));
     let _ = fs::remove_file(&missing_path);
@@ -144,8 +149,8 @@ async fn file_yaml_and_semantic_errors_exit_without_readiness() {
             .contains("failed to read config")
     );
 
-    let invalid_yaml = TempConfig::new("device: [\n");
-    let invalid = output(&[invalid_yaml.path().to_str().unwrap()]).await;
+    let invalid_json = TempConfig::new("{ \"units\": [\n");
+    let invalid = output(&[invalid_json.path().to_str().unwrap()]).await;
     assert_eq!(invalid.status.code(), Some(1));
     assert!(invalid.stdout.is_empty());
     assert!(
@@ -156,23 +161,25 @@ async fn file_yaml_and_semantic_errors_exit_without_readiness() {
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let occupied_addr = listener.local_addr().unwrap();
-    let unsupported = TempConfig::new(&format!(
-        "device:\n  unit_id: 1\n  listen_addr: {occupied_addr}\n\
-         registers:\n  holding:\n    - address: 0\n      count: 1\n      mode: increment\n\
-         faults: []\n"
-    ));
+    let unsupported = TempConfig::new(&json(occupied_addr, r#""mode": "increment""#));
     let semantic = output(&[unsupported.path().to_str().unwrap()]).await;
     assert_eq!(semantic.status.code(), Some(1));
     assert!(semantic.stdout.is_empty());
     let stderr = String::from_utf8(semantic.stderr).unwrap();
-    assert!(stderr.contains("only static is supported"), "{stderr}");
+    assert!(
+        stderr.contains("only the mode `static` is supported"),
+        "{stderr}"
+    );
     assert!(!stderr.contains("Address already in use"), "{stderr}");
 }
 
 #[tokio::test]
 async fn bind_failure_exits_without_readiness() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let config = TempConfig::new(&valid_yaml(listener.local_addr().unwrap()));
+    let config = TempConfig::new(&json(
+        listener.local_addr().unwrap(),
+        r#""initial": [48879]"#,
+    ));
 
     let result = output(&[config.path().to_str().unwrap()]).await;
 
@@ -188,7 +195,10 @@ async fn bind_failure_exits_without_readiness() {
 
 #[tokio::test]
 async fn port_zero_readiness_serves_a_request_and_shutdown_is_joined() {
-    let config = TempConfig::new(&valid_yaml("127.0.0.1:0".parse().unwrap()));
+    let config = TempConfig::new(&json(
+        "127.0.0.1:0".parse().unwrap(),
+        r#""initial": [48879]"#,
+    ));
     let mut command = command();
     let mut child = command
         .arg(config.path())
@@ -201,9 +211,13 @@ async fn port_zero_readiness_serves_a_request_and_shutdown_is_joined() {
     let mut lines = BufReader::new(stdout).lines();
 
     let readiness = next_stdout_line(&mut lines).await;
-    let (address, unit_id) = parse_readiness(&readiness);
+    let (address, units) = parse_readiness(&readiness);
     assert_ne!(address.port(), 0);
-    assert_eq!(unit_id, 1);
+    assert_eq!(units, [3, 7]);
+    assert_eq!(
+        readiness,
+        format!("RUSTY_MODBUS_SIM_READY address={address} units=3,7")
+    );
 
     let client = ModbusClient::connect(
         address,
@@ -216,7 +230,7 @@ async fn port_zero_readiness_serves_a_request_and_shutdown_is_joined() {
     .unwrap();
     assert_eq!(
         client
-            .read_holding_registers(UnitId(unit_id), 0, 2)
+            .read_holding_registers(UnitId(7), 0, 2)
             .await
             .unwrap(),
         vec![48879, 0]

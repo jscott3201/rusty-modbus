@@ -37,9 +37,9 @@ fn client_config() -> ClientConfig {
         retry: RetryConfig {
             max_retries: 0,
             retry_delay: Duration::ZERO,
-            retryable_exceptions: Vec::new(),
         },
         shutdown_timeout: CLIENT_TIMEOUT,
+        ..ClientConfig::default()
     }
 }
 

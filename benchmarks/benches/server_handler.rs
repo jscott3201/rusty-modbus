@@ -1,17 +1,17 @@
-//! Server request-dispatch microbenchmarks.
+//! Microbenchmarks of a request from its PDU to its answer.
 
 use std::hint::black_box;
 use std::sync::Arc;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use rusty_modbus_server::handler::process_request;
 use rusty_modbus_server::{
-    CommEventLogMeta, DataStore, DeviceIdentification, InMemoryStore, StoreConfig,
+    AsyncStore, BitTable, Bits, BitsMut, CommEventLog, Destination, DeviceIdentification,
+    InMemoryStore, RegisterTable, Registers, RegistersMut, StoreConfig, serve,
 };
-use rusty_modbus_types::{ExceptionCode, UnitId};
+use rusty_modbus_types::{ExceptionCode, MAX_PDU_SIZE};
 use tokio::runtime::Runtime;
 
-const UNIT: UnitId = UnitId(1);
+const UNIT: Destination = Destination::Unit(1);
 
 fn bench_server_process_request(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
@@ -163,17 +163,25 @@ fn bench_server_process_request(c: &mut Criterion) {
 fn bench_pdu(
     group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
     rt: &Runtime,
-    store: &impl DataStore,
+    store: &impl AsyncStore,
     device_id: &DeviceIdentification,
     name: &'static str,
     pdu: &[u8],
 ) {
     group.bench_with_input(BenchmarkId::from_parameter(name), pdu, |b, pdu| {
         b.to_async(rt).iter(|| async {
-            let response = process_request(black_box(pdu), UNIT, store, device_id)
-                .await
-                .expect("unit-addressed benchmark request should produce a response");
-            black_box(response);
+            let mut answer = [0; MAX_PDU_SIZE];
+            let identification = device_id.into();
+            let reply = serve(
+                store,
+                black_box(pdu),
+                UNIT,
+                Some(&identification),
+                &mut answer,
+            )
+            .await
+            .expect("unit-addressed benchmark request should produce a response");
+            black_box((reply, answer));
         });
     });
 }
@@ -209,63 +217,35 @@ fn seed_store() -> InMemoryStore {
 
 struct EventLogBenchStore;
 
-impl DataStore for EventLogBenchStore {
-    async fn read_coils(&self, _: u16, _: u16, _: &mut [bool]) -> Result<usize, ExceptionCode> {
+impl AsyncStore for EventLogBenchStore {
+    async fn read_bits(&self, _: BitTable, _: u16, _: BitsMut<'_>) -> Result<(), ExceptionCode> {
         Err(ExceptionCode::IllegalDataAddress)
     }
 
-    async fn write_coil(&self, _: u16, _: bool) -> Result<(), ExceptionCode> {
-        Err(ExceptionCode::IllegalDataAddress)
-    }
-
-    async fn write_coils(&self, _: u16, _: &[bool]) -> Result<(), ExceptionCode> {
-        Err(ExceptionCode::IllegalDataAddress)
-    }
-
-    async fn read_discrete_inputs(
+    async fn read_registers(
         &self,
+        _: RegisterTable,
         _: u16,
-        _: u16,
-        _: &mut [bool],
-    ) -> Result<usize, ExceptionCode> {
+        _: RegistersMut<'_>,
+    ) -> Result<(), ExceptionCode> {
         Err(ExceptionCode::IllegalDataAddress)
     }
 
-    async fn read_holding_registers(
-        &self,
-        _: u16,
-        _: u16,
-        _: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
+    async fn write_bits(&self, _: u16, _: Bits<'_>) -> Result<(), ExceptionCode> {
         Err(ExceptionCode::IllegalDataAddress)
     }
 
-    async fn write_register(&self, _: u16, _: u16) -> Result<(), ExceptionCode> {
+    async fn write_registers(&self, _: u16, _: Registers<'_>) -> Result<(), ExceptionCode> {
         Err(ExceptionCode::IllegalDataAddress)
     }
 
-    async fn write_registers(&self, _: u16, _: &[u16]) -> Result<(), ExceptionCode> {
-        Err(ExceptionCode::IllegalDataAddress)
-    }
-
-    async fn read_input_registers(
-        &self,
-        _: u16,
-        _: u16,
-        _: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
-        Err(ExceptionCode::IllegalDataAddress)
-    }
-
-    async fn append_comm_event_log(
-        &self,
-        out: &mut Vec<u8>,
-    ) -> Result<CommEventLogMeta, ExceptionCode> {
-        out.extend_from_slice(&[0x20, 0x00]);
-        Ok(CommEventLogMeta {
+    async fn comm_event_log(&self, events: &mut [u8]) -> Result<CommEventLog, ExceptionCode> {
+        events[..2].copy_from_slice(&[0x20, 0x00]);
+        Ok(CommEventLog {
             status: 0x0000,
             event_count: 0x0108,
             message_count: 0x0121,
+            len: 2,
         })
     }
 }
