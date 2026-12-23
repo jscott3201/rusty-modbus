@@ -1806,8 +1806,8 @@ impl Wake for GoOnWhenCancelled {
     }
 }
 
-/// `abort` goes through the 16 slots in order. A request that takes a slot behind it has
-/// to end too, although nothing else will end it.
+/// `abort` goes through the 16 slots in order. A request that waits for the sink could take
+/// a slot behind it, be sent, and then wait for ever.
 #[tokio::test(start_paused = true)]
 async fn abort_ends_a_request_that_starts_meanwhile() {
     let (sink, stream, mut controls) = controlled_transport();
