@@ -429,3 +429,16 @@ def test_server_answers_its_unit_and_the_device_itself(unit_id):
     with ModbusServer.start(ServerConfig(unit_id=7), store) as server:
         answer = _send_raw_pdu(server.local_addr, b"\x03\x00\x00\x00\x01", unit_id)
         assert answer == b"\x03\x02\x00\x7b"
+
+
+def test_python_store_values_that_do_not_fit_in_an_answer():
+    class TooLongStore(PythonStore):
+        def read_fifo_queue(self, address):
+            return [0] * 32
+
+        def report_server_id(self):
+            return bytes(252)
+
+    with ModbusServer.start(ServerConfig(), TooLongStore()) as server:
+        assert _send_raw_pdu(server.local_addr, b"\x18\x00\x00") == b"\x98\x03"
+        assert _send_raw_pdu(server.local_addr, b"\x11") == b"\x91\x04"
