@@ -13,6 +13,36 @@ use crate::store::AsyncStore;
 ///
 /// `pdu` starts with the function code. `None` means that nothing is to be sent. Without an
 /// `identification`, 0x2B type 0x0E is answered with 01.
+///
+/// The type of `identification` is the one of the core, which borrows its texts. `into` makes
+/// it from a reference to [`DeviceIdentification`](crate::DeviceIdentification) of this crate:
+///
+/// ```
+/// use rusty_modbus_server::{
+///     Destination, DeviceIdentification, InMemoryStore, StoreConfig, serve,
+/// };
+/// use rusty_modbus_types::MAX_PDU_SIZE;
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let store = InMemoryStore::new(StoreConfig::default());
+/// let texts = DeviceIdentification::default();
+/// let identification = (&texts).into();
+///
+/// let request = [0x2B, 0x0E, 0x04, 0x00];
+/// let mut answer = [0; MAX_PDU_SIZE];
+/// let reply = serve(
+///     &store,
+///     &request,
+///     Destination::Unit(1),
+///     Some(&identification),
+///     &mut answer,
+/// )
+/// .await
+/// .expect("only a broadcast has no answer here");
+/// assert!(answer[..reply.len].ends_with(texts.vendor_name.as_bytes()));
+/// # }
+/// ```
 pub async fn serve<S: AsyncStore>(
     store: &S,
     pdu: &[u8],
