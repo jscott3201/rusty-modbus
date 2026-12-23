@@ -366,7 +366,10 @@ def test_python_store_list_of_the_wrong_length_is_a_device_failure(function, res
         def read(self, *args):
             return result
 
-        read_coils = read_discrete_inputs = read
+        def read_bits(self, *args):
+            return [bool(value) for value in result]
+
+        read_coils = read_discrete_inputs = read_bits
         read_holding_registers = read_input_registers = read
         read_file_record = atomic_read_write_registers = read
 
