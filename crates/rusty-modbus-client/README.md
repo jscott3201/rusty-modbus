@@ -42,8 +42,15 @@ The next request then waits until the line is quiet. If that takes too long, it 
 `TransportError::LineBusy`, and nothing was sent. The client does not retry it.
 
 Over RTU-over-TCP each of these faults ends the client, and later calls return
-`ClientError::NotConnected`. So does a request that follows one that the caller gave up,
-unless the whole answer to that one has come.
+`ClientError::NotConnected`. If no answer comes in time and retries are on, no retry can go
+out. A read then returns `ClientError::RetriesExhausted` with the timeout in it.
+
+A request also ends the client if the caller gave up the one before it, unless the whole
+answer to that one has come. This request returns `ClientError::Transport` with
+`TransportError::Disconnected`, and only later ones return `NotConnected`.
+
+A request that ends by `ClientConfig::timeout` counts as given up, and `is_connected()` can
+stay true after it. Over RTU-over-TCP, set `TcpConfig::read_timeout` below that timeout.
 
 `ClientConfig::timeout` limits a whole attempt, with the wait for the line. Set it above two
 response timeouts and the quiet time of the line.

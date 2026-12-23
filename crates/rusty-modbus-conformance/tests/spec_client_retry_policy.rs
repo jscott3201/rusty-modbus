@@ -186,6 +186,52 @@ async fn transport_timeout_retries_read_and_remains_bounded() {
     assert!(controls.sent.try_recv().is_err());
 }
 
+/// A connection that carries no request number cannot be used after a timeout, so the
+/// retry finds it closed. The device is what did not answer.
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_finds_the_connection_closed_leaves_the_timeout_as_the_result() {
+    // The reader has seen the end before the retry, or the retry finds it.
+    for reader_sees_the_end in [true, false] {
+        for busy in [false, true] {
+            let (sink, stream, controls) = policy_transport();
+            let client = ModbusClient::from_transport(sink, stream, config());
+            let PolicyControls {
+                mut sent,
+                outcomes,
+                responses,
+            } = controls;
+            outcomes.send(SendOutcome::Success).unwrap();
+            let mut read = Box::pin(client.read_holding_registers(UnitId(1), 0, 1));
+            assert!(poll_once(read.as_mut()).await.is_none());
+            let request = sent.try_recv().unwrap();
+
+            let first = if busy {
+                Ok(mbap_response(&request, &[0x83, 0x06]))
+            } else {
+                Err(TransportError::NoAnswer {
+                    request: request.header,
+                })
+            };
+            responses.send(first).unwrap();
+            drop(outcomes);
+            let _open = (!reader_sees_the_end).then_some(responses);
+
+            let error = read.await.unwrap_err();
+            match error {
+                ClientError::RetriesExhausted {
+                    attempts: 2,
+                    last_error,
+                } if !busy => assert!(matches!(*last_error, ClientError::Timeout)),
+                // A device that is busy has answered.
+                ClientError::NotConnected if busy && reader_sees_the_end => {}
+                ClientError::Transport(TransportError::Disconnected)
+                    if busy && !reader_sees_the_end => {}
+                error => panic!("{error:?}"),
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_request_that_a_busy_line_kept_back_is_not_retried_and_leaves_no_doubt() {
     let (sink, stream, mut controls) = policy_transport();

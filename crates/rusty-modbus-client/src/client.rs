@@ -231,7 +231,8 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
     /// - [`TransportError::FrameDropped`] fails the request that it names, and the client
     ///   goes on.
     /// - [`TransportError::NoAnswer`] fails the request that it names with
-    ///   [`ClientError::Timeout`]. The client goes on if the transport does.
+    ///   [`ClientError::Timeout`]. The client goes on if the transport does. If not, no
+    ///   retry can go out, and the caller gets the timeout.
     /// - [`TransportError::LineBusy`] fails the request that was not sent. It does not
     ///   retire the session and is not retried.
     /// - Any other error, except a timeout, ends the client.
@@ -667,6 +668,22 @@ impl<S: TransportSink + Send + 'static> ModbusClient<S> {
                     &mut operation,
                 )
                 .await;
+
+            // Without a request number (RTU-over-TCP), the connection closes after a
+            // timeout, and a retry cannot go out. The device is still what failed.
+            if let Err(
+                ClientError::NotConnected | ClientError::Transport(TransportError::Disconnected),
+            ) = result
+                && let Some(
+                    timeout @ (ClientError::Timeout
+                    | ClientError::Transport(TransportError::Timeout)),
+                ) = last_error
+            {
+                return Err(ClientError::RetriesExhausted {
+                    attempts: attempts_made,
+                    last_error: Box::new(timeout),
+                });
+            }
 
             let (retry_reason, error) =
                 match self.classify_attempt(request_kind, attempts_made, result) {

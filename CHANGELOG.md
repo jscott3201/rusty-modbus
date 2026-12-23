@@ -97,7 +97,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   limit one call to `recv`, and `ModbusClient` ignored them. With no request pending,
   `recv` waits without a limit.
 - **Breaking:** an RTU-over-TCP connection closes when no answer comes in time, or when an
-  answer does not fit its request. Later requests, and retries, fail as not connected.
+  answer does not fit its request. Later requests fail as not connected.
+- If an attempt timed out and the next one finds the connection closed, `ModbusClient`
+  returns `ClientError::RetriesExhausted` with the timeout. It used to return
+  `NotConnected` or `TransportError::Disconnected`, as for a fault of the network. This also
+  applies to Modbus/TCP, when the server closes the connection after the timeout.
 - **Breaking:** an RTU client refuses an answer that does not fit its request in the
   transport: another function, count, sub-function or type, or other fields in the echo of
   a write. The error is `FrameError::AnswerMismatch` in a `TransportError`. It used to be

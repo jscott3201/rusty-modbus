@@ -61,7 +61,8 @@ pub enum ClientError {
     RetriesExhausted {
         /// Number of attempts made.
         attempts: u32,
-        /// The last error encountered.
+        /// The last error encountered. If the attempt after a timeout finds the
+        /// connection closed, this is the timeout.
         last_error: Box<ClientError>,
     },
 

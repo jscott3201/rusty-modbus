@@ -106,7 +106,8 @@ timeout plus the quiet time, or than the turnaround time if that is longer. It t
 fails as "line busy" without being sent, and that failure does not restart the count.
 
 **Closing** is final. Every later request, and every retry, fails at once as "not
-connected", and the caller opens a new client.
+connected", and the caller opens a new client. If a retry fails like this after a
+timeout, the caller gets the timeout.
 
 Two limits remain, and the documentation says so. RTU has no request number, so an
 answer that comes after the quiet time can still be taken for the next one. And a

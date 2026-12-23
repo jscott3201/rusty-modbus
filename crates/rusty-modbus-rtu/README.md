@@ -36,7 +36,9 @@ timeout and the quiet time together. Set `ClientConfig::timeout` above that and 
 response timeout. If it is shorter, a request that follows a fault can time out before it is
 sent.
 
-For RTU-over-TCP, `TcpConfig::read_timeout` is the time for an answer.
+For RTU-over-TCP, `TcpConfig::read_timeout` is the time for an answer. Set it below
+`ClientConfig::timeout`. The defaults are 30 s and 5 s, so the client would give up first,
+and `is_connected()` could stay true with a dead device.
 
 Enable the crate's `serial` feature for physical ports. Through the `rusty-modbus`
 facade, use `rtu-serial`; the smaller `rtu` feature does not pull in `tokio-serial`.

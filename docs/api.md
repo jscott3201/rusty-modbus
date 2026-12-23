@@ -208,7 +208,8 @@ adapter may hold the bytes longer than that.
 limits a whole attempt: the wait for the line, the sending and the answer. If it ends first,
 the caller gets its timeout, but the request stays pending in the transport. Set it above
 two response timeouts and the quiet time, or a request that follows a fault can time out
-before it is sent.
+before it is sent. For RTU-over-TCP, set `TcpConfig::read_timeout` below it. The defaults are
+30 s and 5 s, and `is_connected()` can stay true if the timeout of the client ends first.
 
 RTU has no request number. An answer that comes after the quiet time can still be taken for
 the answer to the next request. And if a port returns the client's own bytes, a write whose

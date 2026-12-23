@@ -156,6 +156,53 @@ async fn rtu_over_tcp_round_trip() {
     server.await.unwrap();
 }
 
+/// The connection closes after a timeout, so no retry can go out. That must not look like a
+/// fault of the network.
+#[tokio::test]
+async fn a_read_from_a_dead_device_over_tcp_is_a_timeout_with_retries_too() {
+    use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient};
+    use rusty_modbus_rtu::RtuOverTcpTransport;
+    use rusty_modbus_tcp::TcpConfig;
+    use rusty_modbus_types::UnitId;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+
+    let short = Duration::from_millis(50);
+    // The timeout of the transport ends first, or that of the client.
+    for (read_timeout, client_timeout) in [(short, TIMEOUT), (TIMEOUT, short)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let device = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut received = Vec::new();
+            stream.read_to_end(&mut received).await.unwrap();
+            received.len()
+        });
+
+        let config = TcpConfig {
+            read_timeout: Some(read_timeout),
+            ..TcpConfig::default()
+        };
+        let (sink, stream) = RtuOverTcpTransport::connect(addr, config).await.unwrap();
+        let config = ClientConfig {
+            timeout: client_timeout,
+            ..ClientConfig::default()
+        };
+        assert!(config.retry.max_retries > 0);
+        let client = ModbusClient::from_rtu_transport(sink, stream, config);
+
+        let error = client
+            .read_holding_registers(UnitId(1), 0, 1)
+            .await
+            .unwrap_err();
+        let ClientError::RetriesExhausted { last_error, .. } = error else {
+            panic!("{error:?} with a timeout of {read_timeout:?} for the answer");
+        };
+        assert!(matches!(*last_error, ClientError::Timeout));
+        assert_eq!(device.await.unwrap(), 8, "one request was sent");
+    }
+}
+
 /// RTU-over-TCP has no request number, so a request whose answer did not come in time
 /// is the last one on its connection.
 #[tokio::test]
