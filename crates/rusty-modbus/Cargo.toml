@@ -28,7 +28,7 @@ rusty-modbus-tls = { path = "../rusty-modbus-tls", version = "0.3.0", optional =
 [features]
 default = ["tcp"]
 tcp = ["dep:rusty-modbus-tcp", "dep:rusty-modbus-client", "rusty-modbus-client/tcp"]
-rtu = ["dep:rusty-modbus-rtu", "dep:rusty-modbus-client"]
+rtu = ["dep:rusty-modbus-rtu", "dep:rusty-modbus-client", "rusty-modbus-frame/rtu"]
 rtu-serial = ["rtu", "rusty-modbus-rtu/serial"]
 rtu-tcp = ["rtu"]
 tls = ["dep:rusty-modbus-tls", "rusty-modbus-server?/tls"]

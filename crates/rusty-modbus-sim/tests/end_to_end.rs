@@ -15,7 +15,7 @@ use rusty_modbus_sim::ModbusSimulator;
 use rusty_modbus_types::{Address, DataTable, ExceptionCode, UnitId};
 use tokio::time::{Instant, sleep_until};
 
-/// Two power meters behind a gateway. Meter 2 has three faults, one after the other.
+/// Two power meters behind a gateway. Meter 2 has four faults, one after the other.
 const METERS: &str = r#"{
   "units": [
     {
@@ -35,7 +35,8 @@ const METERS: &str = r#"{
       "faults": [
         { "type": "silence", "start_ms": 10000, "end_ms": 20000 },
         { "type": "restart", "start_ms": 30000, "end_ms": 32000, "registers": "initial" },
-        { "note": "the gateway cannot reach it", "type": "exception", "code": 11, "start_ms": 40000, "end_ms": 50000 }
+        { "note": "the gateway cannot reach it", "type": "exception", "code": 11, "start_ms": 40000, "end_ms": 50000 },
+        { "note": "the gateway has no way to it", "type": "exception", "code": 10, "start_ms": 50000, "end_ms": 60000 }
       ]
     }
   ]
@@ -155,7 +156,7 @@ async fn one_meter_is_read_on_while_the_other_is_silent_restarts_and_is_out_of_r
     let connection = simulator.connect_in_memory().unwrap();
     let client = ReadOnlyClient::new(ModbusClient::from_stream(connection, config));
 
-    for second in (1..60).step_by(2) {
+    for second in (1..70).step_by(2) {
         sleep_until(start + Duration::from_secs(second)).await;
         if second == 25 {
             for unit in [ONE, TWO] {
@@ -163,7 +164,13 @@ async fn one_meter_is_read_on_while_the_other_is_silent_restarts_and_is_out_of_r
                 unit.set_holding_register(VOLTAGE, 2410).unwrap();
             }
         }
-        let (one, two) = tokio::join!(read_meter(&client, ONE), read_meter(&client, TWO));
+        let one = async {
+            let one = read_meter(&client, ONE).await;
+            (one, start.elapsed())
+        };
+        let ((one, end_of_one), two) = tokio::join!(one, read_meter(&client, TWO));
+        // The clock moves only when everything waits, so this did not wait for meter 2.
+        assert_eq!(end_of_one, Duration::from_secs(second));
 
         let voltage = if second < 25 { 230.0 } else { 241.0 };
         assert_eq!(
@@ -176,6 +183,11 @@ async fn one_meter_is_read_on_while_the_other_is_silent_restarts_and_is_out_of_r
             40..50 => assert_eq!(
                 exception(two),
                 ExceptionCode::GatewayTargetDeviceFailedToRespond,
+                "{second} s"
+            ),
+            50..60 => assert_eq!(
+                exception(two),
+                ExceptionCode::GatewayPathUnavailable,
                 "{second} s"
             ),
             // The restart brings the voltage from before back.

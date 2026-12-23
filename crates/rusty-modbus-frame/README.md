@@ -17,7 +17,7 @@ codecs.
 
 `rtu::decode_response` takes the first response off a buffer. It finds the length from
 the function code, the counts and the pending request, and checks the CRC once at that
-length. The RTU clients in `rusty-modbus-rtu` are built on it.
+length.
 
 ## RTU-over-TCP framing
 
