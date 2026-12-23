@@ -628,6 +628,100 @@ async fn concurrent_atomic_read_write_results_are_linearizable() {
     assert!(matches!(final_values, [0xAAAA, 0xAAAA] | [0x5555, 0x5555]));
 }
 
+#[tokio::test]
+async fn direct_atomic_read_write_reaches_the_last_register() {
+    let store = InMemoryStore::new(StoreConfig {
+        holding_register_count: 4,
+        ..StoreConfig::default()
+    });
+    store.set_holding_register(2, 0x1234).unwrap();
+
+    let mut read = [0; 4];
+    store
+        .read_write_registers(
+            2,
+            RegistersMut::from_be_bytes(&mut read),
+            3,
+            Registers::from_be_bytes(&[0xBE, 0xEF]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read, [0x12, 0x34, 0xBE, 0xEF]);
+}
+
+#[tokio::test]
+async fn a_write_that_does_not_fit_changes_nothing() {
+    let store = InMemoryStore::new(StoreConfig {
+        holding_register_count: 4,
+        coil_count: 12,
+        ..StoreConfig::default()
+    });
+
+    for address in 0..=4 {
+        let values = [0xFF; 10];
+        let result = store
+            .write_registers(address, Registers::from_be_bytes(&values))
+            .await;
+        assert_eq!(result, Err(ExceptionCode::IllegalDataAddress));
+    }
+    for address in 0..=12 {
+        let result = store
+            .write_bits(address, Bits::new(&[0xFF, 0xFF], 13))
+            .await;
+        assert_eq!(result, Err(ExceptionCode::IllegalDataAddress));
+    }
+
+    for address in 0..4 {
+        assert_eq!(store.holding_register(address), Ok(0));
+    }
+    for address in 0..12 {
+        assert_eq!(store.coil(address), Ok(false));
+    }
+}
+
+/// Blocks of 0x00 and of 0xFF are written in turn until both readers have seen 20 changes.
+/// Each block that they read has to be of one write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_sees_all_of_a_concurrent_write_or_nothing() {
+    const CHANGES: usize = 20;
+    let store = Arc::new(InMemoryStore::new(StoreConfig::default()));
+
+    let readers = [true, false].map(|bits| {
+        let store = Arc::clone(&store);
+        tokio::spawn(async move {
+            let mut block = [0; 246];
+            let (mut last, mut changes) = (0, 0);
+            while changes < CHANGES {
+                if bits {
+                    let values = BitsMut::new(&mut block, 1968);
+                    store.read_bits(BitTable::Coil, 0, values).await.unwrap();
+                } else {
+                    let values = RegistersMut::from_be_bytes(&mut block);
+                    store
+                        .read_registers(RegisterTable::Holding, 0, values)
+                        .await
+                        .unwrap();
+                }
+                assert!(block.iter().all(|&byte| byte == block[0]), "{block:02X?}");
+                changes += usize::from(block[0] != last);
+                last = block[0];
+            }
+        })
+    });
+
+    while !readers.iter().all(tokio::task::JoinHandle::is_finished) {
+        for value in [0xFF, 0x00] {
+            let block = [value; 246];
+            let registers = Registers::from_be_bytes(&block);
+            store.write_registers(0, registers).await.unwrap();
+            store.write_bits(0, Bits::new(&block, 1968)).await.unwrap();
+        }
+    }
+    for reader in readers {
+        reader.await.unwrap();
+    }
+}
+
 #[test]
 fn oversized_store_config_is_rejected_before_allocation() {
     let config = StoreConfig {

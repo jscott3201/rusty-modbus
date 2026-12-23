@@ -28,7 +28,7 @@ default = []
 tls = ["dep:rusty-modbus-tls"]
 
 [dev-dependencies]
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 rusty-modbus-client = { path = "../rusty-modbus-client" }
 rcgen = "0.14"
 tempfile = "3"

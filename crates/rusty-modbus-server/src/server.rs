@@ -398,7 +398,56 @@ fn response_frame(txn_id: u16, unit_id: UnitId, pdu: Bytes) -> Frame {
 
 #[cfg(test)]
 mod tests {
+    use rusty_modbus_tcp::TransportError;
+
     use super::*;
+    use crate::store::memory::{InMemoryStore, StoreConfig};
+
+    /// A connection on which a request arrives every millisecond, without an end.
+    struct Endless;
+
+    impl TransportStream for Endless {
+        async fn recv(&mut self) -> Result<Frame, TransportError> {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            Ok(response_frame(1, UnitId(1), Bytes::from_static(&[0x07])))
+        }
+    }
+
+    impl TransportSink for Endless {
+        fn send(&mut self, _: Frame) -> impl Future<Output = Result<(), TransportError>> {
+            std::future::ready(Ok(()))
+        }
+    }
+
+    /// The clock of this test stands still until all tasks wait, so the times are exact.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_drops_requests_for_10_ms_or_half_of_the_time_that_is_left() {
+        for (timeout, limit) in [(60_000, 10), (10, 5)].map(|(timeout, limit)| {
+            let ms = Duration::from_millis;
+            (ms(timeout), ms(limit))
+        }) {
+            let listener =
+                TcpServerListener::bind("127.0.0.1:0".parse().unwrap(), TcpServerConfig::default())
+                    .await
+                    .unwrap();
+            let lifecycle = ServerLifecycle::new(listener.metrics());
+            lifecycle.install_supervisor(tokio::spawn(async { ShutdownOutcome::Drained }));
+            lifecycle.shutdown(timeout).await;
+
+            let units = Arc::new(Arc::new(InMemoryStore::new(StoreConfig::default())).into());
+            let peer = listener.local_addr().unwrap();
+            let start = Instant::now();
+            handle_connection(Endless, Endless, peer, units, lifecycle).await;
+
+            // The timer works in whole milliseconds and may round up.
+            let took = start.elapsed();
+            assert!(took >= limit, "{took:?} for {timeout:?}");
+            assert!(
+                took <= limit + Duration::from_millis(1),
+                "{took:?} for {timeout:?}"
+            );
+        }
+    }
 
     #[test]
     fn accept_backoff_caps_and_resets() {
