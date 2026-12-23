@@ -56,10 +56,12 @@ pub enum ClientError {
     #[error("not connected")]
     NotConnected,
 
-    /// Max retries exhausted.
+    /// Max retries exhausted, or no retry could go out because the connection closed after
+    /// a timeout. [`ModbusClient::is_connected`](crate::ModbusClient::is_connected) is then
+    /// false, and later requests fail.
     #[error("retries exhausted after {attempts} attempts: {last_error}")]
     RetriesExhausted {
-        /// Number of attempts made.
+        /// Number of attempts made, with one that found the connection closed.
         attempts: u32,
         /// The last error encountered. If the attempt after a timeout finds the
         /// connection closed, this is the timeout.

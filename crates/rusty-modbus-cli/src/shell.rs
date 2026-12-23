@@ -102,7 +102,7 @@ pub async fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> 
             }
             _ => match execute_command(&client, unit_id, &cmd, config.format).await {
                 Ok(()) => {}
-                Err(ClientError::Transport(_)) | Err(ClientError::NotConnected) => {
+                Err(error) if connection_lost(&error, client.is_connected()) => {
                     eprintln!("Connection lost. Reconnecting...");
                     match connect(&config, unit_id).await {
                         Ok(new_client) => {
@@ -127,6 +127,18 @@ pub async fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> 
     }
     println!("Goodbye.");
     Ok(())
+}
+
+/// Whether the shell has to reconnect, and then repeats the command.
+///
+/// A read that timed out may have found the connection closed when it was tried again. A
+/// write that timed out returns [`ClientError::Timeout`] and must not be repeated.
+fn connection_lost(error: &ClientError, connected: bool) -> bool {
+    match error {
+        ClientError::Transport(_) | ClientError::NotConnected => true,
+        ClientError::RetriesExhausted { .. } => !connected,
+        _ => false,
+    }
 }
 
 async fn connect(

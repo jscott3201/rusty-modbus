@@ -101,7 +101,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - If an attempt timed out and the next one finds the connection closed, `ModbusClient`
   returns `ClientError::RetriesExhausted` with the timeout. It used to return
   `NotConnected` or `TransportError::Disconnected`, as for a fault of the network. This also
-  applies to Modbus/TCP, when the server closes the connection after the timeout.
+  applies to Modbus/TCP, if the server closes the connection in the normal way after the
+  timeout. The client has ended then, so code that opens a new one has to check
+  `is_connected()` after this error. `attempts` includes the one that found the connection
+  closed. In Python the exception is `RetryError` and no longer `ConnectionError`.
 - **Breaking:** an RTU client refuses an answer that does not fit its request in the
   transport: another function, count, sub-function or type, or other fields in the echo of
   a write. The error is `FrameError::AnswerMismatch` in a `TransportError`. It used to be

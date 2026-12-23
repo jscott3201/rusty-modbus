@@ -184,7 +184,9 @@ custom function or an FC 0x2B type other than 0x0E. `ModbusClient` has no call f
 
 A connection that closes does so at once, also while both halves still exist. It stays
 closed: `ModbusClient` then returns `ClientError::NotConnected`. If it closed because no
-answer came in time, a retry cannot go out, and the caller gets the timeout.
+answer came in time, a retry cannot go out, and the caller gets
+`ClientError::RetriesExhausted` with the timeout. The client has ended then too, so check
+`is_connected()` after this error.
 
 After a fault, wait at least as long as the slowest device takes to answer before you open a
 new client. A bridge can pass a late answer from its serial side to the new connection, and

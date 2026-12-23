@@ -11,7 +11,8 @@ use rusty_modbus_client::{ClientConfig, ModbusClient};
 use rusty_modbus_sim::{ModbusSimulator, generic_io};
 use rusty_modbus_types::UnitId;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::time;
 
@@ -263,6 +264,56 @@ async fn server_command_serves_seeded_memory_store() {
 
     assert_eq!(regs, vec![0xBEEF]);
     assert_eq!(coils, vec![true]);
+}
+
+/// The first connection takes a read and its retry, and closes without an answer.
+#[tokio::test]
+async fn shell_reconnects_if_the_connection_closes_after_a_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut request = [0; 12];
+        let (mut first, _) = listener.accept().await.unwrap();
+        for _ in 0..2 {
+            first.read_exact(&mut request).await.unwrap();
+        }
+        drop(first);
+
+        let (mut second, _) = listener.accept().await.unwrap();
+        second.read_exact(&mut request).await.unwrap();
+        let [id_high, id_low, ..] = request;
+        let answer = [id_high, id_low, 0, 0, 0, 5, 1, 3, 2, 0x12, 0x34];
+        second.write_all(&answer).await.unwrap();
+        // The shell closes the connection.
+        let _ = second.read(&mut request).await;
+    });
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_modbus"))
+        .args(["--host", &addr.to_string(), "--unit-id", "1"])
+        .args(["--timeout", "1", "--format", "json", "shell"])
+        // The shell keeps its history there.
+        .env("HOME", env!("CARGO_TARGET_TMPDIR"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let commands = b"read holding-registers 0 1\nexit\n";
+    stdin.write_all(commands).await.unwrap();
+    drop(stdin);
+
+    let output = time::timeout(Duration::from_secs(30), child.wait_with_output())
+        .await
+        .expect("the shell did not end")
+        .unwrap();
+    server.abort();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("Reconnected."), "{stdout}\n{stderr}");
+    assert!(stdout.contains("4660"), "{stdout}\n{stderr}");
 }
 
 fn parse_server_listen_addr(line: &str) -> SocketAddr {
