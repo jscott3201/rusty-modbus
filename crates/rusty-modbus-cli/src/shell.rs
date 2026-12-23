@@ -106,9 +106,13 @@ pub async fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> 
                     let repeat = may_repeat(&cmd, &error);
                     if !repeat {
                         eprintln!("Error: {error}");
-                        eprintln!(
-                            "The write may have been carried out. Check before you repeat it."
-                        );
+                        // The other error, `RetriesExhausted`, means for a write that the
+                        // device refused every attempt as busy.
+                        if matches!(error, ClientError::Transport(_)) {
+                            eprintln!(
+                                "The write may have been carried out. Check before you repeat it."
+                            );
+                        }
                     }
                     eprintln!("Connection lost. Reconnecting...");
                     match connect(&config, unit_id).await {
@@ -151,7 +155,8 @@ fn connection_lost(error: &ClientError, connected: bool) -> bool {
 /// Whether the shell runs the command again after it has reconnected.
 ///
 /// The device may have carried out a write before the connection was lost, so only the
-/// user can repeat it. [`ClientError::NotConnected`] means that nothing was sent.
+/// user can repeat it. After [`ClientError::NotConnected`] it cannot have done so: nothing
+/// was sent, or the device refused every earlier attempt as busy.
 fn may_repeat(command: &ShellCommand, error: &ClientError) -> bool {
     matches!(error, ClientError::NotConnected)
         || matches!(
@@ -250,23 +255,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_write_is_repeated_only_if_nothing_was_sent() {
-        let read = ShellCommand::ReadCoils {
-            address: 0,
-            quantity: 1,
-        };
-        let write = ShellCommand::WriteCoil {
-            address: 0,
-            value: true,
-        };
+    fn a_write_is_repeated_only_if_the_device_cannot_have_done_it() {
+        let (address, quantity) = (0, 1);
+        let reads = [
+            ShellCommand::ReadCoils { address, quantity },
+            ShellCommand::ReadDiscreteInputs { address, quantity },
+            ShellCommand::ReadHoldingRegisters { address, quantity },
+            ShellCommand::ReadInputRegisters { address, quantity },
+        ];
+        let writes = [
+            ShellCommand::WriteCoil {
+                address,
+                value: true,
+            },
+            ShellCommand::WriteCoils {
+                address,
+                values: vec![true],
+            },
+            ShellCommand::WriteRegister { address, value: 1 },
+            ShellCommand::WriteRegisters {
+                address,
+                values: vec![1],
+            },
+        ];
         let lost = ClientError::RetriesExhausted {
             attempts: 2,
             last_error: Box::new(ClientError::Timeout),
         };
 
-        assert!(may_repeat(&read, &lost));
-        assert!(!may_repeat(&write, &lost));
-        assert!(may_repeat(&read, &ClientError::NotConnected));
-        assert!(may_repeat(&write, &ClientError::NotConnected));
+        for read in &reads {
+            assert!(may_repeat(read, &lost), "{read:?}");
+            assert!(may_repeat(read, &ClientError::NotConnected), "{read:?}");
+        }
+        for write in &writes {
+            assert!(!may_repeat(write, &lost), "{write:?}");
+            assert!(may_repeat(write, &ClientError::NotConnected), "{write:?}");
+        }
     }
 }

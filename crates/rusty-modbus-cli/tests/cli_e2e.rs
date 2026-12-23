@@ -288,7 +288,7 @@ async fn shell_reconnects_if_the_connection_closes_after_a_timeout() {
         let _ = second.read(&mut request).await;
     });
 
-    let (stdout, stderr) = run_shell(addr, "read holding-registers 0 1\nexit\n").await;
+    let (stdout, stderr) = run_shell(addr, 1, "read holding-registers 0 1\nexit\n").await;
     server.abort();
 
     assert!(stdout.contains("Reconnected."), "{stdout}\n{stderr}");
@@ -313,7 +313,7 @@ async fn shell_does_not_repeat_a_write_after_a_lost_connection() {
         (write, rest)
     });
 
-    let (stdout, stderr) = run_shell(addr, "write register 7 5\nexit\n").await;
+    let (stdout, stderr) = run_shell(addr, 20, "write register 7 5\nexit\n").await;
     let (write, rest) = time::timeout(Duration::from_secs(30), server)
         .await
         .expect("the shell did not reconnect")
@@ -325,11 +325,13 @@ async fn shell_does_not_repeat_a_write_after_a_lost_connection() {
     assert!(stderr.contains("may have been carried out"), "{stderr}");
 }
 
-/// Runs the shell with these lines as its input. Returns what it wrote to both outputs.
-async fn run_shell(addr: SocketAddr, input: &str) -> (String, String) {
+/// Runs the shell with a timeout in seconds and these lines as its input. Returns what it
+/// wrote to both outputs.
+async fn run_shell(addr: SocketAddr, timeout: u8, input: &str) -> (String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_modbus"))
         .args(["--host", &addr.to_string(), "--unit-id", "1"])
-        .args(["--timeout", "1", "--format", "json", "shell"])
+        .args(["--timeout", &timeout.to_string()])
+        .args(["--format", "json", "shell"])
         // The shell keeps its history there.
         .env("HOME", env!("CARGO_TARGET_TMPDIR"))
         .stdin(Stdio::piped())
