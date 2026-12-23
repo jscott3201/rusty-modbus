@@ -14,9 +14,10 @@
 //! | Sending fails, or takes too long | Fails | Wait for quiet | Close |
 //! | Bytes with no request pending | – | Wait for quiet | Close |
 //!
-//! Three limits remain. An answer that comes after the quiet time can still be taken for the
+//! Four limits remain. An answer that comes after the quiet time can still be taken for the
 //! next one. So can an answer that reaches a new connection, or a port that was opened again.
-//! And a port that returns the client's own bytes makes some writes look answered.
+//! So can the second copy from a device that answers twice, if the line was silent between the
+//! two. And a port that returns the client's own bytes makes some writes look answered.
 //!
 //! # Two ways to pass in what was received
 //!
@@ -26,6 +27,70 @@
 //!   [`Assembler`](crate::rtu::assembler::Assembler). It passes in its frames with
 //!   [`RtuClient::on_frame`], says with [`RtuClient::on_discarded`] that one was thrown away,
 //!   and calls [`RtuClient::on_activity`] when bytes arrive.
+//!
+//! In firmware, an interrupt puts each byte with its time into a queue, and the main loop does
+//! this:
+//!
+//! ```
+//! use rusty_modbus_core::client::rtu::{Action, RtuClient};
+//! use rusty_modbus_core::rtu::assembler::{Assembler, Outcome};
+//! use rusty_modbus_core::time::Instant;
+//!
+//! /// Does all that is due at `now`, with the bytes that have come until then.
+//! fn work(
+//!     client: &mut RtuClient,
+//!     assembler: &mut Assembler,
+//!     queue: impl Iterator<Item = (Instant, u8)>,
+//!     now: Instant,
+//! ) {
+//!     // If a frame has left, `client.on_sent` comes first.
+//!     for (time, byte) in queue {
+//!         pass_on(client, time, assembler.on_byte(time, byte));
+//!         // A part of a frame keeps the next request back.
+//!         client.on_activity(time);
+//!     }
+//!     if assembler.next_deadline().is_some_and(|end| end <= now) {
+//!         pass_on(client, now, assembler.on_deadline(now));
+//!     }
+//!     client.on_deadline(now);
+//!     loop {
+//!         match client.poll_action() {
+//!             Action::Send(frame) => { /* Start to send it. */ }
+//!             Action::Idle => break,
+//!             other => { /* Stop sending, or tell the caller its result. */ }
+//!         }
+//!     }
+//!     // Sleep until a byte comes, or until `next_deadline` of the client or the assembler.
+//! }
+//!
+//! fn pass_on(client: &mut RtuClient, time: Instant, outcome: Outcome<'_>) {
+//!     match outcome {
+//!         Outcome::Frame(frame) => {
+//!             if let Some(request) = client.on_frame(time, &frame) { /* Read `frame.pdu`. */ }
+//!         }
+//!         Outcome::Discarded(reason) => client.on_discarded(time, reason),
+//!         Outcome::Progress | Outcome::Recovered(_) => {}
+//!     }
+//! }
+//! # use rusty_modbus_core::client::{Request, rtu::Config};
+//! # use rusty_modbus_core::rtu::{CharacterBits, Timing};
+//! # use rusty_modbus_core::time::Duration;
+//! # let ms = |ms: u64| Instant::from_nanos(ms * 1_000_000);
+//! # let timing = Timing::for_line(9_600.try_into().unwrap(), CharacterBits::Eleven);
+//! # let mut assembler = Assembler::new(timing);
+//! # let mut client = RtuClient::new(Config::serial(timing, Duration::from_nanos(1_000_000_000)));
+//! # client.submit(ms(0), &Request::new(1, &[0x03, 0, 0, 0, 1])).unwrap();
+//! # assert!(matches!(client.poll_action(), Action::Send(_)));
+//! # client.on_sent(ms(9));
+//! # let answer = [1, 0x03, 2, 0, 5, 0x78, 0x47];
+//! # let mut queue = (20..).map(ms).zip(answer);
+//! # // Too early for the end of the frame. The request is not done.
+//! # work(&mut client, &mut assembler, queue.by_ref(), ms(27));
+//! # client.submit(ms(27), &Request::new(1, &[0x07])).unwrap_err();
+//! # work(&mut client, &mut assembler, queue, ms(40));
+//! # client.submit(ms(40), &Request::new(1, &[0x07])).unwrap();
+//! # assert!(matches!(client.poll_action(), Action::Send(_)));
+//! ```
 //!
 //! [adr]: https://github.com/jscott3201/rusty-modbus/blob/main/docs/adr/0012-protocol-cores-and-rtu-frame-end.md
 
@@ -377,9 +442,9 @@ impl RtuClient {
     /// Takes the frame at the start of `input`, which is all that was received and not used
     /// yet.
     ///
-    /// Remove [`Received::used`] bytes from the front, and call this again until it uses
-    /// nothing more. While a frame is being sent, only bytes from before it are used. Pass
-    /// the others in again after that.
+    /// Remove [`Received::used`] bytes from the front and no others, and call this again until
+    /// it uses nothing more. While a frame is being sent, only bytes from before it are used.
+    /// Pass the others in again after that.
     ///
     /// The time of the last byte is that of the first call that has it.
     pub fn on_bytes<'a>(&mut self, now: Instant, input: &'a [u8]) -> Received<'a> {

@@ -108,7 +108,7 @@ let result = loop {
             client.on_sent(now());
         }
         // Wait for bytes, but not longer than until `client.next_deadline()`. When that
-        // time has come, call `client.on_deadline(now())`.
+        // time has come, pass in what is there, and then call `client.on_deadline(now())`.
         Action::Idle => {
             let input = client.on_bytes(now(), &received);
             if let Some(answer) = input.answer {

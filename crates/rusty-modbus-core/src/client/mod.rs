@@ -11,10 +11,17 @@
 //!   `now`. A `now` earlier than the last one counts as the last one.
 //! - After each call it runs `poll_action` until that returns `Idle`. An action can be a
 //!   frame to send, the end of an attempt, the result of a request, or the end of the
-//!   connection.
-//! - It reports when the last byte of a frame has left, or that sending failed.
-//! - At the time in `next_deadline`, it passes in the bytes that it already holds and then
-//!   calls `on_deadline`.
+//!   connection. It goes on until `Idle` after `Close` too, because results can still follow.
+//! - It reports when the last byte of a frame has left, or that sending failed. If its caller
+//!   can vanish while it writes, as with a future that is dropped, a guard has to call
+//!   `on_send_failed`. Otherwise the client waits for the time limit of sending.
+//! - It keeps what it receives in a buffer, and removes only the bytes that the client has
+//!   used. The client on RTU knows how many the host still holds, so the host never clears
+//!   that buffer itself.
+//! - On RTU, no answer is taken while a frame is being sent. After `on_sent`, the host passes
+//!   in again what it holds.
+//! - At the time in `next_deadline`, it keeps to this order: it reports the end of sending, if
+//!   the frame has left, then passes in the bytes that it holds, and then calls `on_deadline`.
 //!
 //! Every request that `submit` takes gets exactly one result, as the action `Done`. The
 //! answer itself comes from the call that takes the bytes, and borrows from them, so nothing
@@ -26,8 +33,9 @@
 //! # Time limits
 //!
 //! 1. A request waits for its turn, from `submit` or from the end of the delay before it is
-//!    sent again. If its turn does not come in time, it ends with [`Reason::NotSent`]. One
-//!    whose turn came in time is sent, also if the host looks later.
+//!    sent again. If its turn does not come in time, it ends with [`Reason::NotSent`], or with
+//!    the error of the attempt before if there was one. A request whose turn came in time is
+//!    sent, also if the host looks later.
 //! 2. Sending has a limit of its own. Past it, the frame counts as sent in part.
 //! 3. The time for the answer starts when sending ends. Each request can have its own.
 //!
@@ -48,6 +56,9 @@ pub use request::{Repeat, Request, Retries};
 use crate::time::Instant;
 
 /// Names a request that a client has taken.
+///
+/// Use it only with that client. A new one, such as after a reconnect, starts to count again,
+/// and an old name can then be that of one of its requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestId {
     place: u16,
