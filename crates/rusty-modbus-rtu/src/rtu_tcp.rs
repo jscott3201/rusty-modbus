@@ -26,6 +26,18 @@ pub struct RtuOverTcpTransport;
 impl RtuOverTcpTransport {
     /// Connect to a remote RTU-over-TCP endpoint and return split halves.
     ///
+    /// `config.read_timeout` is the time for each answer, from the end of sending. When it
+    /// ends, the connection closes. `config.write_timeout` limits the writing of one
+    /// request.
+    ///
+    /// For `ModbusClient`, set `config.read_timeout` below `ClientConfig::timeout`. If the
+    /// timeout of the client ends first, the connection stays open until the next request
+    /// or retry, and `is_connected()` stays true.
+    ///
+    /// After a fault, wait at least as long as the slowest device takes to answer before
+    /// you connect again. A bridge can pass a late answer from its serial side to the new
+    /// connection, and the first request there can take it for its own.
+    ///
     /// # Errors
     ///
     /// Returns [`RtuError::Timeout`] if the connection cannot be established
@@ -46,15 +58,16 @@ impl RtuOverTcpTransport {
     }
 }
 
-/// TCP has no silent intervals, and loses no bytes. Bad input means that the two ends
-/// disagree about where a frame starts, so the connection cannot be used after it.
+/// TCP has no silent intervals, so nothing tells when an old answer can no longer come.
+/// The connection cannot be used after a fault.
 pub(crate) fn link_config(config: &TcpConfig) -> LinkConfig {
     LinkConfig {
         silence: Duration::ZERO,
+        quiet: None,
+        turnaround: Duration::ZERO,
         character_time: Duration::ZERO,
-        close_on_bad_input: true,
-        send_timeout: config.write_timeout,
-        recv_timeout: config.read_timeout,
+        write_timeout: config.write_timeout,
+        response_timeout: config.read_timeout,
     }
 }
 
@@ -77,15 +90,16 @@ fn configure_socket(stream: &TcpStream, config: &TcpConfig) -> Result<(), RtuErr
 
 /// Write half of an RTU-over-TCP transport.
 ///
-/// One request can wait for its answer at a time. Sending a request gives up the one
-/// before it.
+/// One request can wait for its answer at a time. RTU has no request number, so sending a
+/// request while another one waits closes the connection, and returns
+/// [`TransportError::Disconnected`]. If the whole answer to the other one is already there,
+/// that is dropped instead, and the new request goes out.
 ///
 /// A request whose answer has no known length is refused with
 /// [`TransportError::Frame`], and nothing is sent.
 /// [`send_with_answer_length`](Self::send_with_answer_length) takes the length.
 ///
-/// If sending stops partway, the peer still waits for the rest. The next call then
-/// returns [`TransportError::Disconnected`] and closes the connection.
+/// If sending stops partway, the peer still waits for the rest, so the connection closes.
 pub struct RtuTcpSink {
     link: LinkSink<TcpStream>,
 }
@@ -117,9 +131,10 @@ impl TransportSink for RtuTcpSink {
 /// It returns the answer to the pending request, however many pieces it arrives in.
 /// Answers from other units are dropped.
 ///
-/// A frame with a wrong CRC or without a valid length closes the connection, and so do
-/// bytes that arrive when no request is pending. The transport does not look for the
-/// start of another frame.
+/// The connection closes when a frame has a wrong CRC, has no valid length or does not
+/// answer the request, and when bytes arrive with no request pending. It also closes when
+/// no answer comes in time: [`TransportError::NoAnswer`] then names the request. With no
+/// request pending, the wait has no limit.
 pub struct RtuTcpRecvStream {
     link: LinkStream<TcpStream>,
 }

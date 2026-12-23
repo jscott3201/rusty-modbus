@@ -12,5 +12,6 @@ description = "Modbus framing and RTU timing without I/O (no_std)"
 readme = "README.md"
 
 [dependencies]
+rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.2.0", default-features = false }
 rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0", default-features = false }
 zerocopy = "0.8"

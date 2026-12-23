@@ -31,11 +31,29 @@ the client does not report Acknowledge as success or replay the request.
 `ModbusClient::from_rtu_transport` sends one request at a time, because an RTU frame has
 no transaction number.
 
-On a serial port, a frame with a wrong CRC or without a valid length fails only the
-request that waits for an answer. The error is `ClientError::Transport` with
-`TransportError::FrameDropped`; the client stays connected and does not retry the
-request. Over RTU-over-TCP the same fault ends the client, and later calls return
-`ClientError::NotConnected`.
+On a serial port, a fault fails only the request that waits for an answer, and the client
+stays connected:
+
+- No answer in time gives `ClientError::Timeout`.
+- A bad frame, or an answer that does not fit the request, gives `ClientError::Transport`
+  with `TransportError::FrameDropped`. The client does not retry the request.
+
+The next request then waits until the line is quiet. If that takes too long, it fails with
+`TransportError::LineBusy`, and nothing was sent. The client does not retry it.
+
+Over RTU-over-TCP each of these faults ends the client, and later calls return
+`ClientError::NotConnected`. If no answer comes in time and retries are on, no retry can go
+out. A read then returns `ClientError::RetriesExhausted` with the timeout in it.
+
+A request also ends the client if the caller gave up the one before it, unless the whole
+answer to that one has come. This request returns `ClientError::Transport` with
+`TransportError::Disconnected`, and only later ones return `NotConnected`.
+
+A request that ends by `ClientConfig::timeout` counts as given up, and `is_connected()` can
+stay true after it. Over RTU-over-TCP, set `TcpConfig::read_timeout` below that timeout.
+
+`ClientConfig::timeout` limits a whole attempt, with the wait for the line. Set it above two
+response timeouts and the quiet time of the line.
 
 The [`rusty-modbus-rtu` README](../rusty-modbus-rtu/README.md) has the rules for the
 answers.

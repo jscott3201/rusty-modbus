@@ -935,7 +935,7 @@
         "spec_response_encode"
       ],
       "evidence_gap": {
-        "detail": "Gateway raw forwarding does not use typed client methods, so it does not correlate register response byte counts with initiating request quantities.",
+        "detail": "The RTU-over-TCP transport checks the byte count of a register response against its request before the gateway forwards it. No conformance test shows this for the gateway.",
         "owner": "maintainers",
         "follow_up": "PR-402",
         "profiles": [
@@ -968,7 +968,7 @@
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Gateway raw forwarding validates response envelope identity but does not invoke typed request-aware quantity validation."
+          "reason": "The transport checks the quantity of a response before the gateway forwards it, but no conformance test shows this."
         },
         {
           "profile": "simulator",
@@ -1022,7 +1022,7 @@
         "spec_owned_response"
       ],
       "evidence_gap": {
-        "detail": "Gateway raw forwarding does not use typed client methods, so exact request-correlated quantity validation remains a gateway-owned gap.",
+        "detail": "The RTU-over-TCP transport checks the quantity of a response against its request before the gateway forwards it. No conformance test shows this for the gateway.",
         "owner": "maintainers",
         "follow_up": "PR-402",
         "profiles": [
@@ -1044,7 +1044,7 @@
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Gateway raw forwarding validates response envelope identity but does not invoke typed request-aware quantity validation."
+          "reason": "The transport checks the quantity of a response before the gateway forwards it, but no conformance test shows this."
         },
         {
           "profile": "rtu-over-tcp-extension",
@@ -2504,7 +2504,7 @@
         "spec_rtu_transport"
       ],
       "evidence_gap": {
-        "detail": "A request waits for t3.5 of silence since the last byte sent or received. On receive a hosted port cannot measure silence, so the client goes by the expected length, and it does not yet wait for a quiet line after a timeout or a bad frame.",
+        "detail": "A request waits for t3.5 of silence since the last byte sent or received. On receive a hosted port cannot measure silence, so the client goes by the expected length. After a timeout or a bad frame it waits until the line has been quiet for a set time.",
         "owner": "maintainers",
         "follow_up": "PR-103"
       },
@@ -2778,16 +2778,18 @@
         "spec_rtu_serial"
       ],
       "evidence_gap": {
-        "detail": "On serial a bad frame fails only its request, and later exchanges work. The client does not yet wait for a quiet line, so the rest of a bad frame that arrives after the next request was sent can spoil that one too.",
+        "detail": "The RTU-over-TCP connection behind the gateway closes after a bad frame. The gateway does not know whether the line behind the connection is quiet.",
         "owner": "maintainers",
-        "follow_up": "PR-103"
+        "follow_up": "PR-103",
+        "profiles": [
+          "gateway"
+        ]
       },
       "assessments": [
         {
           "profile": "physical-rtu-client",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "A bad frame fails only its request. The wait for a quiet line after it is not implemented."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "physical-rtu-responder",
@@ -2834,16 +2836,15 @@
         "spec_rtu_transport"
       ],
       "evidence_gap": {
-        "detail": "A request waits for t3.5 since the last byte was received or has left the port. The time at which it leaves is worked out from the baud rate, and a USB adapter can hold bytes longer. A wait for a quiet line after a timeout or a bad frame, and a turnaround delay after a broadcast, are not implemented.",
+        "detail": "A request waits for t3.5 since the last byte was received or has left the port. The time at which it leaves is worked out from the baud rate, and a USB adapter can hold bytes longer. After a fault, a request waits until the line has been quiet for a set time, and after a broadcast it waits for a turnaround time. None of this has been measured on a real line.",
         "owner": "maintainers",
         "follow_up": "PR-103"
       },
       "assessments": [
         {
           "profile": "physical-rtu-client",
-          "disposition": "compatibility-deviation",
-          "evidence": "implemented",
-          "reason": "Requests keep t3.5 of silence before them. There is no turnaround delay after a broadcast and no wait for a quiet line after a timeout or a bad frame."
+          "disposition": "supported",
+          "evidence": "implemented"
         },
         {
           "profile": "gateway",
@@ -3770,7 +3771,7 @@
         "spec_rtu_serial"
       ],
       "evidence_gap": {
-        "detail": "Read chunks, bad frames and the silence before a request are tested on pseudo-terminals and in-memory pipes. Turnaround, the wait for a quiet line and real serial hardware are not verified.",
+        "detail": "Read chunks, late answers and bad frames are tested on pseudo-terminals. The silence before a request, the wait for a quiet line and the turnaround time are tested on in-memory pipes. Real serial hardware is not verified.",
         "owner": "maintainers",
         "follow_up": "PR-103, PR-702"
       },
@@ -3779,7 +3780,7 @@
           "profile": "physical-rtu-client",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Read chunks, bad frames and the silence before a request are tested without hardware. Turnaround and the wait for a quiet line are not implemented."
+          "reason": "Read chunks, bad frames, late answers, silence and turnaround are tested, but without serial hardware."
         },
         {
           "profile": "physical-rtu-responder",
@@ -5080,7 +5081,7 @@
       "title": "RTU transmit turnaround is not modeled from true bus idle/wire completion; noise recovery can terminate the shared reader",
       "priority": "P1",
       "confidence": "Verified source finding / evidence gap",
-      "status": "open",
+      "status": "closed",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-103"
@@ -5090,7 +5091,7 @@
         "RTU-010",
         "CONF-004"
       ],
-      "status_reason": "Partly closed: a bad frame no longer ends the reader, and a request waits for t3.5 since the last byte sent or received. A wait for a quiet line after a timeout or a bad frame, and a turnaround delay after a broadcast, are still open."
+      "status_reason": "Closed as ADR 0012 decides for hosted ports. A bad frame or a late answer no longer ends the reader or spoils the next request: after each fault the client waits until the line has been quiet for a set time. It waits for a turnaround time after a broadcast. The end of sending is worked out from the character time. spec_rtu_serial covers late answers and bad frames on a pseudo-terminal, and these times on in-memory pipes. Real serial hardware is not verified."
     },
     {
       "id": "F-005",

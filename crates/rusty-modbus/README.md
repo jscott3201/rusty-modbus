@@ -3,7 +3,7 @@
 Feature-gated facade for the workspace's Modbus components
 
 > [!WARNING]
-> **The RTU client and the gateway are not ready for live equipment.** See the
+> **The gateway is not ready for live equipment.** See the
 > [project README](https://github.com/jscott3201/rusty-modbus#readme).
 
 Capability and limitation evidence is profile-scoped: [TCP client](../../docs/conformance/ledger.md#profile-tcp-client),

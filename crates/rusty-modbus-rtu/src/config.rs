@@ -44,6 +44,11 @@ pub enum RtuSerialFormat {
     EightNoneOne,
 }
 
+/// The quiet time that [`RtuConfig::new`] sets, or t3.5 if that is longer.
+const DEFAULT_QUIET_TIME: Duration = Duration::from_millis(200);
+/// The turnaround time that [`RtuConfig::new`] sets.
+const DEFAULT_TURNAROUND_TIME: Duration = Duration::from_millis(100);
+
 /// Configuration of a serial port for Modbus RTU.
 ///
 /// The baud rate and the character format have no default, because they must be those
@@ -53,15 +58,26 @@ pub struct RtuConfig {
     baud_rate: NonZeroU32,
     serial_format: RtuSerialFormat,
     response_timeout: Duration,
+    quiet_time: Duration,
+    turnaround_time: Duration,
 }
 
 impl RtuConfig {
     /// Construct an RTU configuration.
     ///
-    /// `response_timeout` limits the wait for an answer when the transport is used on its
-    /// own. In `ModbusClient`, `ClientConfig::timeout` does that, and it counts from the
-    /// start of the request. In both cases `response_timeout` and t3.5 together limit how
-    /// long a request waits until the line is silent.
+    /// `response_timeout` is the time for an answer to arrive in full. It counts from the
+    /// moment at which the last byte of the request has left, so it has to cover the
+    /// slowest device on the line and the longest answer at this baud rate.
+    ///
+    /// The quiet time is 200 ms, or t3.5 if that is longer, and the turnaround time is
+    /// 100 ms. [`with_quiet_time`](Self::with_quiet_time) and
+    /// [`with_turnaround_time`](Self::with_turnaround_time) change them.
+    ///
+    /// In `ModbusClient`, `ClientConfig::timeout` limits a whole attempt: the wait for the
+    /// line, the sending and the answer. After a fault, a request can wait for the line for
+    /// the response timeout and the quiet time together. Set `ClientConfig::timeout` above
+    /// that and one more response timeout, or a request that follows a fault can time out
+    /// before it is sent.
     ///
     /// # Errors
     ///
@@ -72,11 +88,59 @@ impl RtuConfig {
         response_timeout: Duration,
     ) -> Result<Self, RtuConfigError> {
         let baud_rate = NonZeroU32::new(baud_rate).ok_or(RtuConfigError::ZeroBaudRate)?;
-        Ok(Self {
+        let config = Self {
             baud_rate,
             serial_format,
             response_timeout,
+            quiet_time: DEFAULT_QUIET_TIME,
+            turnaround_time: DEFAULT_TURNAROUND_TIME,
+        };
+        Ok(Self {
+            quiet_time: DEFAULT_QUIET_TIME.max(config.resolve().t3_5()),
+            ..config
         })
+    }
+
+    /// Set the quiet time: how long the line must be silent after a fault before the next
+    /// request goes out.
+    ///
+    /// Faults are no answer in time, a bad frame, a frame that does not answer the request,
+    /// a request that was not sent to its end, and bytes that no request has asked for.
+    /// RTU has no request number, so an answer that comes after the quiet time can be
+    /// taken for the answer to the next request.
+    ///
+    /// - It must be longer than the port takes to deliver bytes. A USB adapter can hold them
+    ///   for 16 ms or more, and a serial server on a network for longer.
+    /// - A longer one protects against devices that answer later.
+    /// - It is the price of a fault. Each request to a dead device takes the response
+    ///   timeout and the quiet time from the others on the line.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RtuConfigError::QuietTimeTooShort`] when `quiet_time` is below t3.5.
+    pub fn with_quiet_time(self, quiet_time: Duration) -> Result<Self, RtuConfigError> {
+        let t3_5 = self.resolve().t3_5();
+        if quiet_time < t3_5 {
+            return Err(RtuConfigError::QuietTimeTooShort { quiet_time, t3_5 });
+        }
+        Ok(Self { quiet_time, ..self })
+    }
+
+    /// Set the turnaround time: how long the next request waits after a request that gets
+    /// no answer, from the end of sending. The devices use this time to do what a broadcast
+    /// says.
+    ///
+    /// Those requests are broadcasts and FC 0x08 sub-function 0x0004. The t3.5 between two
+    /// frames also holds after them.
+    ///
+    /// In `ModbusClient`, `ClientConfig::timeout` has to be longer than this time and the
+    /// response timeout together.
+    #[must_use]
+    pub const fn with_turnaround_time(self, turnaround_time: Duration) -> Self {
+        Self {
+            turnaround_time,
+            ..self
+        }
     }
 
     /// Return the configured baud rate in bits per second.
@@ -91,11 +155,22 @@ impl RtuConfig {
         self.serial_format
     }
 
-    /// Return the time limit for one wait for an answer, when the transport is used on its
-    /// own. In `ModbusClient`, `ClientConfig::timeout` limits it.
+    /// Return the time for an answer, from the end of sending.
     #[must_use]
     pub const fn response_timeout(&self) -> Duration {
         self.response_timeout
+    }
+
+    /// Return how long the line must be silent after a fault.
+    #[must_use]
+    pub const fn quiet_time(&self) -> Duration {
+        self.quiet_time
+    }
+
+    /// Return how long the next request waits after one that gets no answer.
+    #[must_use]
+    pub const fn turnaround_time(&self) -> Duration {
+        self.turnaround_time
     }
 
     /// Resolve this configuration to concrete port settings and RTU timers.
@@ -126,6 +201,8 @@ pub struct ResolvedRtuConfig {
     parity: Parity,
     stop_bits: StopBits,
     response_timeout: Duration,
+    quiet_time: Duration,
+    turnaround_time: Duration,
     character_time: Duration,
     timing: Timing,
     timing_mode: RtuTimingMode,
@@ -156,11 +233,22 @@ impl ResolvedRtuConfig {
         self.stop_bits
     }
 
-    /// Return the time limit for one wait for an answer, when the transport is used on its
-    /// own. In `ModbusClient`, `ClientConfig::timeout` limits it.
+    /// Return the time for an answer, from the end of sending.
     #[must_use]
     pub const fn response_timeout(&self) -> Duration {
         self.response_timeout
+    }
+
+    /// Return how long the line must be silent after a fault.
+    #[must_use]
+    pub const fn quiet_time(&self) -> Duration {
+        self.quiet_time
+    }
+
+    /// Return how long the next request waits after one that gets no answer.
+    #[must_use]
+    pub const fn turnaround_time(&self) -> Duration {
+        self.turnaround_time
     }
 
     /// Return the time of one character with its real length of 10 or 11 bits, rounded
@@ -216,6 +304,8 @@ impl From<&RtuConfig> for ResolvedRtuConfig {
             parity,
             stop_bits,
             response_timeout: config.response_timeout(),
+            quiet_time: config.quiet_time(),
+            turnaround_time: config.turnaround_time(),
             character_time: character_time(config.baud_rate, character_bits).into(),
             timing: Timing::for_line(config.baud_rate, character_bits),
             timing_mode,

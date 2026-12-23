@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusty_modbus_frame::frame::FrameHeader;
+use rusty_modbus_tcp::TransportError;
 use rusty_modbus_tcp::transport::TransportStream;
 use rusty_modbus_types::{TransactionId, UnitId};
 use tokio::sync::watch;
@@ -75,7 +76,7 @@ pub(crate) fn spawn_reader<R: TransportStream + Send + 'static>(
                                 }
                             }
                         }
-                        Err(rusty_modbus_tcp::TransportError::Timeout) => {
+                        Err(TransportError::Timeout) => {
                             // A benign idle read timeout is NOT a connection
                             // failure for a long-lived pipelined reader: the
                             // socket simply had no frame within `read_timeout`.
@@ -91,24 +92,23 @@ pub(crate) fn spawn_reader<R: TransportStream + Send + 'static>(
                             // idle — or silently half-open — socket until that
                             // keepalive-driven error arrives.
                         }
-                        Err(rusty_modbus_tcp::TransportError::FrameDropped { request, error }) => {
+                        Err(TransportError::FrameDropped { request, error }) => {
                             debug!(error = %error, "transport dropped a bad response frame");
                             reuse_safety.retire(SessionRetirementReason::MalformedResponse);
-                            // The client sends each request with an MBAP header. The
-                            // caller may have started another request by now.
-                            if let FrameHeader::Mbap(header) = request {
-                                txn_mgr.fail(
-                                    TransactionId(header.transaction_id.get()),
-                                    rusty_modbus_tcp::TransportError::FrameDropped { request, error },
-                                );
-                            }
+                            let error = TransportError::FrameDropped { request, error };
+                            fail_request(&txn_mgr, request, error.into());
                         }
-                        Err(rusty_modbus_tcp::TransportError::Disconnected) => {
+                        Err(TransportError::NoAnswer { request }) => {
+                            debug!("no Modbus response came in the time that the transport allows");
+                            reuse_safety.retire(SessionRetirementReason::RequestTimedOut);
+                            fail_request(&txn_mgr, request, ClientError::Timeout);
+                        }
+                        Err(TransportError::Disconnected) => {
                             debug!("Modbus reader observed transport disconnect");
                             reuse_safety.retire(SessionRetirementReason::ReaderDisconnected);
                             connected.store(false, Ordering::Relaxed);
                             txn_mgr.cancel_all(|| ClientError::Transport(
-                                rusty_modbus_tcp::TransportError::Disconnected,
+                                TransportError::Disconnected,
                             ));
                             break;
                         }
@@ -120,7 +120,7 @@ pub(crate) fn spawn_reader<R: TransportStream + Send + 'static>(
                             // pending callers instead of fabricating a generic Timeout.
                             let msg = e.to_string();
                             txn_mgr.cancel_all(|| ClientError::Transport(
-                                rusty_modbus_tcp::TransportError::Io(std::io::Error::new(
+                                TransportError::Io(std::io::Error::new(
                                     std::io::ErrorKind::ConnectionAborted,
                                     msg.clone(),
                                 ))
@@ -132,6 +132,16 @@ pub(crate) fn spawn_reader<R: TransportStream + Send + 'static>(
             }
         }
     })
+}
+
+/// Fails the request that the transport names by its header.
+///
+/// The client sends each request with an MBAP header. The caller may have started another
+/// request by now, which must not fail.
+fn fail_request(txn_mgr: &TransactionManager, request: FrameHeader, error: ClientError) {
+    if let FrameHeader::Mbap(header) = request {
+        txn_mgr.fail(TransactionId(header.transaction_id.get()), error);
+    }
 }
 
 fn trace_outcome(txn_id: u16, pdu_len: usize, outcome: CompletionOutcome) {

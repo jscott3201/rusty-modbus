@@ -75,15 +75,20 @@ as a wrong CRC.
 | Bytes with no request pending | Drop them | Wait for quiet | Close |
 
 **An answer** has the request's unit, and its function with or without the exception
-bit. It decodes, and it matches all that the request fixes: the count of a read, the
-echoed fields of a write, the sub-function or FC 0x2B type. The core checks this, so
-every host gets the check.
+bit. It decodes, unless it only repeats the request, and it matches all that the
+request fixes: the count of a read, the echoed fields of a write, the sub-function or
+FC 0x2B type. The core checks this, so every host gets the check.
 
 **No answer is due** to a broadcast, or to FC 0x08 sub-function 0x0004. They succeed
 once sent. The next request then waits for a turnaround time, set per line.
 
 **A request is pending** from the moment its sending starts. The host passes in the
 bytes it already holds before that. A request given up earlier is just removed.
+
+The hosted transports do not see a caller give up. There a request stays pending until
+its answer has come or its timeout has ended. If the whole answer still comes in that
+time, the line is free. A new request before that waits on serial, and closes the
+connection on RTU-over-TCP.
 
 **The timeout** starts when sending ends. It must allow for the longest answer at the
 line's speed. Sending has a time limit of its own; past it, sending counts as stopped
@@ -97,15 +102,17 @@ A bad frame therefore costs as much time as a lost one.
 
 The quiet time is set per line, has a documented default, and must be longer than the
 port takes to deliver bytes. A request waits for the line no longer than its own
-timeout plus the quiet time. It then fails as "line busy" without being sent, and that
-failure does not restart the count.
+timeout plus the quiet time, or than the turnaround time if that is longer. It then
+fails as "line busy" without being sent, and that failure does not restart the count.
 
 **Closing** is final. Every later request, and every retry, fails at once as "not
-connected", and the caller opens a new client.
+connected", and the caller opens a new client. If a retry fails like this after a
+timeout, the caller gets the timeout.
 
-Two limits remain, and the documentation says so. RTU has no request number, so an
-answer that comes after the quiet time can still be taken for the next one. And a
-port that returns the client's own bytes makes some writes look answered.
+Three limits remain, and the documentation says so. RTU has no request number, so an
+answer that comes after the quiet time can still be taken for the next one. So can an
+answer that reaches a new connection, or a port that was opened again. And a port that
+returns the client's own bytes makes some writes look answered.
 
 ## What this changes
 

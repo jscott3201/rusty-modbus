@@ -55,7 +55,8 @@ fn check_length(length: impl Fn(&[u8]) -> Result<Option<usize>, LengthError>, in
     }
 }
 
-/// Decodes `answer` one byte at a time, with the CRC right and then wrong.
+/// Decodes `answer` one byte at a time, with the CRC right and then wrong, and checks a
+/// whole frame against the request.
 fn check_answer(pending: &PendingRequest<'_>, answer: &[u8]) {
     let Ok(Some(size)) = response_length(answer, Some(pending)) else {
         return;
@@ -80,6 +81,10 @@ fn check_answer(pending: &PendingRequest<'_>, answer: &[u8]) {
                     assert_eq!((received, fault), (size, 0));
                     assert_eq!((frame.unit_id(), &frame.pdu[..]), (body[0], &body[1..]));
                     assert!(source.is_empty());
+                    let function_code = |pdu: &[u8]| pdu.first().map(|code| code & 0x7F);
+                    if pending.check_answer(&frame.pdu).is_ok() {
+                        assert_eq!(function_code(&frame.pdu), function_code(pending.pdu));
+                    }
                 }
                 Err(FrameError::CrcMismatch { .. }) => assert_eq!((received, fault), (size, 1)),
                 Err(error) => panic!("{error}"),
