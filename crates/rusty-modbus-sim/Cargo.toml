@@ -8,19 +8,26 @@ authors.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "YAML-driven Modbus device simulator"
+description = "Modbus/TCP device simulator with several units, faults and a JSON configuration"
 readme = "README.md"
 
 [dependencies]
 rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0", features = ["serde"] }
+rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.2.0" }
+rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.2.0" }
+rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.2.0" }
+rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.2.0" }
 rusty-modbus-server = { path = "../rusty-modbus-server", version = "0.2.0" }
-tokio = { version = "1", features = ["rt", "time", "macros", "signal"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "signal", "io-util"] }
+tokio-util = { version = "0.7", features = ["codec", "rt"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+parking_lot = "0.13"
 serde = { version = "1", features = ["derive"] }
-serde_yaml_ng = "0.10"
+serde_json = "1"
 thiserror = "2"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 rusty-modbus-client = { path = "../rusty-modbus-client" }
 
 [package.metadata.docs.rs]

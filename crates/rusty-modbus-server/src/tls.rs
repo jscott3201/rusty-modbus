@@ -19,8 +19,7 @@ use tokio::time::Instant;
 
 use crate::lifecycle::{ServerLifecycle, saturating_instant_add};
 use crate::server::{
-    AcceptBackoff, backoff_interrupted, drain_connections, handle_connection,
-    report_connection_result,
+    AcceptBackoff, drain_connections, handle_connection, report_connection_result,
 };
 use crate::{AsyncStore, ServerMetrics, ShutdownOutcome, Units};
 
@@ -353,7 +352,10 @@ async fn supervise<S: AsyncStore + 'static>(
             joined = connections.join_next(), if !connections.is_empty() => {
                 if let Some(result) = joined { report_connection_result(result); }
             }
-            accepted = listener.accept_socket() => {
+            accepted = async {
+                backoff.pause().await;
+                listener.accept_socket().await
+            } => {
                 if let Ok((socket, peer, connection)) = accepted {
                         backoff.reset();
                         if context.lifecycle.shutdown_deadline().is_some() { continue; }
@@ -366,7 +368,7 @@ async fn supervise<S: AsyncStore + 'static>(
                         connections.spawn(serve_connection(socket, peer, connection, handshake, deadline, Arc::clone(&context)));
                 } else {
                     context.lifecycle.metrics_handle().record_accept_error();
-                    let _ = backoff_interrupted(backoff.failure_delay(), &mut shutdown_rx).await;
+                    backoff.failed();
                 }
             }
         }

@@ -54,7 +54,8 @@ impl fmt::Display for ShutdownOutcome {
 /// snapshot is being collected.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ServerMetrics {
-    /// Connections currently holding a TCP listener admission reservation.
+    /// Connections that count against the limit: those that the TCP listener admitted, and
+    /// those of [`ModbusServer::serve_connection`](crate::ModbusServer::serve_connection).
     pub active_connections: usize,
     /// Requests currently executing a handler or sending its response.
     pub active_requests: usize,
@@ -125,6 +126,8 @@ struct State {
     deadline: Option<Instant>,
     outcome: Option<ShutdownOutcome>,
     coordinator_started: bool,
+    /// New connections are refused until then.
+    refuse_until: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -152,6 +155,7 @@ impl ServerLifecycle {
                 deadline: None,
                 outcome: None,
                 coordinator_started: false,
+                refuse_until: None,
             }),
             shutdown_tx,
             completion_tx,
@@ -186,6 +190,30 @@ impl ServerLifecycle {
     pub(crate) fn admit_request(&self) -> Option<RequestGuard> {
         let state = self.state.lock();
         (state.phase == Phase::Running).then(|| self.metrics.begin_request())
+    }
+
+    /// Runs `admit`, and tells it whether the server takes a connection now. A stop and
+    /// [`Self::refuse_for`] wait until it has returned.
+    ///
+    /// This holds the state lock. What belongs to the application may only be moved in
+    /// there: its `Drop` can call the server again, which would wait for the lock for ever.
+    pub(crate) fn admit_connection<T>(&self, admit: impl FnOnce(bool) -> T) -> T {
+        let state = self.state.lock();
+        let refuses = state
+            .refuse_until
+            .is_some_and(|until| Instant::now() < until);
+        admit(state.phase == Phase::Running && !refuses)
+    }
+
+    /// Refuses new connections from now on for `time`, in place of what was set before, and
+    /// runs `end` before a stop can begin. Does nothing if the server stops already: then the
+    /// supervisor may have looked at its commands for the last time.
+    pub(crate) fn refuse_for(&self, time: Duration, end: impl FnOnce()) {
+        let mut state = self.state.lock();
+        if state.phase == Phase::Running {
+            state.refuse_until = Some(saturating_instant_add(Instant::now(), time));
+            end();
+        }
     }
 
     pub(crate) async fn shutdown(self: &Arc<Self>, timeout: Duration) -> ShutdownOutcome {

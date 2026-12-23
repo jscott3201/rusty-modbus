@@ -1,4 +1,4 @@
-//! Process entry point for the YAML-configured Modbus/TCP simulator.
+//! Process entry point for the Modbus/TCP simulator with a JSON configuration.
 
 #![forbid(unsafe_code)]
 
@@ -14,7 +14,7 @@ use rusty_modbus_sim::ModbusSimulator;
 const HELP: &str = concat!(
     "Usage: rusty-modbus-sim <CONFIG>\n",
     "\n",
-    "Run a Modbus/TCP simulator from one validated YAML file.\n",
+    "Run a Modbus/TCP simulator from one JSON configuration file.\n",
     "\n",
     "Options:\n",
     "  -h, --help  Print help\n",
@@ -69,18 +69,21 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Arguments, String>
 }
 
 async fn run(path: &Path) -> Result<(), String> {
-    let yaml = fs::read_to_string(path)
+    let json = fs::read_to_string(path)
         .map_err(|error| format!("failed to read config {}: {error}", path.display()))?;
-    let mut simulator = ModbusSimulator::from_yaml(&yaml)
+    let mut simulator = ModbusSimulator::from_json(&json)
         .map_err(|error| format!("failed to load config {}: {error}", path.display()))?;
-    let unit_id = simulator.unit_id().0;
+    let mut ids: Vec<_> = simulator.units().iter().map(|unit| unit.id().0).collect();
+    ids.sort_unstable();
+    let ids: Vec<_> = ids.iter().map(u8::to_string).collect();
     let signals = ShutdownSignals::install()?;
     let address = simulator
         .start()
         .await
         .map_err(|error| format!("failed to start simulator: {error}"))?;
 
-    let readiness = format!("RUSTY_MODBUS_SIM_READY address={address} unit_id={unit_id}\n");
+    let ids = ids.join(",");
+    let readiness = format!("RUSTY_MODBUS_SIM_READY address={address} units={ids}\n");
     if let Err(error) = write_stdout(&readiness) {
         simulator.stop().await;
         return Err(error);
@@ -164,7 +167,7 @@ mod tests {
         assert_eq!(
             HELP,
             "Usage: rusty-modbus-sim <CONFIG>\n\n\
-             Run a Modbus/TCP simulator from one validated YAML file.\n\n\
+             Run a Modbus/TCP simulator from one JSON configuration file.\n\n\
              Options:\n  -h, --help  Print help\n"
         );
     }
@@ -172,8 +175,8 @@ mod tests {
     #[test]
     fn parser_accepts_one_path_or_help() {
         assert!(matches!(
-            parse_args([OsString::from("device.yaml")].into_iter()).unwrap(),
-            Arguments::Run(path) if path == Path::new("device.yaml")
+            parse_args([OsString::from("device.json")].into_iter()).unwrap(),
+            Arguments::Run(path) if path == Path::new("device.json")
         ));
         assert!(matches!(
             parse_args([OsString::from("--help")].into_iter()).unwrap(),
@@ -188,7 +191,7 @@ mod tests {
             "missing CONFIG"
         );
         assert!(
-            parse_args([OsString::from("one.yaml"), OsString::from("two.yaml")].into_iter())
+            parse_args([OsString::from("one.json"), OsString::from("two.json")].into_iter())
                 .unwrap_err()
                 .contains("unexpected argument")
         );

@@ -118,7 +118,7 @@
     {
       "id": "simulator",
       "name": "Simulator",
-      "scope": "The simulator's validated static TCP data model, in-process library, and package-local YAML executable. Dynamic updates and fault injection are rejected.",
+      "scope": "The simulator library and its executable with a JSON configuration: several units on TCP or on a connection in memory, and the controls that make a unit silent, slow, refuse requests, change its word order or restart. Registers that change by themselves are rejected.",
       "owner": "maintainers",
       "anchor": "profile-simulator",
       "transport_class": "simulator"
@@ -4084,7 +4084,7 @@
           "profile": "simulator",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The simulator library and package-local executable expose validated static TCP maps; broader Python and main CLI parity remains deferred."
+          "reason": "The simulator library and package-local executable expose units with validated register maps and faults on TCP; broader Python and main CLI parity remains deferred."
         },
         {
           "profile": "rtu-over-tcp-extension",
@@ -4847,7 +4847,7 @@
       "profile": "simulator",
       "kind": "capability",
       "minimum_evidence": "implemented",
-      "text": "Provides in-process and package-local executable Modbus/TCP simulation for validated static YAML configurations at the implemented evidence level.",
+      "text": "Provides in-process and package-local executable Modbus/TCP simulation of several units that can misbehave, from validated JSON configurations, at the implemented evidence level.",
       "requirement_ids": [
         "APP-017",
         "TCP-005",
@@ -5361,7 +5361,7 @@
       "priority": "P1",
       "confidence": "Verified source finding",
       "status": "closed",
-      "status_reason": "Closed by shared pre-runtime validation in ModbusSimulator::from_config/from_yaml. Unknown and duplicate fields, dynamic modes, faults, arbitrary static bounds, invalid Unit Identifiers/listen addresses, invalid counts/ranges/initial lengths, and same-table overlaps have direct package and spec_simulator tests.",
+      "status_reason": "Closed by shared pre-runtime validation in ModbusSimulator::from_config/from_json. Faults act since the configuration is JSON, and one that contradicts another or cannot act is rejected. Unknown and duplicate fields, dynamic modes, arbitrary static bounds, invalid Unit Identifiers/listen addresses, invalid counts/ranges/initial lengths, and same-table overlaps have direct package or spec_simulator tests.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-701"

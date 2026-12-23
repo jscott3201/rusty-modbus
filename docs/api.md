@@ -40,7 +40,7 @@ smaller API when they only need codec, transport, server, or simulator pieces.
 | `rusty-modbus-server` | TCP server, `AsyncStore` and the units behind one address; optional bounded identity-only TLS foundation, not role authorization. |
 | `rusty-modbus-pool` | Connection pooling for client workloads. |
 | `rusty-modbus-gateway` | TCP frontend with RTU-over-TCP backend routing and frame translation; not a physical serial gateway. |
-| `rusty-modbus-sim` | YAML-driven static Modbus/TCP simulator library and installable executable. |
+| `rusty-modbus-sim` | Modbus/TCP device to test clients against, with units that misbehave on demand; library and installable program. |
 
 The CLI crate is intentionally `publish = false`; release binaries are produced
 by the GitHub release pipeline instead of crates.io.
@@ -434,7 +434,12 @@ unit id, the function code and the data after it, and writes up to 252 bytes of 
 server puts the function code in front. The Python bindings, CLI and simulator do not have
 this method.
 
-`serve` runs one request on an `AsyncStore`, for a host with a transport of its own.
+`respond` runs a whole request and by default calls `serve`, which checks it, calls the
+methods above and writes the answer. The server calls `respond` for each request, also for
+those that the checks refuse and for Read Device Identification. A store that has its own can
+hold an answer back, send nothing, or answer with an exception through
+`rusty_modbus_core::server::refuse`. If the length that it returns does not fit in an answer,
+the client gets 04. A host with a transport of its own calls `respond` too.
 
 ### Units
 
@@ -468,12 +473,29 @@ let server = ModbusServer::start(ServerConfig::default(), units).await?;
 - A request for a unit that is not served gets no answer. `on_unserved` can choose
   exception 0A or 0B instead.
 - All units have the same type of store. An enum that implements `AsyncStore` can hold
-  different ones.
+  different ones. It passes on `run` and `respond`, and can leave out the optional methods.
 
 The client in this workspace still sends a write to unit 0 as a broadcast, and does not
 expect the answer. The write returns and the connection still works, but the answer makes it
 unfit for reuse, so a pool closes it when it comes back. Use unit id 255 to talk to the
 device itself.
+
+### Connections
+
+`serve_connection` serves a connection that did not come from the listener, such as one in
+memory. It takes the two halves of a transport, which carry Modbus/TCP frames:
+
+- The connection counts against `max_connections` and in `active_connections`. If the limit
+  is reached, or the server takes no connections, the call returns a `ConnectionRefused`.
+- `stop`, `disconnect_for` and dropping the server end it like the others.
+- IP access control does not apply to it. It has only the time limits of its own halves.
+
+`disconnect_for(time)` ends all connections at once and refuses new ones for that time.
+Requests that run are dropped and not answered. The listen socket stays open, so no other
+process can take the address. The operating system still completes the handshake of a new
+TCP connection, so a client's connect succeeds, and the server then closes the connection.
+A device that has lost its power or its cable looks different. It closes nothing, and its
+clients wait until their own time limits.
 
 ### Limits and shutdown
 
@@ -496,8 +518,9 @@ even if an earlier stop future was cancelled.
 
 `ModbusServer::metrics()` returns an immutable `ServerMetrics` snapshot with
 active connections and requests, accepted connections, access-control denials,
-connection-limit rejections, and accept errors. Accept failures use
-shutdown-interruptible exponential backoff from 10 milliseconds to 1 second.
+connection-limit rejections, and accept errors. After an accept error the server pauses
+before the next accept, from 10 milliseconds up to 1 second with each error in a row. Only
+accepting waits. Open connections, `serve_connection`, `disconnect_for` and `stop` do not.
 
 Tokio abort is cooperative. A store future or Python callback that does not
 yield can delay task termination beyond the configured deadline. Dropping a
@@ -508,6 +531,8 @@ The built-in `InMemoryStore` is thread-safe and optimized for common paths:
 
 - Coil and discrete-input tables are stored as packed byte-backed bit tables.
 - Reads copy from the tables straight into the answer.
+- `set_holding_registers` and `set_input_registers` set several registers in one step. Use
+  them for a value that has more than one, or a request can read half of it.
 - FC 0x16 uses one holding-register write guard. FC 0x17 validates both table ranges
   before writing and encoding the post-write read under one guard.
 
@@ -590,6 +615,38 @@ refuse a request that touches an address they do not have. `max_registers` and
 An integer type without `scale` gives an exact `Value::Integer`. Floats and scaled
 numbers give a `Value::Float`.
 
+## Simulator
+
+`rusty-modbus-sim` serves the units of a `SimConfig` on a `ModbusServer`. The facade does not
+have it. Its [README](../crates/rusty-modbus-sim/README.md) has all controls and the JSON form
+of the configuration.
+
+- `SimConfig::device` takes the unit that is the device itself, and `with` adds others.
+  `UnitConfig::new`, `hvac_controller`, `power_meter`, `vfd_drive` and `generic_io` make units.
+- `ModbusSimulator::from_config` and `from_json` check the configuration. A parser error is
+  `SimError::ConfigParse` with the line and the column. A rule that is broken is a
+  `ConfigError` with its place and a `ConfigProblem`.
+- `start` returns the address, and `stop` ends it. The data stays, and the faults are those of
+  the configuration again.
+- `unit` returns a `SimulatedUnit`, which reads and sets the data. Its clones are the same
+  unit. `set_holding_registers` and `set_input_registers` set a value of several registers in
+  one step, so that no request reads half of it. `add_fault`, `remove_fault`, `clear_faults`
+  and `faults` change how the unit misbehaves, and `restart` restarts it.
+- A `Fault` is a silence, a delay, an exception, a word order or a restart. It can have a
+  start, an end and a `Trigger`. A change counts from the next request on, without a new
+  connection. A restart also loses the answers that a delay still holds back.
+- `ModbusSimulator::restart` closes all connections and refuses new ones for a time. The
+  simulator keeps its port, so the operating system still accepts a TCP connection in that
+  time, and the simulator closes it at once. A client sees that at once, as when the program
+  in a device starts again. A device that has lost its power closes nothing. A silence of all
+  units is the nearest to that.
+- `connect_in_memory` returns the client's end of a new connection as a
+  `tokio::io::DuplexStream`, for tests with a paused clock. `MbapCodec` frames it.
+
+The simulator runs the requests of one connection one after the other, so a delay of one unit
+holds up the others on that connection. Other connections go on, also with requests to that
+unit. A gateway with one serial line would hold up all of them.
+
 ## Python Package
 
 The Python bindings live in `crates/rusty-modbus-python` and are excluded from
@@ -627,9 +684,8 @@ return can delay forced shutdown beyond the deadline.
 
 The gateway and simulator are tracked separately under the
 [gateway](conformance/ledger.md#profile-gateway) and
-[simulator](conformance/ledger.md#profile-simulator) profiles. Simulator fields
-that are parsed but do not affect runtime behavior remain explicit evidence
-gaps rather than implied capabilities.
+[simulator](conformance/ledger.md#profile-simulator) profiles. The simulator refuses a
+configuration that asks for something it cannot do.
 
 ## Python Server Store Protocols
 

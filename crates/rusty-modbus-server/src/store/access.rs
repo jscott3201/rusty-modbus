@@ -3,10 +3,12 @@
 use std::future::Future;
 
 use rusty_modbus_core::server::{
-    Access, BitTable, Bits, BitsMut, CommEventCounter, CommEventLog, Done, RegisterTable,
-    Registers, RegistersMut,
+    Access, BitTable, Bits, BitsMut, CommEventCounter, CommEventLog, Destination,
+    DeviceIdentification, Done, RegisterTable, Registers, RegistersMut, Reply,
 };
-use rusty_modbus_types::{DiagnosticSubFunction, ExceptionCode};
+use rusty_modbus_types::{DiagnosticSubFunction, ExceptionCode, MAX_PDU_SIZE};
+
+use crate::serve::serve;
 
 /// The data of a unit, for a server that can wait for it.
 ///
@@ -221,9 +223,11 @@ pub trait AsyncStore: Send + Sync {
 
     /// Does one access, and returns what to report to the core.
     ///
-    /// This is the only method that the server calls. It calls the one that belongs to the
+    /// [`serve`] calls only this method, and this one calls the one that belongs to the
     /// access. A store that only passes requests on, such as an enum of other stores, can
-    /// implement this one and leave out the optional ones.
+    /// implement this one and leave out the optional ones. It has to pass on
+    /// [`Self::respond`] too, because the server begins there. Otherwise that of the other
+    /// store never runs, and with it is lost what it does before or after [`serve`].
     fn run(&self, access: Access<'_>) -> impl Future<Output = Result<Done, ExceptionCode>> + Send {
         async move {
             Ok(match access {
@@ -317,5 +321,28 @@ pub trait AsyncStore: Send + Sync {
                 ),
             })
         }
+    }
+
+    /// Runs one request, and writes the answer to the start of `answer`.
+    ///
+    /// The server calls this once for each request to the unit, also for those that never
+    /// reach the other methods: the ones that [`serve`] refuses, and Read Device
+    /// Identification. `None` means that nothing is sent, and the connection goes on. If the
+    /// length in the [`Reply`] is 0 or more than 253, the server sends 04 instead.
+    ///
+    /// This calls [`serve`], which is right for nearly every store. A store can put
+    /// something before or after that, or answer with an exception through [`refuse`]. The
+    /// simulator does so to make a unit slow or silent. The parameters are those of
+    /// [`serve`].
+    ///
+    /// [`refuse`]: rusty_modbus_core::server::refuse
+    fn respond(
+        &self,
+        pdu: &[u8],
+        destination: Destination,
+        identification: Option<&DeviceIdentification<'_>>,
+        answer: &mut [u8; MAX_PDU_SIZE],
+    ) -> impl Future<Output = Option<Reply>> + Send {
+        serve(self, pdu, destination, identification, answer)
     }
 }

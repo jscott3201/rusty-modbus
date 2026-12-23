@@ -8,8 +8,8 @@ use crate::store::AsyncStore;
 /// Runs one request, and writes the answer to the start of `answer`.
 ///
 /// This is [`rusty_modbus_core::server::serve`] for a store that the caller has to wait for.
-/// [`ModbusServer`](crate::ModbusServer) uses it for each request. It is also for a host with
-/// a transport of its own.
+/// [`AsyncStore::respond`] does this unless a store has its own way. A host with a transport
+/// of its own calls that method, so that it also works with such a store.
 ///
 /// `pdu` starts with the function code. `None` means that nothing is to be sent. Without an
 /// `identification`, 0x2B type 0x0E is answered with 01.
@@ -43,7 +43,7 @@ use crate::store::AsyncStore;
 /// assert!(answer[..reply.len].ends_with(texts.vendor_name.as_bytes()));
 /// # }
 /// ```
-pub async fn serve<S: AsyncStore>(
+pub async fn serve<S: AsyncStore + ?Sized>(
     store: &S,
     pdu: &[u8],
     destination: Destination,

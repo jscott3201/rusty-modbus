@@ -39,8 +39,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   any other unit gets: no answer, exception 0A or exception 0B.
 - `rusty_modbus_server::Locked` makes a store for the server of a synchronous
   `rusty_modbus_core::server::Store`. Requests then run one at a time.
-- `rusty_modbus_server::serve` runs one request, for a host with a transport of its own.
+- `rusty_modbus_server::serve` runs one request on a store. `AsyncStore::respond` calls it,
+  and the server calls that for each request, also for those that never reach the other
+  methods. A store that has its own can delay or leave out an answer. A host with a transport
+  of its own calls `respond` too.
+- `ModbusServer::serve_connection` serves a connection that did not come from the listener,
+  such as one in memory.
+- `ModbusServer::disconnect_for` ends all connections at once, without a drain, and refuses
+  new ones for a time. The server keeps its port.
 - `InMemoryStore::holding_register` and `InMemoryStore::coil` read one value.
+- `InMemoryStore::set_holding_registers` and `InMemoryStore::set_input_registers` set several
+  registers in one step, so that no request reads half of a value. `StoreError` has the new
+  variant `RangeOutOfRange` for them. `SimulatedUnit` has both methods too.
+- The simulator serves several units, and each can misbehave: no answer, a late one, an
+  exception, another word order of its values, or a restart. A test changes this while the
+  simulator runs, with `SimulatedUnit::add_fault` and `remove_fault`, and a configuration
+  file says when it begins and ends. Silence, delays and exceptions can be for some requests
+  only.
+- `ModbusSimulator::restart` restarts the whole simulated device: all connections close, and
+  the device comes back on the same port.
+- `ModbusSimulator::connect_in_memory` opens a connection without a socket, for tests that
+  pause the Tokio clock.
 - `rusty_modbus_core::rtu::encode_in_place` finishes an RTU frame around a PDU that is
   already in it.
 - `rusty_modbus_core::client` decides when a request is sent, which answer belongs to it,
@@ -105,6 +124,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A Python store gets a write of one value through `write_coil` or `write_register`, also
   if the request was FC 0x0F or 0x10.
 - A server allocates nothing to answer a read of registers from `InMemoryStore`.
+- **Breaking:** the simulator reads JSON in place of YAML, and its configuration is a list of
+  units:
+  - `ModbusSimulator::from_yaml` is now `from_json`, and a parser error is a text in
+    `SimError::ConfigParse`. Old files are not read.
+  - `registers`, `faults` and the fields of `device` moved into the unit. `device.unit_id` is
+    now `id`, and has no default any more. `listen_addr` is at the top.
+  - `device` is now the id of the unit that also answers ids 0 and 255. Without it these are
+    unknown ids, which get no answer by default. The old simulator always answered them.
+  - `hvac_controller`, `power_meter`, `vfd_drive` and `generic_io` take a unit id and return
+    a `UnitConfig`. `SimConfig::device` makes a configuration of it.
+  - `SimError::Config` has a `ConfigError` with the place and the problem, and `SimError` is
+    `#[non_exhaustive]`.
+  - `set_holding_register` and the like moved to `SimulatedUnit`, which `unit(id)` returns.
+    `unit_id()` is gone.
+  - `FaultConfig`, `FaultType` and `FaultTrigger` are gone. The fault types `corrupt` and
+    `timeout` and the field `probability` never had an effect.
+  - The program writes `units=<id>[,<id>...]` in its line `RUSTY_MODBUS_SIM_READY`, in place
+    of `unit_id=<id>`.
 - **Breaking:** the `serde` names of `DataTable` are now `coil`, `discrete_input`,
   `input_register` and `holding_register`, to match the saved form of a point. The
   old spellings, such as `HoldingRegister`, are no longer read.
