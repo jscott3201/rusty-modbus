@@ -27,13 +27,21 @@ NIGHTLY = "nightly-2026-09-26"
 CARGO_FUZZ_VERSION = "0.13.2"
 EXPECTED_NIGHTLY_RELEASE = "1.100.0-nightly"
 EXPECTED_NIGHTLY_COMMIT_DATE = "2026-09-25"
-TARGETS = ("pdu_decode", "mbap_stream", "rtu_assembler", "rtu_frame", "rtu_tcp_stream")
+TARGETS = (
+    "pdu_decode",
+    "mbap_stream",
+    "rtu_assembler",
+    "rtu_frame",
+    "rtu_tcp_stream",
+    "server_request",
+)
 TARGET_FEATURES = {
     "pdu_decode": None,
     "mbap_stream": "frame",
     "rtu_assembler": "assembler",
     "rtu_frame": "frame",
     "rtu_tcp_stream": "frame",
+    "server_request": "server",
 }
 CLASSES = frozenset({"valid", "malformed", "boundary", "regression"})
 ENTRY_KEYS = (
@@ -51,6 +59,7 @@ TARGET_MAX_FILE_SIZE = {
     "rtu_assembler": 2048,
     "rtu_frame": 257,
     "rtu_tcp_stream": 2048,
+    "server_request": 256,
 }
 REPLAY_SEEDS = {
     "pdu_decode": 3_230_003_001,
@@ -58,6 +67,7 @@ REPLAY_SEEDS = {
     "rtu_assembler": 3_230_003_003,
     "rtu_frame": 3_230_003_004,
     "rtu_tcp_stream": 3_230_003_005,
+    "server_request": 3_230_003_006,
 }
 MAX_INPUT_LENGTH = 2048
 INPUT_TIMEOUT_SECONDS = 2

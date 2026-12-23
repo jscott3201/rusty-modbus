@@ -12,9 +12,9 @@ others apply.
 
 ## Three steps
 
-1. **Check.** `server::accept` takes a request PDU and returns a checked request or an
-   exception code. It uses the decoders of `rusty-modbus-codec`, and makes every check
-   that needs no data.
+1. **Check.** `server::accept` takes a request PDU and returns a checked request, or
+   writes the exception, unless the request is a broadcast. It uses the decoders of
+   `rusty-modbus-codec`, and makes every check that needs no data.
 2. **Access.** The checked request says what to read or write, one access after the
    other. Most requests have one; a file request (0x14, 0x15) has one for each group.
    The host asks its store, with or without an `await`.
@@ -40,9 +40,10 @@ and the CRC around it. A small chip then needs one buffer for the answer and not
 Both have the same shape:
 
 - **Four methods for data:** read bits, read registers, write bits, write registers.
-  Each gets the table, the first address, and a view of the values in wire order. They
-  replace the separate methods for each table, for one or many values, and for packed or
-  unpacked ones.
+  Each gets the first address and a view of the values in wire order. A read also gets
+  the table: coils or discrete inputs, holding or input registers. A write needs none,
+  because only coils and holding registers can be written. The four methods replace the
+  separate ones for each table, for one or many values, and for packed or unpacked ones.
 - **A view has the length of the request,** so a store returns no count and cannot
   return a wrong one. The core sets the space for an answer to zero first, so a store
   that fills in too little does not send bytes of an earlier answer.
@@ -56,7 +57,8 @@ Both have the same shape:
   answer can have. If it returns a length that does not fit, the answer is 04. A FIFO
   with more than 31 registers is 03, as the specification says (V1.1b3, §6.18).
 - **For 0x08,** the core answers sub-function 0x0000 unless the store does. The others go
-  to the store, which may also say that no answer is due. An odd length gives 04.
+  to the store, which may also say that no answer is due. Data that the store returns has
+  one word (V1.1b3, §6.8.1), or any number of them for 0x0000. Otherwise the answer is 04.
 - **Device identification** is borrowed text from the host. Without it, 0x2B/0x0E
   answers 01.
 
@@ -103,6 +105,12 @@ is as today.
   be told that its peer is the device itself, and then waits for the answer. The default
   stays broadcast, because a gateway does not answer.
 - An unknown type under 0x2B gives 01, as type 0x0D does today. It gives 03 now.
+- A PDU over 253 bytes gives 01 if its function, 0x08 sub-function or 0x2B type is
+  unknown. It gives 03 now. The framing never delivers such a PDU.
+- A 0x08 request for another sub-function than 0x0000 needs exactly 2 data bytes
+  (V1.1b3, §6.8.1), and otherwise gives 03. Today any even number goes to the store,
+  also 0. The value of the two bytes is still for the store to check. The data of the
+  answer follows the same rule, with 04.
 - 0x18 gives 01 if the store has no FIFO. It gives 02 now.
 - One group of a file read may have 124 registers, which is what fits in an answer. The
   limit is 122 now. A request over the limit gives 03, for one group (02 now) and for all
