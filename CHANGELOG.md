@@ -31,7 +31,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   request, and returns an `AnswerError` if not.
 - The module `rusty_modbus_core::server` answers requests without I/O or allocation, for
   firmware and simple hosts. `serve` takes a request PDU and a `Store` with your data. An
-  asynchronous host uses `accept` and `Request`. `rusty-modbus-server` does not use it yet.
+  asynchronous host uses `accept` and `Request`, and `Access::run` if its store is a
+  synchronous one behind a lock. `rusty-modbus-server` does not use the module yet.
 - `rusty_modbus_core::rtu::encode_in_place` finishes an RTU frame around a PDU that is
   already in it.
 - `RtuConfig::with_quiet_time` sets how long a serial line must be silent after a fault

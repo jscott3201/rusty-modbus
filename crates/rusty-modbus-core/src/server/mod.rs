@@ -27,9 +27,9 @@
 //! ```
 //! use rusty_modbus_core::rtu;
 //! use rusty_modbus_core::server::{
-//!     Bits, BitsMut, Destination, Registers, RegistersMut, Store, serve,
+//!     BitTable, Bits, BitsMut, Destination, RegisterTable, Registers, RegistersMut, Store, serve,
 //! };
-//! use rusty_modbus_types::{DataTable, ExceptionCode, MAX_RTU_ADU_SIZE};
+//! use rusty_modbus_types::{ExceptionCode, MAX_RTU_ADU_SIZE};
 //!
 //! const UNIT: u8 = 0x11;
 //!
@@ -40,19 +40,18 @@
 //! impl Store for Device {
 //!     fn read_registers(
 //!         &mut self,
-//!         table: DataTable,
+//!         table: RegisterTable,
 //!         address: u16,
 //!         mut values: RegistersMut<'_>,
 //!     ) -> Result<(), ExceptionCode> {
 //!         match table {
-//!             DataTable::HoldingRegister => values.copy_from_table(&self.holding, address),
-//!             _ => Err(ExceptionCode::IllegalFunction),
+//!             RegisterTable::Holding => values.copy_from_table(&self.holding, address),
+//!             RegisterTable::Input => Err(ExceptionCode::IllegalFunction),
 //!         }
 //!     }
 //!
 //!     fn write_registers(
 //!         &mut self,
-//!         _: DataTable,
 //!         address: u16,
 //!         values: Registers<'_>,
 //!     ) -> Result<(), ExceptionCode> {
@@ -60,11 +59,11 @@
 //!     }
 //!
 //!     // The device has no coils and no discrete inputs.
-//!     fn read_bits(&mut self, _: DataTable, _: u16, _: BitsMut<'_>) -> Result<(), ExceptionCode> {
+//!     fn read_bits(&mut self, _: BitTable, _: u16, _: BitsMut<'_>) -> Result<(), ExceptionCode> {
 //!         Err(ExceptionCode::IllegalFunction)
 //!     }
 //!
-//!     fn write_bits(&mut self, _: DataTable, _: u16, _: Bits<'_>) -> Result<(), ExceptionCode> {
+//!     fn write_bits(&mut self, _: u16, _: Bits<'_>) -> Result<(), ExceptionCode> {
 //!         Err(ExceptionCode::IllegalFunction)
 //!     }
 //! }
@@ -106,7 +105,7 @@ pub use bits::{Bits, BitsMut};
 pub use device_id::DeviceIdentification;
 pub use registers::{Registers, RegistersMut};
 pub use request::{Request, accept};
-pub use store::{CommEventCounter, CommEventLog, Store};
+pub use store::{BitTable, CommEventCounter, CommEventLog, RegisterTable, Store};
 
 use rusty_modbus_types::{ExceptionCode, MAX_PDU_SIZE};
 
@@ -150,20 +149,20 @@ pub fn serve<S: Store + ?Sized>(
 ) -> Option<Reply> {
     let mut request = match accept(pdu, destination, answer) {
         Ok(request) => request,
-        Err(code) => return refuse(pdu, destination, code, answer),
+        Err(reply) => return reply,
     };
     while let Some(access) = request.next_access() {
-        let result = store::perform(store, access);
+        let result = access.run(store);
         request.complete(result);
     }
     request.answer(identification)
 }
 
-/// Writes the answer to a request that is not run. `None` means that nothing is to be sent,
-/// because the request is a broadcast.
+/// Writes the exception for a request that the host does not run, for a reason of its own.
+/// One is [`ExceptionCode::ServerDeviceBusy`].
 ///
-/// The code comes from [`accept`], or from the host itself, such as
-/// [`ExceptionCode::ServerDeviceBusy`].
+/// `None` means that nothing is to be sent, because the request is a broadcast. [`accept`]
+/// writes the exceptions for what it refuses itself.
 #[must_use = "the answer has to be sent"]
 pub fn refuse(
     pdu: &[u8],

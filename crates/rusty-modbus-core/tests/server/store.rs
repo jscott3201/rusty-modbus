@@ -4,9 +4,10 @@
 use std::mem::take;
 
 use rusty_modbus_core::server::{
-    Bits, BitsMut, CommEventCounter, CommEventLog, Registers, RegistersMut, Store,
+    BitTable, Bits, BitsMut, CommEventCounter, CommEventLog, RegisterTable, Registers,
+    RegistersMut, Store,
 };
-use rusty_modbus_types::{DataTable, DiagnosticSubFunction, ExceptionCode};
+use rusty_modbus_types::{DiagnosticSubFunction, ExceptionCode};
 
 use crate::support::{Device, answer_to, code_of, fields, file_request, group, read_write, write};
 
@@ -16,29 +17,24 @@ struct Idle {
 }
 
 impl Store for Idle {
-    fn read_bits(&mut self, _: DataTable, _: u16, _: BitsMut<'_>) -> Result<(), ExceptionCode> {
+    fn read_bits(&mut self, _: BitTable, _: u16, _: BitsMut<'_>) -> Result<(), ExceptionCode> {
         Ok(())
     }
 
     fn read_registers(
         &mut self,
-        _: DataTable,
+        _: RegisterTable,
         _: u16,
         _: RegistersMut<'_>,
     ) -> Result<(), ExceptionCode> {
         Ok(())
     }
 
-    fn write_bits(&mut self, _: DataTable, _: u16, _: Bits<'_>) -> Result<(), ExceptionCode> {
+    fn write_bits(&mut self, _: u16, _: Bits<'_>) -> Result<(), ExceptionCode> {
         Ok(())
     }
 
-    fn write_registers(
-        &mut self,
-        _: DataTable,
-        _: u16,
-        _: Registers<'_>,
-    ) -> Result<(), ExceptionCode> {
+    fn write_registers(&mut self, _: u16, _: Registers<'_>) -> Result<(), ExceptionCode> {
         Ok(())
     }
 
@@ -207,7 +203,7 @@ struct Reckless;
 impl Store for Reckless {
     fn read_bits(
         &mut self,
-        _: DataTable,
+        _: BitTable,
         address: u16,
         mut values: BitsMut<'_>,
     ) -> Result<(), ExceptionCode> {
@@ -223,7 +219,7 @@ impl Store for Reckless {
 
     fn read_registers(
         &mut self,
-        _: DataTable,
+        _: RegisterTable,
         address: u16,
         mut values: RegistersMut<'_>,
     ) -> Result<(), ExceptionCode> {
@@ -239,17 +235,12 @@ impl Store for Reckless {
         Ok(())
     }
 
-    fn write_bits(&mut self, _: DataTable, _: u16, values: Bits<'_>) -> Result<(), ExceptionCode> {
+    fn write_bits(&mut self, _: u16, values: Bits<'_>) -> Result<(), ExceptionCode> {
         assert_eq!(values.get(values.len()), None);
         values.copy_to_table(&mut BitsMut::new(&mut [0], 1), u16::MAX)
     }
 
-    fn write_registers(
-        &mut self,
-        _: DataTable,
-        _: u16,
-        values: Registers<'_>,
-    ) -> Result<(), ExceptionCode> {
+    fn write_registers(&mut self, _: u16, values: Registers<'_>) -> Result<(), ExceptionCode> {
         assert_eq!(values.get(values.len()), None);
         values.copy_to_table(&mut [], u16::MAX)
     }

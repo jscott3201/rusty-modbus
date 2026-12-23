@@ -152,6 +152,20 @@ fn a_text_that_never_fits_is_a_failure_of_the_device() {
     assert_eq!(identify(4, 0, &identification)[6], 1);
 }
 
+/// A text is not always ASCII, and its length is that of its bytes.
+#[test]
+fn a_text_is_counted_in_bytes() {
+    let [fits, too_long] = [122, 123].map(|count| "é".repeat(count));
+    let mut identification = regular();
+    identification.model_name = Some(&fits);
+    assert_eq!(
+        identify(4, 5, &identification),
+        answer([4, 0x82, 0, 0, 1], &[object(5, &fits)])
+    );
+    identification.model_name = Some(&too_long);
+    assert_eq!(identify(4, 5, &identification), [0xAB, 0x04]);
+}
+
 #[test]
 fn a_bad_request_is_refused_with_and_without_identification() {
     let destination = Destination::Unit(UNIT_ID);

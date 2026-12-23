@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 
 use rusty_modbus_core::server::{
-    Bits, BitsMut, CommEventCounter, CommEventLog, Destination, DeviceIdentification, Registers,
-    RegistersMut, Store, serve,
+    BitTable, Bits, BitsMut, CommEventCounter, CommEventLog, Destination, DeviceIdentification,
+    RegisterTable, Registers, RegistersMut, Store, serve,
 };
-use rusty_modbus_types::{DataTable, DiagnosticSubFunction, ExceptionCode, MAX_PDU_SIZE};
+use rusty_modbus_types::{DiagnosticSubFunction, ExceptionCode, MAX_PDU_SIZE};
 
 pub const UNIT_ID: u8 = 0x11;
 
@@ -21,6 +21,8 @@ pub struct Device {
     pub queue: Vec<u16>,
     pub server_id: Vec<u8>,
     pub events: Vec<u8>,
+    /// The status word of the event log.
+    pub log_status: u16,
     pub calls: Vec<String>,
     /// What every call returns after it has done its work.
     pub failure: Option<ExceptionCode>,
@@ -37,6 +39,7 @@ impl Default for Device {
             queue: Vec::new(),
             server_id: Vec::new(),
             events: Vec::new(),
+            log_status: 0,
             calls: Vec::new(),
             failure: None,
         }
@@ -75,15 +78,14 @@ fn fill(space: &mut [u8], data: &[u8]) -> usize {
 impl Store for Device {
     fn read_bits(
         &mut self,
-        table: DataTable,
+        table: BitTable,
         address: u16,
         mut values: BitsMut<'_>,
     ) -> Result<(), ExceptionCode> {
         self.call(format!("read {table:?} {address} {}", values.len()));
         let bits = match table {
-            DataTable::Coil => &mut self.coils,
-            DataTable::DiscreteInput => &mut self.discrete_inputs,
-            other => panic!("{other:?} has no bits"),
+            BitTable::Coil => &mut self.coils,
+            BitTable::DiscreteInput => &mut self.discrete_inputs,
         };
         for (index, bit) in range(bits, address, values.len())?.iter().enumerate() {
             values.set(index, *bit);
@@ -93,27 +95,20 @@ impl Store for Device {
 
     fn read_registers(
         &mut self,
-        table: DataTable,
+        table: RegisterTable,
         address: u16,
         mut values: RegistersMut<'_>,
     ) -> Result<(), ExceptionCode> {
         self.call(format!("read {table:?} {address} {}", values.len()));
         let registers = match table {
-            DataTable::HoldingRegister => &self.holding_registers,
-            DataTable::InputRegister => &self.input_registers,
-            other => panic!("{other:?} has no registers"),
+            RegisterTable::Holding => &self.holding_registers,
+            RegisterTable::Input => &self.input_registers,
         };
         values.copy_from_table(registers, address)?;
         self.outcome(())
     }
 
-    fn write_bits(
-        &mut self,
-        table: DataTable,
-        address: u16,
-        values: Bits<'_>,
-    ) -> Result<(), ExceptionCode> {
-        assert_eq!(table, DataTable::Coil);
+    fn write_bits(&mut self, address: u16, values: Bits<'_>) -> Result<(), ExceptionCode> {
         let digits = values.iter().map(|bit| if bit { '1' } else { '0' });
         self.call(format!(
             "write Coil {address} {}",
@@ -130,11 +125,9 @@ impl Store for Device {
 
     fn write_registers(
         &mut self,
-        table: DataTable,
         address: u16,
         values: Registers<'_>,
     ) -> Result<(), ExceptionCode> {
-        assert_eq!(table, DataTable::HoldingRegister);
         let written: Vec<_> = values.iter().collect();
         self.call(format!("write HoldingRegister {address} {written:x?}"));
         values.copy_to_table(&mut self.holding_registers, address)?;
@@ -185,7 +178,9 @@ impl Store for Device {
         let len = match sub_function {
             DiagnosticSubFunction::ReturnBusMessageCount => Some(fill(answer, &[0x12, 0x34])),
             DiagnosticSubFunction::ClearCountersAndDiagRegister => Some(fill(answer, data)),
-            DiagnosticSubFunction::ForceListenOnlyMode => None,
+            // The device is in listen-only mode, where neither of these is answered.
+            DiagnosticSubFunction::RestartCommunicationsOption
+            | DiagnosticSubFunction::ForceListenOnlyMode => None,
             _ => return self.outcome(()).and(Err(ExceptionCode::IllegalFunction)),
         };
         self.outcome(len)
@@ -202,7 +197,7 @@ impl Store for Device {
     fn comm_event_log(&mut self, events: &mut [u8]) -> Result<CommEventLog, ExceptionCode> {
         self.call(format!("event log {}", events.len()));
         self.outcome(CommEventLog {
-            status: 0,
+            status: self.log_status,
             event_count: 0x0108,
             message_count: 0x0121,
             len: fill(events, &self.events),

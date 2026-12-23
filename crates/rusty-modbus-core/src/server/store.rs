@@ -1,8 +1,7 @@
 //! What a server needs from the data behind it.
 
-use rusty_modbus_types::{DataTable, DiagnosticSubFunction, ExceptionCode};
+use rusty_modbus_types::{DiagnosticSubFunction, ExceptionCode};
 
-use super::access::{Access, Done};
 use super::{Bits, BitsMut, Registers, RegistersMut};
 
 /// The data of a server, for [`serve`](super::serve).
@@ -24,47 +23,32 @@ use super::{Bits, BitsMut, Registers, RegistersMut};
     reason = "the trait says it once for all methods"
 )]
 pub trait Store {
-    /// Reads bits from `address` on (0x01, 0x02).
-    ///
-    /// `table` is [`DataTable::Coil`] or [`DataTable::DiscreteInput`].
+    /// Reads coils or discrete inputs from `address` on (0x01, 0x02).
     fn read_bits(
         &mut self,
-        table: DataTable,
+        table: BitTable,
         address: u16,
         values: BitsMut<'_>,
     ) -> Result<(), ExceptionCode>;
 
-    /// Reads registers from `address` on (0x03, 0x04).
-    ///
-    /// `table` is [`DataTable::HoldingRegister`] or [`DataTable::InputRegister`].
+    /// Reads holding or input registers from `address` on (0x03, 0x04).
     fn read_registers(
         &mut self,
-        table: DataTable,
+        table: RegisterTable,
         address: u16,
         values: RegistersMut<'_>,
     ) -> Result<(), ExceptionCode>;
 
-    /// Writes bits from `address` on (0x05, 0x0F).
+    /// Writes coils from `address` on (0x05, 0x0F).
     ///
-    /// `table` is always [`DataTable::Coil`]. The store checks the whole range before it
-    /// changes anything.
-    fn write_bits(
-        &mut self,
-        table: DataTable,
-        address: u16,
-        values: Bits<'_>,
-    ) -> Result<(), ExceptionCode>;
+    /// The store checks the whole range before it changes anything.
+    fn write_bits(&mut self, address: u16, values: Bits<'_>) -> Result<(), ExceptionCode>;
 
-    /// Writes registers from `address` on (0x06, 0x10).
+    /// Writes holding registers from `address` on (0x06, 0x10).
     ///
-    /// `table` is always [`DataTable::HoldingRegister`]. The store checks the whole range
-    /// before it changes anything.
-    fn write_registers(
-        &mut self,
-        table: DataTable,
-        address: u16,
-        values: Registers<'_>,
-    ) -> Result<(), ExceptionCode>;
+    /// The store checks the whole range before it changes anything.
+    fn write_registers(&mut self, address: u16, values: Registers<'_>)
+    -> Result<(), ExceptionCode>;
 
     /// Changes single bits of one holding register (0x16).
     ///
@@ -204,6 +188,24 @@ pub trait Store {
     }
 }
 
+/// Which bits a request reads. Writes are always to coils.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BitTable {
+    /// The coils, which a client can also write (0x01).
+    Coil,
+    /// The discrete inputs (0x02).
+    DiscreteInput,
+}
+
+/// Which registers a request reads. Writes are always to holding registers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RegisterTable {
+    /// The holding registers, which a client can also write (0x03).
+    Holding,
+    /// The input registers (0x04).
+    Input,
+}
+
 /// The answer to 0x0B.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CommEventCounter {
@@ -224,92 +226,4 @@ pub struct CommEventLog {
     pub message_count: u16,
     /// The number of event bytes that the store has written, 0 to 64.
     pub len: usize,
-}
-
-/// Lets the store do one access. An asynchronous host has the same with an `await`.
-pub(super) fn perform<S: Store + ?Sized>(
-    store: &mut S,
-    access: Access<'_>,
-) -> Result<Done, ExceptionCode> {
-    match access {
-        Access::ReadBits {
-            table,
-            address,
-            values,
-        } => store
-            .read_bits(table, address, values)
-            .map(|()| Done::Completed),
-        Access::ReadRegisters {
-            table,
-            address,
-            values,
-        } => store
-            .read_registers(table, address, values)
-            .map(|()| Done::Completed),
-        Access::WriteBits {
-            table,
-            address,
-            values,
-        } => store
-            .write_bits(table, address, values)
-            .map(|()| Done::Completed),
-        Access::WriteRegisters {
-            table,
-            address,
-            values,
-        } => store
-            .write_registers(table, address, values)
-            .map(|()| Done::Completed),
-        Access::MaskWriteRegister {
-            address,
-            and_mask,
-            or_mask,
-        } => store
-            .mask_write_register(address, and_mask, or_mask)
-            .map(|()| Done::Completed),
-        Access::ReadWriteRegisters {
-            read_address,
-            read,
-            write_address,
-            write,
-        } => store
-            .read_write_registers(read_address, read, write_address, write)
-            .map(|()| Done::Completed),
-        Access::ReadExceptionStatus => store.read_exception_status().map(Done::ExceptionStatus),
-        Access::Diagnostics {
-            sub_function,
-            data,
-            answer,
-        } => store
-            .diagnostics(sub_function, data, answer)
-            .map(|len| len.map_or(Done::NoAnswer, Done::Length)),
-        Access::CommEventCounter => store.comm_event_counter().map(Done::CommEventCounter),
-        Access::CommEventLog { events } => store.comm_event_log(events).map(Done::CommEventLog),
-        Access::ServerId { answer } => store.server_id(answer).map(Done::Length),
-        Access::ReadFileRecord {
-            file,
-            record,
-            values,
-        } => store
-            .read_file_record(file, record, values)
-            .map(|()| Done::Completed),
-        Access::WriteFileRecord {
-            file,
-            record,
-            values,
-        } => store
-            .write_file_record(file, record, values)
-            .map(|()| Done::Completed),
-        Access::ReadFifoQueue { address, values } => {
-            store.read_fifo_queue(address, values).map(Done::Length)
-        }
-        Access::CustomFunction {
-            unit_id,
-            function_code,
-            data,
-            answer,
-        } => store
-            .custom_function(unit_id, function_code, data, answer)
-            .map(Done::Length),
-    }
 }

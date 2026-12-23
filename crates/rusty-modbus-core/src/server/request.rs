@@ -2,15 +2,15 @@
 
 use rusty_modbus_codec::RequestPdu;
 use rusty_modbus_codec::request::FileSubRequest;
-use rusty_modbus_types::{
-    DataTable, DiagnosticSubFunction, ExceptionCode, MAX_FIFO_VALUES, MAX_PDU_SIZE,
-};
+use rusty_modbus_types::{DiagnosticSubFunction, ExceptionCode, MAX_FIFO_VALUES, MAX_PDU_SIZE};
 
 use super::access::{Access, Done};
 use super::answer::MAX_EVENTS;
 use super::check::{FILE_READ_GROUP_HEADER, FILE_READ_HEADER, check, runs_on_broadcast};
 use super::device_id::DeviceIdentification;
-use super::{Bits, BitsMut, Destination, Registers, RegistersMut, Reply, refuse};
+use super::{
+    BitTable, Bits, BitsMut, Destination, RegisterTable, Registers, RegistersMut, Reply, refuse,
+};
 
 const FILE_REFERENCE_TYPE: u8 = 6;
 
@@ -21,8 +21,9 @@ const FILE_REFERENCE_TYPE: u8 = 6;
 ///
 /// # Errors
 ///
-/// Returns the exception code to answer with. Pass it to [`refuse`]. If a request breaks
-/// several rules, this is the first of them:
+/// The exception is then in `answer`, and the [`Reply`] says what to send. It is `None` for
+/// a broadcast, which gets no answer. If a request breaks several rules, the exception is
+/// that of the first one:
 ///
 /// 1. 01 for a function, a 0x08 sub-function or a 0x2B type that the core does not know
 /// 2. 03 for a length, a count or a value
@@ -35,8 +36,8 @@ pub fn accept<'a>(
     pdu: &'a [u8],
     destination: Destination,
     answer: &'a mut [u8; MAX_PDU_SIZE],
-) -> Result<Request<'a>, ExceptionCode> {
-    let decoded = check(pdu)?;
+) -> Result<Request<'a>, Option<Reply>> {
+    let decoded = check(pdu).map_err(|code| refuse(pdu, destination, code, answer))?;
     let runs = match destination {
         // The answer to 0x2B comes from the device identification.
         Destination::Unit(_) => !matches!(decoded, RequestPdu::EncapsulatedInterface(_)),
@@ -100,6 +101,7 @@ impl Request<'_> {
     ///
     /// There is no more after a failure, or until the last access is
     /// [completed](Self::complete). The place for a result is set to zero first.
+    #[must_use = "the store has to be asked"]
     pub fn next_access(&mut self) -> Option<Access<'_>> {
         if !matches!(self.step, Step::Ready) {
             return None;
@@ -109,43 +111,39 @@ impl Request<'_> {
         let answer = &mut *self.answer;
         Some(match &self.decoded {
             RequestPdu::ReadCoils(request) => Access::ReadBits {
-                table: DataTable::Coil,
+                table: BitTable::Coil,
                 address: request.address.0,
                 values: bits(answer, request.quantity.0),
             },
             RequestPdu::ReadDiscreteInputs(request) => Access::ReadBits {
-                table: DataTable::DiscreteInput,
+                table: BitTable::DiscreteInput,
                 address: request.address.0,
                 values: bits(answer, request.quantity.0),
             },
             RequestPdu::ReadHoldingRegisters(request) => Access::ReadRegisters {
-                table: DataTable::HoldingRegister,
+                table: RegisterTable::Holding,
                 address: request.address.0,
                 values: registers(answer, 2, request.quantity.0),
             },
             RequestPdu::ReadInputRegisters(request) => Access::ReadRegisters {
-                table: DataTable::InputRegister,
+                table: RegisterTable::Input,
                 address: request.address.0,
                 values: registers(answer, 2, request.quantity.0),
             },
             RequestPdu::WriteSingleCoil(request) => Access::WriteBits {
-                table: DataTable::Coil,
                 address: request.address.0,
                 values: Bits::single(request.value.as_bool()),
             },
             RequestPdu::WriteMultipleCoils(request) => Access::WriteBits {
-                table: DataTable::Coil,
                 address: request.address.0,
                 values: Bits::new(request.coil_values, request.quantity.0.into()),
             },
             RequestPdu::WriteSingleRegister(request) => Access::WriteRegisters {
-                table: DataTable::HoldingRegister,
                 address: request.address.0,
                 // The value comes after the function code and the address.
                 values: Registers::from_be_bytes(self.pdu.get(3..).unwrap_or_default()),
             },
             RequestPdu::WriteMultipleRegisters(request) => Access::WriteRegisters {
-                table: DataTable::HoldingRegister,
                 address: request.address.0,
                 values: Registers::from_be_bytes(request.register_values),
             },

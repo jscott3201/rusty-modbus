@@ -1,7 +1,9 @@
 //! Which exception code a request gets that breaks several rules (ADR 0013).
 
-use rusty_modbus_core::server::{Bits, BitsMut, Registers, RegistersMut, Store};
-use rusty_modbus_types::{DataTable, ExceptionCode};
+use rusty_modbus_core::server::{
+    BitTable, Bits, BitsMut, RegisterTable, Registers, RegistersMut, Store,
+};
+use rusty_modbus_types::ExceptionCode;
 
 use crate::support::{Device, answer_to, code_of, fields, read_write, write};
 
@@ -9,29 +11,24 @@ use crate::support::{Device, answer_to, code_of, fields, read_write, write};
 struct TablesOnly;
 
 impl Store for TablesOnly {
-    fn read_bits(&mut self, _: DataTable, _: u16, _: BitsMut<'_>) -> Result<(), ExceptionCode> {
+    fn read_bits(&mut self, _: BitTable, _: u16, _: BitsMut<'_>) -> Result<(), ExceptionCode> {
         Err(ExceptionCode::IllegalDataAddress)
     }
 
     fn read_registers(
         &mut self,
-        _: DataTable,
+        _: RegisterTable,
         _: u16,
         _: RegistersMut<'_>,
     ) -> Result<(), ExceptionCode> {
         Err(ExceptionCode::IllegalDataAddress)
     }
 
-    fn write_bits(&mut self, _: DataTable, _: u16, _: Bits<'_>) -> Result<(), ExceptionCode> {
+    fn write_bits(&mut self, _: u16, _: Bits<'_>) -> Result<(), ExceptionCode> {
         Err(ExceptionCode::IllegalDataAddress)
     }
 
-    fn write_registers(
-        &mut self,
-        _: DataTable,
-        _: u16,
-        _: Registers<'_>,
-    ) -> Result<(), ExceptionCode> {
+    fn write_registers(&mut self, _: u16, _: Registers<'_>) -> Result<(), ExceptionCode> {
         Err(ExceptionCode::IllegalDataAddress)
     }
 }

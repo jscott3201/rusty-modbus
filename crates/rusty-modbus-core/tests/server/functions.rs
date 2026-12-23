@@ -1,9 +1,10 @@
 //! One good request for every function, with the bytes of its answer. The requests and
 //! values are the examples in V1.1b3, in the clause that each test names.
 
+use rusty_modbus_core::server::Destination;
 use rusty_modbus_types::ExceptionCode;
 
-use crate::support::{Device, UNIT_ID, answer_to, code_of, fields};
+use crate::support::{Device, UNIT_ID, answer_to, ask, code_of, fields};
 
 fn set_bits(table: &mut [bool], first: usize, bits: &[u8]) {
     for (index, bit) in table[first..].iter_mut().take(8 * bits.len()).enumerate() {
@@ -42,7 +43,7 @@ fn fc03_reads_holding_registers() {
 
     let answer = answer_to(&mut device, &[0x03, 0x00, 0x6B, 0x00, 0x03]);
     assert_eq!(answer, [0x03, 0x06, 0x02, 0x2B, 0x00, 0x00, 0x00, 0x64]);
-    assert_eq!(device.calls, ["read HoldingRegister 107 3"]);
+    assert_eq!(device.calls, ["read Holding 107 3"]);
 }
 
 /// V1.1b3, §6.4.
@@ -53,7 +54,7 @@ fn fc04_reads_input_registers() {
 
     let answer = answer_to(&mut device, &[0x04, 0x00, 0x08, 0x00, 0x01]);
     assert_eq!(answer, [0x04, 0x02, 0x00, 0x0A]);
-    assert_eq!(device.calls, ["read InputRegister 8 1"]);
+    assert_eq!(device.calls, ["read Input 8 1"]);
 }
 
 /// V1.1b3, §6.5.
@@ -96,6 +97,19 @@ fn fc08_runs_a_diagnostic() {
     assert_eq!(device.calls, ["ReturnBusMessageCount [0, 0] 250"]);
 }
 
+/// A device in listen-only mode does not answer 0x0001 or 0x0004 (V1.1b3, §6.8.1). Only the
+/// store knows its mode, so the core takes its word for every sub-function.
+#[test]
+fn the_store_can_leave_a_diagnostic_without_an_answer() {
+    let mut device = Device::default();
+    for sub_function in [0x01, 0x04] {
+        let request = fields(0x08, &[sub_function, 0]);
+        let answer = ask(&mut device, &request, Destination::Unit(UNIT_ID), None);
+        assert_eq!(answer, None);
+        assert_eq!(device.take_calls().len(), 1);
+    }
+}
+
 /// V1.1b3, §6.9.
 #[test]
 fn fc0b_reads_the_event_counter() {
@@ -119,6 +133,14 @@ fn fc0c_reads_the_event_log() {
         [0x0C, 0x08, 0x00, 0x00, 0x01, 0x08, 0x01, 0x21, 0x20, 0x00]
     );
     assert_eq!(device.calls, ["event log 64"]);
+
+    // The device is still busy with a command, and has no events.
+    device.log_status = 0xFFFF;
+    device.events.clear();
+    assert_eq!(
+        answer_to(&mut device, &[0x0C]),
+        [0x0C, 0x06, 0xFF, 0xFF, 0x01, 0x08, 0x01, 0x21]
+    );
 }
 
 /// V1.1b3, §6.11.

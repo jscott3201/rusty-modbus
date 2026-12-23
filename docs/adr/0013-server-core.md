@@ -12,9 +12,9 @@ others apply.
 
 ## Three steps
 
-1. **Check.** `server::accept` takes a request PDU and returns a checked request or an
-   exception code. It uses the decoders of `rusty-modbus-codec`, and makes every check
-   that needs no data.
+1. **Check.** `server::accept` takes a request PDU and returns a checked request, or
+   writes the exception, unless the request is a broadcast. It uses the decoders of
+   `rusty-modbus-codec`, and makes every check that needs no data.
 2. **Access.** The checked request says what to read or write, one access after the
    other. Most requests have one; a file request (0x14, 0x15) has one for each group.
    The host asks its store, with or without an `await`.
@@ -40,9 +40,10 @@ and the CRC around it. A small chip then needs one buffer for the answer and not
 Both have the same shape:
 
 - **Four methods for data:** read bits, read registers, write bits, write registers.
-  Each gets the table, the first address, and a view of the values in wire order. They
-  replace the separate methods for each table, for one or many values, and for packed or
-  unpacked ones.
+  Each gets the first address and a view of the values in wire order. A read also gets
+  the table: coils or discrete inputs, holding or input registers. A write needs none,
+  because only coils and holding registers can be written. The four methods replace the
+  separate ones for each table, for one or many values, and for packed or unpacked ones.
 - **A view has the length of the request,** so a store returns no count and cannot
   return a wrong one. The core sets the space for an answer to zero first, so a store
   that fills in too little does not send bytes of an earlier answer.

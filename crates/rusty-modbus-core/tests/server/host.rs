@@ -6,13 +6,12 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use rusty_modbus_core::server::{
-    Access, Destination, DeviceIdentification, Done, Request, Store, accept, refuse,
+    Access, CommEventCounter, CommEventLog, Destination, DeviceIdentification, Done, Request,
+    accept,
 };
 use rusty_modbus_types::{ExceptionCode, MAX_PDU_SIZE};
 
-use crate::support::{
-    Device, UNIT_ID, ask, code_of, fields, file_request, group, read_write, write,
-};
+use crate::support::{Device, UNIT_ID, ask, fields, file_request, group, read_write, write};
 
 /// Gives way once, as a store does that waits for something.
 #[derive(Default)]
@@ -32,91 +31,10 @@ impl Future for Yield {
     }
 }
 
-/// The access is held while the store waits, and with it a part of the answer.
+/// Waits for the store. The access is held during that, and with it a part of the answer.
 async fn perform(device: &Mutex<Device>, access: Access<'_>) -> Result<Done, ExceptionCode> {
     Yield::default().await;
-    let device = &mut *device.lock().unwrap();
-    match access {
-        Access::ReadBits {
-            table,
-            address,
-            values,
-        } => device
-            .read_bits(table, address, values)
-            .map(|()| Done::Completed),
-        Access::ReadRegisters {
-            table,
-            address,
-            values,
-        } => device
-            .read_registers(table, address, values)
-            .map(|()| Done::Completed),
-        Access::WriteBits {
-            table,
-            address,
-            values,
-        } => device
-            .write_bits(table, address, values)
-            .map(|()| Done::Completed),
-        Access::WriteRegisters {
-            table,
-            address,
-            values,
-        } => device
-            .write_registers(table, address, values)
-            .map(|()| Done::Completed),
-        Access::MaskWriteRegister {
-            address,
-            and_mask,
-            or_mask,
-        } => device
-            .mask_write_register(address, and_mask, or_mask)
-            .map(|()| Done::Completed),
-        Access::ReadWriteRegisters {
-            read_address,
-            read,
-            write_address,
-            write,
-        } => device
-            .read_write_registers(read_address, read, write_address, write)
-            .map(|()| Done::Completed),
-        Access::ReadExceptionStatus => device.read_exception_status().map(Done::ExceptionStatus),
-        Access::Diagnostics {
-            sub_function,
-            data,
-            answer,
-        } => device
-            .diagnostics(sub_function, data, answer)
-            .map(|len| len.map_or(Done::NoAnswer, Done::Length)),
-        Access::CommEventCounter => device.comm_event_counter().map(Done::CommEventCounter),
-        Access::CommEventLog { events } => device.comm_event_log(events).map(Done::CommEventLog),
-        Access::ServerId { answer } => device.server_id(answer).map(Done::Length),
-        Access::ReadFileRecord {
-            file,
-            record,
-            values,
-        } => device
-            .read_file_record(file, record, values)
-            .map(|()| Done::Completed),
-        Access::WriteFileRecord {
-            file,
-            record,
-            values,
-        } => device
-            .write_file_record(file, record, values)
-            .map(|()| Done::Completed),
-        Access::ReadFifoQueue { address, values } => {
-            device.read_fifo_queue(address, values).map(Done::Length)
-        }
-        Access::CustomFunction {
-            unit_id,
-            function_code,
-            data,
-            answer,
-        } => device
-            .custom_function(unit_id, function_code, data, answer)
-            .map(Done::Length),
-    }
+    access.run(&mut *device.lock().unwrap())
 }
 
 /// What the task of a connection does with a request. It owns the request, the buffer and
@@ -136,7 +54,7 @@ async fn serve_later(
             }
             request.answer(Some(&identification))
         }
-        Err(code) => refuse(&pdu, destination, code, &mut buffer),
+        Err(reply) => reply,
     };
     reply.map(|reply| buffer[..reply.len].to_vec())
 }
@@ -265,49 +183,140 @@ fn a_host_that_leaves_out_a_step_gets_a_failure() {
     assert_eq!(too_late, write);
 }
 
+/// What to report for an access. An asynchronous store matches the accesses like this, and
+/// without an arm for others, so it cannot miss a new one.
+fn result_for(access: &Access<'_>) -> Done {
+    match access {
+        Access::ReadBits { .. }
+        | Access::ReadRegisters { .. }
+        | Access::WriteBits { .. }
+        | Access::WriteRegisters { .. }
+        | Access::MaskWriteRegister { .. }
+        | Access::ReadWriteRegisters { .. }
+        | Access::ReadFileRecord { .. }
+        | Access::WriteFileRecord { .. } => Done::Completed,
+        Access::ReadExceptionStatus => Done::ExceptionStatus(1),
+        Access::CommEventCounter => Done::CommEventCounter(CommEventCounter::default()),
+        Access::CommEventLog { .. } => Done::CommEventLog(CommEventLog::default()),
+        Access::Diagnostics { .. } | Access::ServerId { .. } | Access::CustomFunction { .. } => {
+            Done::Length(0)
+        }
+        Access::ReadFifoQueue { .. } => Done::RegisterCount(0),
+    }
+}
+
 #[test]
 fn a_result_must_belong_to_its_access() {
-    let device = &mut device();
-    let log = device.comm_event_log(&mut []).unwrap();
-    let counter = device.comm_event_counter().unwrap();
     let results = [
         Done::Completed,
         Done::Length(0),
+        Done::RegisterCount(0),
         Done::ExceptionStatus(1),
-        Done::CommEventCounter(counter),
-        Done::CommEventLog(log),
+        Done::CommEventCounter(CommEventCounter::default()),
+        Done::CommEventLog(CommEventLog::default()),
         Done::NoAnswer,
     ];
     let records = [group(6, 1, 0, 1), vec![0, 9]].concat();
-    for (pdu, right) in [
-        (fields(0x01, &[0, 9]), Done::Completed),
-        (fields(0x02, &[0, 9]), Done::Completed),
-        (fields(0x03, &[0, 9]), Done::Completed),
-        (fields(0x04, &[0, 9]), Done::Completed),
-        (fields(0x05, &[0, 0]), Done::Completed),
-        (fields(0x06, &[0, 9]), Done::Completed),
-        (vec![0x07], Done::ExceptionStatus(1)),
-        (vec![0x0B], Done::CommEventCounter(counter)),
-        (vec![0x0C], Done::CommEventLog(log)),
-        (write(0x0F, 0, 9, 2), Done::Completed),
-        (write(0x10, 0, 2, 4), Done::Completed),
-        (vec![0x11], Done::Length(0)),
-        (file_request(0x14, &[group(6, 1, 0, 2)]), Done::Completed),
-        (file_request(0x15, &[records]), Done::Completed),
-        (fields(0x16, &[0, 0, 9]), Done::Completed),
-        (read_write([0, 9], [0, 1], 2), Done::Completed),
-        (fields(0x18, &[0]), Done::Length(0)),
-        (vec![0x41, 9], Done::Length(0)),
+    for pdu in [
+        fields(0x01, &[0, 9]),
+        fields(0x02, &[0, 9]),
+        fields(0x03, &[0, 9]),
+        fields(0x04, &[0, 9]),
+        fields(0x05, &[0, 0]),
+        fields(0x06, &[0, 9]),
+        vec![0x07],
+        vec![0x0B],
+        vec![0x0C],
+        write(0x0F, 0, 9, 2),
+        write(0x10, 0, 2, 4),
+        vec![0x11],
+        file_request(0x14, &[group(6, 1, 0, 2)]),
+        file_request(0x15, &[records]),
+        fields(0x16, &[0, 0, 9]),
+        read_write([0, 9], [0, 1], 2),
+        fields(0x18, &[0]),
+        vec![0x41, 9],
     ] {
-        assert_eq!(code_of(device, &pdu) & 0xFE, 0, "the request is good");
         for result in results {
+            let mut right = None;
             let answer = after(&pdu, |request| {
-                assert!(request.next_access().is_some());
+                right = request.next_access().as_ref().map(result_for);
                 request.complete(Ok(result));
             });
             let failed = answer == [pdu[0] | 0x80, 0x04];
-            assert_eq!(failed, result != right, "{pdu:x?} {result:?}");
+            assert_eq!(failed, right != Some(result), "{pdu:x?} {result:?}");
         }
+    }
+
+    // 0x08 also takes `NoAnswer`, and nothing else.
+    for result in results {
+        let mut buffer = [0xEE; MAX_PDU_SIZE];
+        let pdu = fields(0x08, &[0x0B, 0]);
+        let mut request = accept(&pdu, Destination::Unit(UNIT_ID), &mut buffer).unwrap();
+        assert!(request.next_access().is_some());
+        request.complete(Ok(result));
+        let exception = request.answer(None).map(|reply| reply.exception);
+        let expected = match result {
+            Done::Length(_) => Some(None),
+            Done::NoAnswer => None,
+            _ => Some(Some(ExceptionCode::ServerDeviceFailure)),
+        };
+        assert_eq!(exception, expected, "{result:?}");
+    }
+}
+
+/// The result of every group counts, and not only that of the last one.
+#[test]
+fn a_wrong_result_for_the_first_group_ends_the_request() {
+    let records = [group(6, 1, 0, 1), vec![0, 9]].concat();
+    for pdu in [
+        file_request(0x14, &[group(6, 1, 0, 1), group(6, 1, 0, 1)]),
+        file_request(0x15, &[records.clone(), records]),
+    ] {
+        for result in [Done::Length(2), Done::RegisterCount(1), Done::NoAnswer] {
+            let answer = after(&pdu, |request| {
+                assert!(request.next_access().is_some());
+                request.complete(Ok(result));
+                assert!(request.next_access().is_none());
+            });
+            assert_eq!(answer, [pdu[0] | 0x80, 0x04]);
+        }
+    }
+}
+
+/// `accept` writes the exception itself, so a host cannot answer a broadcast by mistake.
+#[test]
+fn a_refused_request_is_already_answered() {
+    for (pdu, code) in [
+        (vec![0x00], ExceptionCode::IllegalFunction),
+        (fields(0x03, &[0, 126]), ExceptionCode::IllegalDataValue),
+        (fields(0x10, &[0, 1]), ExceptionCode::IllegalDataValue),
+        (
+            fields(0x01, &[0xFFFF, 2]),
+            ExceptionCode::IllegalDataAddress,
+        ),
+    ] {
+        let mut buffer = [0xEE; MAX_PDU_SIZE];
+        let reply = accept(&pdu, Destination::Unit(UNIT_ID), &mut buffer).unwrap_err();
+        let reply = reply.expect("this device has to answer");
+        assert_eq!((reply.len, reply.exception), (2, Some(code)));
+        assert_eq!(buffer[..3], [pdu[0] | 0x80, code.code(), 0xEE]);
+
+        let mut buffer = [0xEE; MAX_PDU_SIZE];
+        let reply = accept(&pdu, Destination::Broadcast, &mut buffer).unwrap_err();
+        assert_eq!(reply, None);
+        assert_eq!(buffer, [0xEE; MAX_PDU_SIZE]);
+    }
+}
+
+/// A broadcast stays without an answer, even if the host leaves out its access.
+#[test]
+fn a_broadcast_without_its_access_is_not_answered() {
+    for pdu in [fields(0x06, &[0, 9]), fields(0x03, &[0, 9])] {
+        let mut buffer = [0xEE; MAX_PDU_SIZE];
+        let request = accept(&pdu, Destination::Broadcast, &mut buffer).unwrap();
+        assert_eq!(request.answer(None), None);
+        assert_eq!(buffer, [0xEE; MAX_PDU_SIZE]);
     }
 }
 

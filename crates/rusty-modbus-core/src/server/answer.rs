@@ -94,19 +94,19 @@ impl Request<'_> {
                 self.count_bytes(len)
             }
             RequestPdu::ReadFifoQueue(_) => {
-                let count = match done {
-                    // The specification has a code of its own for a queue that is too long
-                    // (V1.1b3, §6.18).
-                    Done::Length(count) if count > usize::from(MAX_FIFO_VALUES) => {
-                        return Err(ExceptionCode::IllegalDataValue);
-                    }
-                    done => done.length(usize::from(MAX_FIFO_VALUES))?,
+                let Done::RegisterCount(count) = done else {
+                    return Err(FAILURE);
                 };
+                // The specification has a code of its own for a queue that is too long
+                // (V1.1b3, §6.18).
+                let count = u16::try_from(count)
+                    .ok()
+                    .filter(|count| *count <= MAX_FIFO_VALUES)
+                    .ok_or(ExceptionCode::IllegalDataValue)?;
                 // The length in bytes, which includes the count, and then the count.
-                let registers = u16::try_from(count).map_err(|_| FAILURE)?;
-                self.answer[1..3].copy_from_slice(&(2 + 2 * registers).to_be_bytes());
-                self.answer[3..5].copy_from_slice(&registers.to_be_bytes());
-                Ok(5 + 2 * count)
+                self.answer[1..3].copy_from_slice(&(2 + 2 * count).to_be_bytes());
+                self.answer[3..5].copy_from_slice(&count.to_be_bytes());
+                Ok(5 + 2 * usize::from(count))
             }
             RequestPdu::EncapsulatedInterface(_) => {
                 let identification = identification.ok_or(ExceptionCode::IllegalFunction)?;

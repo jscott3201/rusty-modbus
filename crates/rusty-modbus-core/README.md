@@ -21,9 +21,9 @@ writes the answer to your buffer.
 
 ```rust
 use rusty_modbus_core::server::{
-    Bits, BitsMut, Destination, Registers, RegistersMut, Store, serve,
+    BitTable, Bits, BitsMut, Destination, RegisterTable, Registers, RegistersMut, Store, serve,
 };
-use rusty_modbus_types::{DataTable, ExceptionCode, MAX_PDU_SIZE};
+use rusty_modbus_types::{ExceptionCode, MAX_PDU_SIZE};
 
 struct Device {
     holding: [u16; 4],
@@ -33,30 +33,30 @@ struct Device {
 type Result = core::result::Result<(), ExceptionCode>;
 
 impl Store for Device {
-    fn read_bits(&mut self, table: DataTable, address: u16, mut values: BitsMut<'_>) -> Result {
+    fn read_bits(&mut self, table: BitTable, address: u16, mut values: BitsMut<'_>) -> Result {
         match table {
-            DataTable::Coil => values.copy_from_table(Bits::new(&self.coils, 8), address),
-            _ => Err(ExceptionCode::IllegalFunction),
+            BitTable::Coil => values.copy_from_table(Bits::new(&self.coils, 8), address),
+            BitTable::DiscreteInput => Err(ExceptionCode::IllegalFunction),
         }
     }
 
     fn read_registers(
         &mut self,
-        table: DataTable,
+        table: RegisterTable,
         address: u16,
         mut values: RegistersMut<'_>,
     ) -> Result {
         match table {
-            DataTable::HoldingRegister => values.copy_from_table(&self.holding, address),
-            _ => Err(ExceptionCode::IllegalFunction),
+            RegisterTable::Holding => values.copy_from_table(&self.holding, address),
+            RegisterTable::Input => Err(ExceptionCode::IllegalFunction),
         }
     }
 
-    fn write_bits(&mut self, _: DataTable, address: u16, values: Bits<'_>) -> Result {
+    fn write_bits(&mut self, address: u16, values: Bits<'_>) -> Result {
         values.copy_to_table(&mut BitsMut::new(&mut self.coils, 8), address)
     }
 
-    fn write_registers(&mut self, _: DataTable, address: u16, values: Registers<'_>) -> Result {
+    fn write_registers(&mut self, address: u16, values: Registers<'_>) -> Result {
         values.copy_to_table(&mut self.holding, address)
     }
 }

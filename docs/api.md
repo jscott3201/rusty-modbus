@@ -236,7 +236,7 @@ Its rules are in [ADR 0012](adr/0012-protocol-cores-and-rtu-frame-end.md).
 | `mbap` | `find_frame`, `header` and `encode`, on borrowed slices. |
 | `rtu` | `check_frame`, `encode` and `encode_in_place`; `request_length` and `response_length`; `Timing` and `character_time`. |
 | `rtu::assembler` | `Assembler`, which finds the end of a frame by silence. |
-| `server` | `serve`, `accept` and `Request`; the trait `Store`; `Registers`, `RegistersMut`, `Bits` and `BitsMut`. |
+| `server` | `serve`, `accept`, `Request` and `Access`; the trait `Store`; `Registers`, `RegistersMut`, `Bits` and `BitsMut`. |
 
 `rtu::response_length` takes the pending request if there is one, and uses it only
 for a frame with its unit and function. The request gives the length of the answer to
@@ -261,24 +261,6 @@ error: a byte with a time earlier than the last one counts as arriving at the la
 a deadline call with nothing due is only counted. `take_counters` returns what happened
 since the last call.
 
-`server::serve` answers one request PDU from a synchronous `Store` and returns a `Reply`,
-or `None` if nothing is to be sent. The host says with `Destination` whether the request is
-for this device or a broadcast. A store has four required methods, which read and write bits
-and registers. The others are optional and answer 01. Values are views in wire order that have
-the length of the request. The core sets the space for an answer to zero first.
-
-An asynchronous host takes the same steps itself. `server::accept` checks the request.
-`Request::next_access` returns each `Access`, and the host passes the result to
-`Request::complete`. `Request::answer` writes the answer. `server::refuse` writes an exception
-answer, for a request that `accept` refuses, or that the host cannot run.
-
-`rusty-modbus-server` does not use this module yet, and still has its own `DataStore`. The
-rules, and what will change for the hosted server, are in
-[ADR 0013](adr/0013-server-core.md).
-
-`rtu::encode_in_place` writes the unit identifier and the CRC around a PDU that is already in
-the frame, so the answer needs no second buffer.
-
 When a deadline comes, the host reads its clock, passes in the bytes that are waiting,
 and then calls `on_deadline` with that reading.
 
@@ -287,6 +269,26 @@ assembler is not connected to `SerialTransport`, and it cannot recover timing th
 hidden in one read of an operating system. Its tests and fuzz target therefore do not
 prove physical interoperability. PDU function semantics remain the codec's
 responsibility.
+
+`server::serve` answers one request PDU from a synchronous `Store` and returns a `Reply`,
+or `None` if nothing is to be sent. The host says with `Destination` whether the request is
+for this device or a broadcast. A store has four required methods, which read and write bits
+and registers. A read names its table with `BitTable` or `RegisterTable`. The other methods
+are optional and answer 01. Values are views in wire order that have the length of the
+request. The core sets the space for an answer to zero first.
+
+An asynchronous host takes the same steps itself. `server::accept` checks the request, and
+writes the exception if it refuses it. `Request::next_access` returns each `Access`, and the
+host passes the result to `Request::complete`. `Request::answer` writes the answer.
+`Access::run` does an access on a synchronous store, for a host that waits for a lock around
+it. `server::refuse` writes an exception for a reason of the host, such as busy.
+
+`rusty-modbus-server` does not use this module yet, and still has its own `DataStore`. The
+rules, and what will change for the hosted server, are in
+[ADR 0013](adr/0013-server-core.md).
+
+`rtu::encode_in_place` writes the unit identifier and the CRC around a PDU that is already in
+the frame, so the answer needs no second buffer.
 
 ## Rust Client
 

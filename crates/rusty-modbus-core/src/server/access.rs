@@ -1,8 +1,11 @@
 //! What a request asks of the store, and what the store says about it.
 
-use rusty_modbus_types::{DataTable, DiagnosticSubFunction, ExceptionCode};
+use rusty_modbus_types::{DiagnosticSubFunction, ExceptionCode};
 
-use super::{Bits, BitsMut, CommEventCounter, CommEventLog, Registers, RegistersMut};
+use super::{
+    BitTable, Bits, BitsMut, CommEventCounter, CommEventLog, RegisterTable, Registers,
+    RegistersMut, Store,
+};
 
 /// One thing that a request asks of the store.
 ///
@@ -14,28 +17,20 @@ use super::{Bits, BitsMut, CommEventCounter, CommEventLog, Registers, RegistersM
 pub enum Access<'a> {
     /// 0x01 and 0x02. Report [`Done::Completed`].
     ReadBits {
-        table: DataTable,
+        table: BitTable,
         address: u16,
         values: BitsMut<'a>,
     },
     /// 0x03 and 0x04. Report [`Done::Completed`].
     ReadRegisters {
-        table: DataTable,
+        table: RegisterTable,
         address: u16,
         values: RegistersMut<'a>,
     },
     /// 0x05 and 0x0F. Report [`Done::Completed`].
-    WriteBits {
-        table: DataTable,
-        address: u16,
-        values: Bits<'a>,
-    },
+    WriteBits { address: u16, values: Bits<'a> },
     /// 0x06 and 0x10. Report [`Done::Completed`].
-    WriteRegisters {
-        table: DataTable,
-        address: u16,
-        values: Registers<'a>,
-    },
+    WriteRegisters { address: u16, values: Registers<'a> },
     /// 0x16. Report [`Done::Completed`].
     MaskWriteRegister {
         address: u16,
@@ -75,7 +70,7 @@ pub enum Access<'a> {
         record: u16,
         values: Registers<'a>,
     },
-    /// 0x18. Report [`Done::Length`], in registers.
+    /// 0x18. Report [`Done::RegisterCount`].
     ReadFifoQueue {
         address: u16,
         values: RegistersMut<'a>,
@@ -89,6 +84,92 @@ pub enum Access<'a> {
     },
 }
 
+impl Access<'_> {
+    /// Does this access on a synchronous store, and returns what to report.
+    ///
+    /// [`serve`](super::serve) uses this. It is also for a host that takes the steps itself
+    /// because it has to wait for a lock around such a store.
+    ///
+    /// # Errors
+    ///
+    /// Returns the exception code that the store returned. Report it as well.
+    pub fn run<S: Store + ?Sized>(self, store: &mut S) -> Result<Done, ExceptionCode> {
+        match self {
+            Self::ReadBits {
+                table,
+                address,
+                values,
+            } => store
+                .read_bits(table, address, values)
+                .map(|()| Done::Completed),
+            Self::ReadRegisters {
+                table,
+                address,
+                values,
+            } => store
+                .read_registers(table, address, values)
+                .map(|()| Done::Completed),
+            Self::WriteBits { address, values } => {
+                store.write_bits(address, values).map(|()| Done::Completed)
+            }
+            Self::WriteRegisters { address, values } => store
+                .write_registers(address, values)
+                .map(|()| Done::Completed),
+            Self::MaskWriteRegister {
+                address,
+                and_mask,
+                or_mask,
+            } => store
+                .mask_write_register(address, and_mask, or_mask)
+                .map(|()| Done::Completed),
+            Self::ReadWriteRegisters {
+                read_address,
+                read,
+                write_address,
+                write,
+            } => store
+                .read_write_registers(read_address, read, write_address, write)
+                .map(|()| Done::Completed),
+            Self::ReadExceptionStatus => store.read_exception_status().map(Done::ExceptionStatus),
+            Self::Diagnostics {
+                sub_function,
+                data,
+                answer,
+            } => store
+                .diagnostics(sub_function, data, answer)
+                .map(|len| len.map_or(Done::NoAnswer, Done::Length)),
+            Self::CommEventCounter => store.comm_event_counter().map(Done::CommEventCounter),
+            Self::CommEventLog { events } => store.comm_event_log(events).map(Done::CommEventLog),
+            Self::ServerId { answer } => store.server_id(answer).map(Done::Length),
+            Self::ReadFileRecord {
+                file,
+                record,
+                values,
+            } => store
+                .read_file_record(file, record, values)
+                .map(|()| Done::Completed),
+            Self::WriteFileRecord {
+                file,
+                record,
+                values,
+            } => store
+                .write_file_record(file, record, values)
+                .map(|()| Done::Completed),
+            Self::ReadFifoQueue { address, values } => store
+                .read_fifo_queue(address, values)
+                .map(Done::RegisterCount),
+            Self::CustomFunction {
+                unit_id,
+                function_code,
+                data,
+                answer,
+            } => store
+                .custom_function(unit_id, function_code, data, answer)
+                .map(Done::Length),
+        }
+    }
+}
+
 /// What the store returned for an [`Access`].
 ///
 /// One that does not belong to the access is answered with 04.
@@ -97,8 +178,10 @@ pub enum Access<'a> {
 pub enum Done {
     /// The values were read or written.
     Completed,
-    /// The store used this much of its space: registers for 0x18, bytes for the others.
+    /// The number of bytes that the store has written to its space.
     Length(usize),
+    /// The number of registers in the queue of 0x18.
+    RegisterCount(usize),
     /// The status bits of 0x07.
     ExceptionStatus(u8),
     /// The counter of 0x0B.
@@ -118,7 +201,7 @@ impl Done {
         }
     }
 
-    /// The length, if the space of `max` could hold it.
+    /// The length, if a space of `max` bytes could hold it.
     pub(super) const fn length(self, max: usize) -> Result<usize, ExceptionCode> {
         match self {
             Self::Length(len) if len <= max => Ok(len),

@@ -5,10 +5,10 @@ use libfuzzer_sys::fuzz_target;
 use rusty_modbus_codec::decode_request;
 use rusty_modbus_core::rtu::PendingRequest;
 use rusty_modbus_core::server::{
-    Bits, BitsMut, CommEventCounter, CommEventLog, Destination, DeviceIdentification, Registers,
-    RegistersMut, Reply, Store, accept, serve,
+    BitTable, Bits, BitsMut, CommEventCounter, CommEventLog, Destination, DeviceIdentification,
+    RegisterTable, Registers, RegistersMut, Reply, Store, accept, serve,
 };
-use rusty_modbus_types::{DataTable, DiagnosticSubFunction, ExceptionCode, MAX_PDU_SIZE};
+use rusty_modbus_types::{DiagnosticSubFunction, ExceptionCode, MAX_PDU_SIZE};
 
 /// What the store does with a call.
 #[derive(Clone, Copy)]
@@ -75,12 +75,11 @@ fn check_records(file: u16, record: u16, len: usize, most: usize) {
 impl Store for Checked {
     fn read_bits(
         &mut self,
-        table: DataTable,
+        _: BitTable,
         address: u16,
         mut values: BitsMut<'_>,
     ) -> Result<(), ExceptionCode> {
         assert!(!self.broadcast);
-        assert!(matches!(table, DataTable::Coil | DataTable::DiscreteInput));
         check_range(address, values.len(), 2000);
         if !matches!(self.behaviour, Behaviour::Idle) {
             for index in 0..=values.len() {
@@ -92,25 +91,15 @@ impl Store for Checked {
 
     fn read_registers(
         &mut self,
-        table: DataTable,
+        _: RegisterTable,
         address: u16,
         values: RegistersMut<'_>,
     ) -> Result<(), ExceptionCode> {
-        assert!(matches!(
-            table,
-            DataTable::HoldingRegister | DataTable::InputRegister
-        ));
         check_range(address, values.len(), 125);
         Checked::read_registers(self, values)
     }
 
-    fn write_bits(
-        &mut self,
-        table: DataTable,
-        address: u16,
-        values: Bits<'_>,
-    ) -> Result<(), ExceptionCode> {
-        assert_eq!(table, DataTable::Coil);
+    fn write_bits(&mut self, address: u16, values: Bits<'_>) -> Result<(), ExceptionCode> {
         check_range(address, values.len(), 1968);
         assert_eq!(values.iter().count(), values.len());
         self.call()
@@ -118,11 +107,9 @@ impl Store for Checked {
 
     fn write_registers(
         &mut self,
-        table: DataTable,
         address: u16,
         values: Registers<'_>,
     ) -> Result<(), ExceptionCode> {
-        assert_eq!(table, DataTable::HoldingRegister);
         check_range(address, values.len(), 123);
         self.call()
     }
@@ -276,7 +263,8 @@ fuzz_target!(|input: &[u8]| {
     assert_eq!((first.0, first.1), (second.0, second.1));
 
     let refused = accept(pdu, destination, &mut [0; MAX_PDU_SIZE]).err();
-    if refused.is_some() {
+    if let Some(reply) = refused {
+        assert_eq!(first.0, reply);
         assert_eq!(first.1, 0);
     } else {
         assert!(decode_request(pdu).is_ok());
