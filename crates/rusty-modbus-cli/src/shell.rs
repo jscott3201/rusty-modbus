@@ -103,13 +103,25 @@ pub async fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> 
             _ => match execute_command(&client, unit_id, &cmd, config.format).await {
                 Ok(()) => {}
                 Err(error) if connection_lost(&error, client.is_connected()) => {
+                    let repeat = may_repeat(&cmd, &error);
+                    if !repeat {
+                        eprintln!("Error: {error}");
+                        // The other error, `RetriesExhausted`, means for a write that the
+                        // device refused every attempt as busy.
+                        if matches!(error, ClientError::Transport(_)) {
+                            eprintln!(
+                                "The write may have been carried out. Check before you repeat it."
+                            );
+                        }
+                    }
                     eprintln!("Connection lost. Reconnecting...");
                     match connect(&config, unit_id).await {
                         Ok(new_client) => {
                             client = new_client;
                             println!("Reconnected.");
-                            if let Err(e) =
-                                execute_command(&client, unit_id, &cmd, config.format).await
+                            if repeat
+                                && let Err(e) =
+                                    execute_command(&client, unit_id, &cmd, config.format).await
                             {
                                 eprintln!("Error: {e}");
                             }
@@ -129,16 +141,31 @@ pub async fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 
-/// Whether the shell has to reconnect, and then repeats the command.
+/// Whether the shell has to reconnect.
 ///
-/// A read that timed out may have found the connection closed when it was tried again. A
-/// write that timed out returns [`ClientError::Timeout`] and must not be repeated.
+/// A read that timed out may have found the connection closed when it was tried again.
 fn connection_lost(error: &ClientError, connected: bool) -> bool {
     match error {
         ClientError::Transport(_) | ClientError::NotConnected => true,
         ClientError::RetriesExhausted { .. } => !connected,
         _ => false,
     }
+}
+
+/// Whether the shell runs the command again after it has reconnected.
+///
+/// The device may have carried out a write before the connection was lost, so only the
+/// user can repeat it. After [`ClientError::NotConnected`] it cannot have done so: nothing
+/// was sent, or the device refused every earlier attempt as busy.
+fn may_repeat(command: &ShellCommand, error: &ClientError) -> bool {
+    matches!(error, ClientError::NotConnected)
+        || matches!(
+            command,
+            ShellCommand::ReadCoils { .. }
+                | ShellCommand::ReadDiscreteInputs { .. }
+                | ShellCommand::ReadHoldingRegisters { .. }
+                | ShellCommand::ReadInputRegisters { .. }
+        )
 }
 
 async fn connect(
@@ -220,5 +247,49 @@ fn print_help() {
     println!("Commands:");
     for line in shell_parser::HELP_LINES {
         println!("  {line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_write_is_repeated_only_if_the_device_cannot_have_done_it() {
+        let (address, quantity) = (0, 1);
+        let reads = [
+            ShellCommand::ReadCoils { address, quantity },
+            ShellCommand::ReadDiscreteInputs { address, quantity },
+            ShellCommand::ReadHoldingRegisters { address, quantity },
+            ShellCommand::ReadInputRegisters { address, quantity },
+        ];
+        let writes = [
+            ShellCommand::WriteCoil {
+                address,
+                value: true,
+            },
+            ShellCommand::WriteCoils {
+                address,
+                values: vec![true],
+            },
+            ShellCommand::WriteRegister { address, value: 1 },
+            ShellCommand::WriteRegisters {
+                address,
+                values: vec![1],
+            },
+        ];
+        let lost = ClientError::RetriesExhausted {
+            attempts: 2,
+            last_error: Box::new(ClientError::Timeout),
+        };
+
+        for read in &reads {
+            assert!(may_repeat(read, &lost), "{read:?}");
+            assert!(may_repeat(read, &ClientError::NotConnected), "{read:?}");
+        }
+        for write in &writes {
+            assert!(!may_repeat(write, &lost), "{write:?}");
+            assert!(may_repeat(write, &ClientError::NotConnected), "{write:?}");
+        }
     }
 }

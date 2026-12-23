@@ -152,6 +152,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   request.
 - A request that was admitted, but not yet sent, when `abort()` ran or the time limit of
   `shutdown()` ended could wait for ever. It now ends with `ClientError::ShuttingDown`.
+- `modbus shell` no longer sends a write again after a lost connection. The device may have
+  carried it out already. The shell says so, reconnects, and leaves the write to the user.
+  It still repeats a read, and a write that the device cannot have carried out.
 
 ### Removed
 
