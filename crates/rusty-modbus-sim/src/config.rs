@@ -76,8 +76,9 @@ fn any_local_port() -> SocketAddr {
 
 /// A time in which the whole device is off.
 ///
-/// At the start, all connections drop at once. New ones are refused until the end. The
-/// device keeps its port in that time.
+/// At the start, all connections close at once. New ones are refused until the end. The
+/// device keeps its port in that time. This is not how a device looks that has lost its power:
+/// see [`ModbusSimulator::restart`](crate::ModbusSimulator::restart).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceRestart {
@@ -106,7 +107,8 @@ pub struct DeviceRestart {
 pub struct UnitConfig {
     /// The unit id, 1 to 247, or 255.
     pub id: UnitId,
-    /// The vendor name in the device identification (0x2B, type 0x0E).
+    /// The vendor name in the device identification (0x2B, type 0x0E). Up to 244 bytes fit in
+    /// an answer, also for the next two.
     #[serde(default = "default_vendor")]
     pub vendor_name: String,
     /// The product code in the device identification.

@@ -13,6 +13,7 @@ use rusty_modbus_types::UnitId;
 use tokio::io::DuplexStream;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
+use tokio_util::task::TaskTracker;
 
 use crate::check::{check, error, restart_place};
 use crate::config::{DeviceRestart, SimConfig};
@@ -50,11 +51,26 @@ struct Device {
     started: Instant,
     /// The start and the end of each restart, with its place for an error.
     restarts: Mutex<Vec<(Duration, Duration, String)>>,
+    /// The restarts that have begun. A stop waits for them.
+    begun: TaskTracker,
 }
 
 impl Device {
-    /// Ends all connections and refuses new ones for this time.
-    async fn restart(&self, down: Duration, registers: AfterRestart) {
+    /// Ends all connections and refuses new ones for this time. Returns when that is done. It
+    /// has a task of its own, so it is also done if the caller does not wait.
+    async fn restart(self: &Arc<Self>, down: Duration, registers: AfterRestart) {
+        let device = Arc::clone(self);
+        let restart = self
+            .begun
+            .spawn(async move { device.go_down(down, registers).await });
+        if let Err(error) = restart.await
+            && let Ok(panic) = error.try_into_panic()
+        {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    async fn go_down(&self, down: Duration, registers: AfterRestart) {
         if registers == AfterRestart::Initial {
             let begin = Instant::now();
             // No request runs between the two calls, however short the restart is. So none
@@ -78,7 +94,7 @@ impl Device {
         }
     }
 
-    async fn begin(&self, restart: &DeviceRestart) {
+    async fn begin(self: &Arc<Self>, restart: &DeviceRestart) {
         let down = restart.end.saturating_sub(self.started.elapsed());
         self.restart(down, restart.registers).await;
     }
@@ -153,6 +169,7 @@ impl ModbusSimulator {
                     .map(|(index, it)| (it.start, it.end, restart_place(index)))
                     .collect(),
             ),
+            begun: TaskTracker::new(),
         });
         restarts.sort_by_key(|restart| Reverse(restart.start));
         // A device that is not up yet at the start refuses the very first connection.
@@ -201,13 +218,15 @@ impl ModbusSimulator {
 
     /// Stops the simulator, after the requests that are running.
     ///
-    /// The units keep their data. Their faults are those of the configuration again.
+    /// The units keep their data. A restart that has begun has its effect on it, and one that
+    /// comes later has none. The faults are those of the configuration again.
     pub async fn stop(&mut self) {
         if let Some(running) = &mut self.running {
             running.restarts.shutdown().await;
+            running.device.begun.close();
+            running.device.begun.wait().await;
             running.device.server.stop().await;
-            self.set_clock(None);
-            self.units.iter().for_each(SimulatedUnit::restore_faults);
+            self.units.iter().for_each(SimulatedUnit::end);
         }
         self.running = None;
     }
@@ -257,9 +276,15 @@ impl ModbusSimulator {
 
     /// Restarts the whole device now.
     ///
-    /// All connections drop at once, and requests that run get no answer. New connections
+    /// All connections close at once, and requests that run get no answer. New connections
     /// are refused for the time `down`, and then the device is back on the same port. The
-    /// faults of the units go on. This returns when the device is down.
+    /// faults of the units go on. This returns when the device is down. It also goes down if
+    /// the caller does not wait for that.
+    ///
+    /// A client sees the close at once, as when the program in a device starts again. A device
+    /// that has lost its power or its cable closes nothing, and its clients wait until their
+    /// own time limits. A [silence](crate::Fault::silence) of all units is the nearest to
+    /// that, although new connections still succeed.
     ///
     /// The simulator does not give up the port, so no other process can take it. The
     /// operating system therefore still completes the handshake of a new TCP connection.
@@ -284,13 +309,7 @@ impl ModbusSimulator {
             restarts.retain(|(_, end, _)| *end > start);
             restarts.push((start, end, String::from("the restart before")));
         }
-        // A task of its own also changes the registers if the caller does not wait.
-        let restart = tokio::spawn(async move { device.restart(down, registers).await });
-        if let Err(error) = restart.await
-            && let Ok(panic) = error.try_into_panic()
-        {
-            std::panic::resume_unwind(panic);
-        }
+        device.restart(down, registers).await;
         Ok(())
     }
 

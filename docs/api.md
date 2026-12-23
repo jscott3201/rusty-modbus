@@ -629,19 +629,23 @@ of the configuration.
 - `start` returns the address, and `stop` ends it. The data stays, and the faults are those of
   the configuration again.
 - `unit` returns a `SimulatedUnit`, which reads and sets the data. Its clones are the same
-  unit. `add_fault`, `remove_fault`, `clear_faults` and `faults` change how it misbehaves, and
-  `restart` restarts it.
+  unit. `set_holding_registers` and `set_input_registers` set a value of several registers in
+  one step, so that no request reads half of it. `add_fault`, `remove_fault`, `clear_faults`
+  and `faults` change how the unit misbehaves, and `restart` restarts it.
 - A `Fault` is a silence, a delay, an exception, a word order or a restart. It can have a
   start, an end and a `Trigger`. A change counts from the next request on, without a new
-  connection.
-- `ModbusSimulator::restart` drops all connections and refuses new ones for a time. The
+  connection. A restart also loses the answers that a delay still holds back.
+- `ModbusSimulator::restart` closes all connections and refuses new ones for a time. The
   simulator keeps its port, so the operating system still accepts a TCP connection in that
-  time, and the simulator closes it at once.
+  time, and the simulator closes it at once. A client sees that at once, as when the program
+  in a device starts again. A device that has lost its power closes nothing. A silence of all
+  units is the nearest to that.
 - `connect_in_memory` returns the client's end of a new connection as a
   `tokio::io::DuplexStream`, for tests with a paused clock. `MbapCodec` frames it.
 
-A unit runs one request at a time. The simulator runs the requests of one connection one after
-the other, so a delay of one unit holds up the others on that connection.
+The simulator runs the requests of one connection one after the other, so a delay of one unit
+holds up the others on that connection. Other connections go on, also with requests to that
+unit. A gateway with one serial line would hold up all of them.
 
 ## Python Package
 

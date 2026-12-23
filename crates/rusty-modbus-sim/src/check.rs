@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use rusty_modbus_types::UnitId;
+use rusty_modbus_types::{MAX_PDU_SIZE, UnitId};
 
 use crate::config::{
     CoilBlock, DeviceRestart, RegisterBlock, RegisterConfig, SimConfig, UnitConfig, UpdateMode,
@@ -11,6 +11,10 @@ use crate::error::{ConfigError, ConfigProblem};
 use crate::fault::{Fault, FaultKind, windows_overlap};
 
 type Checked = Result<(), ConfigError>;
+
+/// The longest text that fits in an answer to 0x2B, type 0x0E. Before it come 7 bytes, and
+/// the id and the length of the text (V1.1b3, §6.21).
+const LONGEST_TEXT: usize = MAX_PDU_SIZE - 7 - 2;
 
 pub(crate) fn error(place: impl Into<String>, problem: ConfigProblem) -> ConfigError {
     ConfigError {
@@ -76,6 +80,19 @@ pub(crate) fn restart_place(index: usize) -> String {
 }
 
 fn check_unit(place: &str, unit: &UnitConfig) -> Checked {
+    for (field, text) in [
+        ("vendor_name", &unit.vendor_name),
+        ("product_code", &unit.product_code),
+        ("revision", &unit.revision),
+    ] {
+        if text.len() > LONGEST_TEXT {
+            let problem = ConfigProblem::TextTooLong {
+                bytes: text.len(),
+                longest: LONGEST_TEXT,
+            };
+            return Err(error(format!("{place}.{field}"), problem));
+        }
+    }
     check_registers(&format!("{place}.registers"), &unit.registers)?;
     for (index, fault) in unit.faults.iter().enumerate() {
         let fault_place = |index| format!("{place}.faults[{index}]");

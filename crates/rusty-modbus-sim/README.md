@@ -34,7 +34,12 @@ async fn a_slow_meter() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 A change counts from the next request on, also on a connection that is open already. A
-request that the unit has started on ends as it began.
+request that the unit has started on ends as it began. Only a restart loses the answers that
+a delay still holds back.
+
+`set_holding_registers` and `set_input_registers` set several registers in one step. Use them
+for a value that has more than one. With one call for each register, a request can come in
+between and read half of the new value.
 
 `hvac_controller`, `power_meter`, `vfd_drive` and `generic_io` make ready-made units, and
 `UnitConfig::new` makes one in which every register is 0. A device can have several of a
@@ -54,12 +59,18 @@ can run out for no reason.
 | Delay | `delay` | `Fault::delay`, `Fault::random_delay` | The answer comes late. | yes |
 | Exception | `exception` | `Fault::exception` | This exception. The request does not run. | yes |
 | Word order | `word_order` | `Fault::word_order`, `Fault::word_and_byte_order` | The words of each value in the opposite order. | no |
-| Restart of a unit | `restart` | `SimulatedUnit::restart`, `Fault::restart` | No answer for a time. Then the unit is back, with its registers as they were or with their initial values. | no |
-| Restart of the device | an entry in `restarts` | `ModbusSimulator::restart` | All connections drop at once, and new ones are refused for a time. | no |
+| Restart of a unit | `restart` | `SimulatedUnit::restart`, `Fault::restart` | No answer for a time, also not to requests from before. Then the unit is back, with its registers as they were or with their initial values. | no |
+| Restart of the device | an entry in `restarts` | `ModbusSimulator::restart` | All connections close at once, and new ones are refused for a time. | no |
 
 In JSON, all but the last are entries in the `faults` of a unit. In Rust, `add_fault` takes
 them while the simulator runs. Each can have `start_ms` and `end_ms`, counted from the start
 of the simulator. Without them it acts all the time. The end no longer belongs to it.
+
+**None of them is a device that has lost its power or its cable.** Such a device closes
+nothing. Its clients wait for an answer until their own time limit, and a connect gets none
+either. The nearest is a silence of every unit, with `unserved` at `ignore`. New connections
+still succeed then. A restart of the device is far from it: the client sees at once that its
+connection closes, as when the program in a device starts again.
 
 **Silence.** Drops every request, also one that a unit answers without its registers, such
 as Read Device Identification. A TCP connection on which no request arrives for 30 seconds
@@ -74,8 +85,9 @@ closes, as always.
 arrives, and the delay holds only its answer back.
 
 The simulator runs the requests of one connection one after the other. **So a slow unit also
-holds up the other units on that connection,** as behind a gateway with one serial line.
-Other connections go on.
+holds up the other units on that connection.** Other connections go on, also with requests to
+the slow unit. A gateway with one serial line is worse: there, a slow device holds up all
+connections. To see that, a test sends everything on one connection.
 
 ```json
 { "type": "delay", "delay_ms": 20, "max_delay_ms": 80, "seed": 1 }
@@ -90,7 +102,7 @@ Other connections go on.
 **Trigger.** Silence, a delay and an exception can be for some requests only: those with a
 `function` code, those that touch an `address`, or both. The address can be anywhere in the
 range of the request, and for 0x17 in either range. A request with a wrong count touches no
-address.
+address. Without a `trigger`, a fault is for every request.
 
 ```json
 { "type": "exception", "code": 2, "trigger": { "function": 3, "address": 100 } }
@@ -112,8 +124,9 @@ When the control ends, the registers change back.
 ```
 
 **Restart of a unit.** `registers` is `keep`, the default, or `initial`. The unit then has
-its other faults and its word order again, and initial values come back in that order. A
-request that it had started on before the restart still gets its answer.
+its other faults and its word order again, and initial values come back in that order. The
+restart loses the answers that a delay still holds back, as a real device does. The requests
+behind them on the connection wait as long as before.
 
 ```json
 { "type": "restart", "start_ms": 30000, "end_ms": 32000, "registers": "initial" }
@@ -147,7 +160,7 @@ and its first request fails. `connect_in_memory` returns an error.
 | Field of a unit | Default | Meaning |
 |---|---|---|
 | `id` | required | 1 to 247, or 255. |
-| `vendor_name`, `product_code`, `revision` | those of the simulator | The answer to Read Device Identification. |
+| `vendor_name`, `product_code`, `revision` | those of the simulator | The answer to Read Device Identification. Each has up to 244 bytes, which is what fits. |
 | `registers` | all 0 | Lists of blocks: `holding`, `input`, `coils`, `discrete_inputs`. A block has an `address`, a `count` and `initial` values. All other addresses exist too, and hold 0. |
 | `faults` | none | The controls above. |
 
@@ -162,7 +175,8 @@ The simulator refuses a file that contradicts itself, and names the place, such 
 - Two faults cannot want something else for the same request at the same time, such as a
   silence and an exception. A delay goes with both. Two restarts cannot overlap.
 - An end comes after its start, and a restart has an end.
-- A trigger can match a request, so its function has an address if the trigger has one.
+- A trigger has a function, an address or both. It can match a request, so its function has
+  an address if the trigger has one.
 - Blocks of one table do not overlap, fit in the 65536 addresses, and have no more initial
   values than their `count`. The same holds for `values` in their block.
 - Registers do not change by themselves yet. The `mode` of a block is `static`, `min` is 0

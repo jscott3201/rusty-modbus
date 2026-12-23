@@ -5,6 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::{Client, LIMIT, LONG, ONE, TWO, Wire, client, exception, ms, timed, timed_out};
+use rusty_modbus_server::StoreError;
 use rusty_modbus_sim::config::{RegisterBlock, UnitConfig, WideValues};
 use rusty_modbus_sim::{
     AfterRestart, ConfigError, ConfigProblem, Fault, ModbusSimulator, SimConfig, SimError,
@@ -273,7 +274,6 @@ async fn a_delayed_request_ends_as_it_began() {
         sleep(ms(100)).await;
         two.remove_fault(delay);
         two.set_holding_register(0, 99).unwrap();
-        two.restart(ms(1), AfterRestart::Keep).unwrap();
         two.add_fault(Fault::silence()).unwrap();
     };
     let ((time, value), ()) = tokio::join!(biased; timed(first_register(&client, TWO)), change);
@@ -282,6 +282,70 @@ async fn a_delayed_request_ends_as_it_began() {
     assert!(is_silent(&client, TWO).await);
     two.clear_faults();
     assert_eq!(first_register(&client, TWO).await, 99);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_loses_the_answers_that_a_delay_holds_back() {
+    const WRITE: &[u8] = &[0x06, 0, 0, 0, 99];
+    let mut config = two_units();
+    config.units[1].faults = vec![Fault::delay(ms(500))];
+    let simulator = start(config).await;
+    let two = simulator.unit(TWO).unwrap();
+    let mut wire = Wire::new(&simulator);
+    let (one, answer) = (Some((2, vec![0x03, 2, 0, 1])), Some((1, WRITE.to_vec())));
+
+    // The write has run. Unit 1 answers behind it, so nothing comes in between.
+    let restart = |down, registers| move || two.restart(down, registers).unwrap();
+    let cleared = || {
+        two.restart(LONG, AfterRestart::Keep).unwrap();
+        // This ends the restart, but the answer is lost all the same.
+        two.clear_faults();
+        two.add_fault(Fault::delay(ms(500))).unwrap();
+    };
+    let changes: [(&dyn Fn(), u16); 4] = [
+        (&restart(ms(1), AfterRestart::Keep), 99),
+        (&restart(ms(1000), AfterRestart::Keep), 99),
+        (&restart(ms(1), AfterRestart::Initial), 11),
+        (&cleared, 99),
+    ];
+    for (index, (change, value)) in changes.into_iter().enumerate() {
+        two.set_holding_register(0, 7).unwrap();
+        wire.send(1, TWO, WRITE).await;
+        wire.send(2, ONE, READ).await;
+        sleep(ms(100)).await;
+        change();
+        let (time, next) = timed(wire.receive()).await;
+        assert_eq!((time, &next), (ms(400), &one), "change {index}");
+        assert_eq!(two.holding_register(0).unwrap(), value, "change {index}");
+        sleep(ms(600)).await;
+        wire.send(1, TWO, WRITE).await;
+        assert_eq!(wire.receive().await, answer, "change {index}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_restart_while_an_answer_waits_loses_it() {
+    // The request arrives at 1000, and its answer is due at 1500.
+    for (begin, end, is_answered) in [
+        (999, 1000, true),
+        (1001, 1002, false),
+        (1499, 1500, false),
+        // The unit is off at that moment.
+        (1500, 1501, false),
+        (1501, 1502, true),
+    ] {
+        let mut config = two_units();
+        config.units[1].faults = vec![
+            Fault::delay(ms(500)),
+            Fault::restart(ms(begin), ms(end), AfterRestart::Keep),
+        ];
+        let simulator = start(config).await;
+        let mut wire = Wire::new(&simulator);
+        at(&simulator, ms(1000)).await;
+        let (time, answer) = timed(wire.ask(TWO, READ)).await;
+        assert_eq!(answer.is_some(), is_answered, "restart at {begin}");
+        assert!(!is_answered || time == ms(500), "{time:?}");
+    }
 }
 
 /// Unit 1 with a value of two registers at 10 and at 12, one of four at 20, and 1, 2 at 30,
@@ -423,6 +487,69 @@ async fn no_request_sees_half_of_a_new_word_order() {
     }
     drop(stop);
     switch.join().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn several_registers_are_set_as_a_whole_or_not_at_all() {
+    let simulator = start(with_values(vec![])).await;
+    let client = client(&simulator);
+    let one = simulator.unit(ONE).unwrap();
+    one.set_holding_registers(10, &[0xAABB, 0xCCDD]).unwrap();
+    one.set_input_registers(u16::MAX - 1, &[7, 8]).unwrap();
+    let holding = client.read_holding_registers(ONE, 9, 4).await.unwrap();
+    assert_eq!(holding, [0, 0xAABB, 0xCCDD, 0x0506]);
+    let input = client.read_input_registers(ONE, 65533, 3).await.unwrap();
+    assert_eq!(input, [0, 7, 8]);
+
+    let set = [
+        SimulatedUnit::set_holding_registers,
+        SimulatedUnit::set_input_registers,
+    ];
+    for set in set {
+        let result = set(one, u16::MAX - 1, &[1, 2, 3]);
+        assert!(matches!(
+            result,
+            Err(SimError::Store(StoreError::RangeOutOfRange { .. }))
+        ));
+    }
+    let holding = client.read_holding_registers(ONE, 65534, 2).await.unwrap();
+    let input = client.read_input_registers(ONE, 65534, 2).await.unwrap();
+    assert_eq!((holding, input), (vec![0, 0], vec![7, 8]));
+
+    // They are in the word order of the moment, and change with it.
+    let words = one.add_fault(Fault::word_order()).unwrap();
+    one.set_holding_registers(10, &[1, 2]).unwrap();
+    let holding = client.read_holding_registers(ONE, 10, 2).await.unwrap();
+    assert_eq!(holding, [1, 2]);
+    one.remove_fault(words);
+    let holding = client.read_holding_registers(ONE, 10, 2).await.unwrap();
+    assert_eq!(holding, [2, 1]);
+}
+
+/// Like [`no_request_sees_half_of_a_new_word_order`], for a value that a test sets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_request_sees_half_of_several_registers() {
+    const COUNT: u16 = 125;
+    let simulator = start(two_units()).await;
+    let client = client(&simulator);
+    let one = simulator.unit(ONE).unwrap().clone();
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let set = std::thread::spawn(move || {
+        for round in (0..1000).cycle() {
+            if stopped.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty) {
+                break;
+            }
+            one.set_input_registers(0, &[round; COUNT as usize])
+                .unwrap();
+        }
+    });
+    for _ in 0..500 {
+        let registers = client.read_input_registers(ONE, 0, COUNT).await.unwrap();
+        let first = registers[0];
+        assert!(registers.iter().all(|it| *it == first), "{registers:?}");
+    }
+    drop(stop);
+    set.join().unwrap();
 }
 
 #[tokio::test(start_paused = true)]

@@ -1,5 +1,7 @@
 //! The form of the configuration in JSON, and the rules that it has to follow.
 
+mod common;
+
 use std::fmt::Write;
 use std::time::Duration;
 
@@ -385,6 +387,14 @@ fn a_wrong_value_is_an_error_with_its_place() {
             "invalid value: integer `128`, expected a function code, 1 to 127",
         ),
         (
+            json_fault(r#""type": "silence", "trigger": {}"#),
+            "`trigger` needs `function` or `address`",
+        ),
+        (
+            json_fault(r#""type": "silence", "trigger": { "function": null, "address": null }"#),
+            "`trigger` needs `function` or `address`",
+        ),
+        (
             String::from(r#"{ "listen_addr": "nowhere", "units": [] }"#),
             "invalid socket address syntax at line 1",
         ),
@@ -454,6 +464,40 @@ fn the_units_have_different_ids_that_a_unit_can_have() {
     );
     accepted(device(&[1, 255], 255));
     accepted(units(&[1, 255]));
+}
+
+/// The number of characters is not the number of bytes, so the text is not ASCII.
+#[tokio::test(start_paused = true)]
+async fn a_text_of_the_identification_fits_in_an_answer() {
+    type Text = fn(&mut UnitConfig) -> &mut String;
+    let texts: [(&str, u8, Text); 3] = [
+        ("vendor_name", 0, |unit| &mut unit.vendor_name),
+        ("product_code", 1, |unit| &mut unit.product_code),
+        ("revision", 2, |unit| &mut unit.revision),
+    ];
+    for (field, object, text) in texts {
+        let config = |length| {
+            let mut unit = UnitConfig::new(ONE);
+            *text(&mut unit) = "\u{e9}".repeat(length / 2) + &"x".repeat(length % 2);
+            SimConfig::default()
+                .with(UnitConfig::new(UnitId(2)))
+                .with(unit)
+        };
+        let (bytes, longest) = (245, 244);
+        assert_eq!(
+            refused(config(bytes)),
+            (
+                format!("units[1].{field}"),
+                ConfigProblem::TextTooLong { bytes, longest }
+            )
+        );
+        let mut simulator = ModbusSimulator::from_config(config(longest)).unwrap();
+        simulator.start().await.unwrap();
+        let request = [0x2B, 0x0E, 0x04, object];
+        let answer = common::Wire::new(&simulator).ask(ONE, &request).await;
+        let answer = answer.unwrap();
+        assert_eq!((answer.len(), answer[0], answer[8]), (253, 0x2B, 244));
+    }
 }
 
 /// Puts blocks of these addresses, counts and numbers of initial values in one table.

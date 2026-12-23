@@ -19,7 +19,7 @@ rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.2.0" }
 rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.2.0" }
 rusty-modbus-server = { path = "../rusty-modbus-server", version = "0.2.0" }
 tokio = { version = "1", features = ["rt", "time", "macros", "signal", "io-util"] }
-tokio-util = { version = "0.7", features = ["codec"] }
+tokio-util = { version = "0.7", features = ["codec", "rt"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 parking_lot = "0.13"
 serde = { version = "1", features = ["derive"] }

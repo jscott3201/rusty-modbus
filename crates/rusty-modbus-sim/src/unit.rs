@@ -22,7 +22,8 @@ use crate::fault::{AfterRestart, Fault, FaultKind};
 /// One unit of a simulator, to change it while a test runs.
 ///
 /// Clones are the same unit. A change counts from the next request on, also on a connection
-/// that is open already. A request that the unit has started on ends as it began.
+/// that is open already. A request that the unit has started on ends as it began. Only a
+/// restart loses the answers that a delay still holds back.
 #[derive(Clone)]
 pub struct SimulatedUnit(Arc<UnitStore>);
 
@@ -50,6 +51,7 @@ impl SimulatedUnit {
                 store: initial_store(&registers),
                 order: Order::default(),
                 started: None,
+                restarts: 0,
                 active: configured(&config.faults),
                 next_id: config.faults.len() as u64,
             }),
@@ -122,7 +124,8 @@ impl SimulatedUnit {
     }
 
     /// Restarts the unit now. It drops all requests for the time `down`, and then goes on
-    /// with the faults that it has. Connections stay open.
+    /// with the faults that it has. Answers that a [delay](Fault::delay) still holds back are
+    /// lost. Connections stay open.
     ///
     /// # Errors
     ///
@@ -139,11 +142,26 @@ impl SimulatedUnit {
 
     /// Sets a holding register to what a client then reads.
     ///
-    /// In a value of several registers, this is the register at that address in the word
-    /// order of the moment.
+    /// Use [`Self::set_holding_registers`] for a value of several registers. With one call
+    /// for each of them, a request can come in between and read half of the new value.
+    ///
+    /// In such a value, this is the register at that address in the word order of the moment.
     pub fn set_holding_register(&self, address: u16, value: u16) -> Result<(), SimError> {
         self.0
             .data(|store| store.set_holding_register(address, value))
+    }
+
+    /// Sets the holding registers from `address` on, in one step. A request sees either all
+    /// of the new values or none.
+    ///
+    /// While a fault changes the word order, give the words of a value in that order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SimError::Store`] if they go past the last address. Nothing changes then.
+    pub fn set_holding_registers(&self, address: u16, values: &[u16]) -> Result<(), SimError> {
+        self.0
+            .data(|store| store.set_holding_registers(address, values))
     }
 
     /// Reads a holding register, for example to see what a client wrote.
@@ -152,9 +170,23 @@ impl SimulatedUnit {
     }
 
     /// Sets an input register to what a client then reads.
+    ///
+    /// Use [`Self::set_input_registers`] for a value of several registers. With one call for
+    /// each of them, a request can come in between and read half of the new value.
     pub fn set_input_register(&self, address: u16, value: u16) -> Result<(), SimError> {
         self.0
             .data(|store| store.set_input_register(address, value))
+    }
+
+    /// Sets the input registers from `address` on, in one step, as
+    /// [`Self::set_holding_registers`] does for the others.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SimError::Store`] if they go past the last address. Nothing changes then.
+    pub fn set_input_registers(&self, address: u16, values: &[u16]) -> Result<(), SimError> {
+        self.0
+            .data(|store| store.set_input_registers(address, values))
     }
 
     /// Sets a coil.
@@ -173,14 +205,16 @@ impl SimulatedUnit {
             .data(|store| store.set_discrete_input(address, value))
     }
 
-    /// Starts or stops the clock of the faults.
+    /// Starts the clock of the faults, or takes a start back that has failed.
     pub(crate) fn set_clock(&self, started: Option<Instant>) {
         self.0.state.lock().started = started;
     }
 
-    /// Goes back to the faults and the word order of the configuration. The data stays.
-    pub(crate) fn restore_faults(&self) {
-        let mut state = self.0.state.lock();
+    /// Stops the clock, and goes back to the faults and the word order of the configuration.
+    /// The data stays as the faults have left it until now.
+    pub(crate) fn end(&self) {
+        let (mut state, _) = self.0.lock();
+        state.started = None;
         state.active = configured(&self.0.faults);
         state.set_order(Order::default(), &self.0.registers);
     }
@@ -217,6 +251,8 @@ struct State {
     order: Order,
     /// `None` while the simulator does not run. No fault acts then.
     started: Option<Instant>,
+    /// How many restarts have begun.
+    restarts: u64,
     active: Vec<Active>,
     next_id: u64,
 }
@@ -287,14 +323,14 @@ impl UnitStore {
         Ok(self.change(|state, _| run(&state.store))?)
     }
 
-    /// Runs a request, and says how long its answer has to wait.
+    /// Runs a request. The answer may still have to wait.
     fn run(
         &self,
         pdu: &[u8],
         destination: Destination,
         identification: Option<&DeviceIdentification<'_>>,
         answer: &mut [u8; MAX_PDU_SIZE],
-    ) -> Option<(Reply, Duration)> {
+    ) -> Option<Answered> {
         let (mut state, now) = self.lock();
         let effect = now.map_or_else(Effect::default, |now| state.effect(now, pdu));
         if effect.silent {
@@ -310,8 +346,21 @@ impl UnitStore {
                 answer,
             )),
         }?;
-        Some((reply, effect.delay))
+        Some(Answered {
+            reply,
+            delay: effect.delay,
+            restarts: state.restarts,
+        })
     }
+}
+
+/// An answer that the unit has written.
+struct Answered {
+    reply: Reply,
+    /// How long it has to wait.
+    delay: Duration,
+    /// How many restarts there were until then. One more loses the answer.
+    restarts: u64,
 }
 
 /// What the faults do to one request.
@@ -334,6 +383,7 @@ impl State {
             match active.fault.kind {
                 FaultKind::Restart(after) if !active.begun && active.fault.start <= now => {
                     active.begun = true;
+                    self.restarts += 1;
                     reset |= after == AfterRestart::Initial;
                 }
                 FaultKind::WordOrder { swap_bytes } if active.fault.acts_at(now) => {
@@ -446,14 +496,14 @@ fn initial_store(registers: &RegisterConfig) -> InMemoryStore {
     const FITS: &str = "a checked block fits in its table";
     let store = InMemoryStore::new(StoreConfig::default());
     for block in &registers.holding {
-        for (address, &value) in (block.address..=u16::MAX).zip(&block.initial) {
-            store.set_holding_register(address, value).expect(FITS);
-        }
+        store
+            .set_holding_registers(block.address, &block.initial)
+            .expect(FITS);
     }
     for block in &registers.input {
-        for (address, &value) in (block.address..=u16::MAX).zip(&block.initial) {
-            store.set_input_register(address, value).expect(FITS);
-        }
+        store
+            .set_input_registers(block.address, &block.initial)
+            .expect(FITS);
     }
     for block in &registers.coils {
         for (address, &value) in (block.address..=u16::MAX).zip(&block.initial) {
@@ -547,11 +597,14 @@ impl AsyncStore for UnitStore {
         identification: Option<&DeviceIdentification<'_>>,
         answer: &mut [u8; MAX_PDU_SIZE],
     ) -> Option<Reply> {
-        let (reply, delay) = self.run(pdu, destination, identification, answer)?;
-        if !delay.is_zero() {
-            tokio::time::sleep(delay).await;
+        let answered = self.run(pdu, destination, identification, answer)?;
+        if !answered.delay.is_zero() {
+            tokio::time::sleep(answered.delay).await;
+            if self.lock().0.restarts != answered.restarts {
+                return None;
+            }
         }
-        Some(reply)
+        Some(answered.reply)
     }
 
     async fn read_bits(

@@ -50,13 +50,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `InMemoryStore::holding_register` and `InMemoryStore::coil` read one value.
 - `InMemoryStore::set_holding_registers` and `InMemoryStore::set_input_registers` set several
   registers in one step, so that no request reads half of a value. `StoreError` has the new
-  variant `RangeOutOfRange` for them.
+  variant `RangeOutOfRange` for them. `SimulatedUnit` has both methods too.
 - The simulator serves several units, and each can misbehave: no answer, a late one, an
   exception, another word order of its values, or a restart. A test changes this while the
   simulator runs, with `SimulatedUnit::add_fault` and `remove_fault`, and a configuration
   file says when it begins and ends. Silence, delays and exceptions can be for some requests
   only.
-- `ModbusSimulator::restart` restarts the whole simulated device: all connections drop, and
+- `ModbusSimulator::restart` restarts the whole simulated device: all connections close, and
   the device comes back on the same port.
 - `ModbusSimulator::connect_in_memory` opens a connection without a socket, for tests that
   pause the Tokio clock.
@@ -127,9 +127,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking:** the simulator reads JSON in place of YAML, and its configuration is a list of
   units:
   - `ModbusSimulator::from_yaml` is now `from_json`, and a parser error is a text in
-    `SimError::ConfigParse`. Old files are not read. The fields of `device` moved into the
-    unit, `device.unit_id` is now `id`, and `listen_addr` is at the top. `device` is now the
-    id of the unit that also answers ids 0 and 255.
+    `SimError::ConfigParse`. Old files are not read.
+  - `registers`, `faults` and the fields of `device` moved into the unit. `device.unit_id` is
+    now `id`, and has no default any more. `listen_addr` is at the top.
+  - `device` is now the id of the unit that also answers ids 0 and 255. Without it these are
+    unknown ids, which get no answer by default. The old simulator always answered them.
   - `hvac_controller`, `power_meter`, `vfd_drive` and `generic_io` take a unit id and return
     a `UnitConfig`. `SimConfig::device` makes a configuration of it.
   - `SimError::Config` has a `ConfigError` with the place and the problem, and `SimError` is

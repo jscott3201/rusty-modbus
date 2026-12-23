@@ -59,8 +59,8 @@ pub enum FaultKind {
     /// Runs a request, and then holds its answer back.
     ///
     /// The server runs the requests of one connection one after the other. So the requests
-    /// behind this one wait too, also those to other units, as behind a gateway with one
-    /// serial line.
+    /// behind this one wait too, also those to other units. Other connections go on, even
+    /// with requests to this unit.
     Delay {
         /// The shortest delay.
         min: Duration,
@@ -82,7 +82,7 @@ pub enum FaultKind {
         swap_bytes: bool,
     },
     /// Is off, and drops all requests until the end. It then goes on with the other faults.
-    /// A request that it had started on before still gets its answer.
+    /// When it goes off, it loses the answers that a delay still holds back.
     Restart(AfterRestart),
 }
 
@@ -98,7 +98,8 @@ pub enum AfterRestart {
     Initial,
 }
 
-/// The requests that a fault applies to. An empty one matches every request.
+/// The requests that a fault applies to. An empty one matches every request. JSON has no
+/// empty one, but leaves the trigger out.
 ///
 /// If it has both a function and an address, both have to match.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -437,6 +438,14 @@ impl TryFrom<FaultForm> for Fault {
                 return Err(format!("a fault of type `{kind}` has no field `{field}`"));
             }
         }
+        // An empty one is a mistake, and would match every request.
+        if let Some(Object(trigger)) = &form.trigger
+            && *trigger == Trigger::default()
+        {
+            return Err(String::from(
+                "`trigger` needs `function` or `address`. Leave it out for every request",
+            ));
+        }
         let missing = |field| format!("a fault of type `{}` needs `{field}`", kind.name());
         let kind = match kind {
             KindForm::Silence => FaultKind::Silence,
@@ -649,7 +658,10 @@ mod tests {
 
     #[test]
     fn triggers_overlap_if_one_request_can_match_both() {
-        use FunctionCode::{ReadCoils, ReadHoldingRegisters, WriteSingleRegister};
+        use FunctionCode::{
+            ReadCoils, ReadHoldingRegisters, WriteMultipleCoils, WriteMultipleRegisters,
+            WriteSingleRegister,
+        };
         let on =
             |function: Option<FunctionCode>, address: Option<u16>| Trigger { function, address };
         let holding = Some(ReadHoldingRegisters);
@@ -669,6 +681,27 @@ mod tests {
                 on(Some(WriteSingleRegister), Some(5)),
                 on(None, Some(5)),
                 true,
+            ),
+            // The longest write has two registers less than the longest read.
+            (
+                on(Some(WriteMultipleRegisters), Some(5)),
+                on(None, Some(127)),
+                true,
+            ),
+            (
+                on(Some(WriteMultipleRegisters), Some(5)),
+                on(None, Some(128)),
+                false,
+            ),
+            (
+                on(Some(WriteMultipleCoils), Some(5)),
+                on(None, Some(1972)),
+                true,
+            ),
+            (
+                on(Some(WriteMultipleCoils), Some(5)),
+                on(None, Some(1973)),
+                false,
             ),
             // One range of 0x17 can touch the first address and the other one the second.
             (on(None, Some(5)), on(None, Some(50_000)), true),

@@ -70,6 +70,14 @@ pub enum ConfigProblem {
     /// The device itself answers id 255, and another unit has that id.
     #[error("names unit {0}, but a unit with the id 255 is the device itself")]
     NotUnit255(u8),
+    /// A text of the device identification does not fit in an answer.
+    #[error("has {bytes} bytes, and an answer has room for {longest}")]
+    TextTooLong {
+        /// The length of the text.
+        bytes: usize,
+        /// The longest text that fits.
+        longest: usize,
+    },
     /// A block or a list of values is empty.
     #[error("the count must not be 0")]
     Empty,

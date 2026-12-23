@@ -41,5 +41,5 @@
       ]
     }
   ],
-  "restarts": [{ "note": "a power cut", "start_ms": 60000, "end_ms": 65000 }]
+  "restarts": [{ "note": "the gateway starts again", "start_ms": 60000, "end_ms": 65000 }]
 }

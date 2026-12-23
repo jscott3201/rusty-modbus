@@ -5,6 +5,8 @@ mod common;
 use std::io::ErrorKind;
 use std::time::Duration;
 
+use futures_util::FutureExt;
+
 use common::{ONE, TWO, Wire, client, client_config, exception, ms, timed_out};
 use rusty_modbus_client::ModbusClient;
 use rusty_modbus_server::{ConnectionRefused, UnservedUnit};
@@ -279,6 +281,137 @@ async fn a_stop_keeps_the_data_and_takes_the_changes_of_the_faults_back() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_restart_just_before_a_stop_has_its_effect() {
+    let mut simulator = start(two_units()).await;
+    let [one, two] = [0, 1].map(|index| simulator.units()[index].clone());
+    for unit in [&one, &two] {
+        unit.set_holding_register(0, 99).unwrap();
+    }
+    one.restart(ms(100), AfterRestart::Initial).unwrap();
+    two.restart(ms(100), AfterRestart::Keep).unwrap();
+    simulator.stop().await;
+    let registers = || [&one, &two].map(|unit| unit.holding_register(0).unwrap());
+    assert_eq!(registers(), [1, 99]);
+
+    // The caller of this one does not wait for it, but the stop does.
+    simulator.start().await.unwrap();
+    one.set_holding_register(0, 99).unwrap();
+    let restart = simulator.restart(ms(100), AfterRestart::Initial);
+    assert!(restart.now_or_never().is_none());
+    simulator.stop().await;
+    assert_eq!(registers(), [1, 2]);
+    one.set_holding_register(0, 99).unwrap();
+    sleep(ms(200)).await;
+    assert_eq!(registers(), [99, 2]);
+}
+
+/// This one needs a port that is taken, so it uses real TCP.
+#[tokio::test]
+async fn a_start_that_fails_changes_nothing() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut config = two_units();
+    config.listen_addr = taken.local_addr().unwrap();
+    config.units[0].faults = vec![Fault::restart(ms(0), ms(1), AfterRestart::Initial)];
+    let mut simulator = ModbusSimulator::from_config(config).unwrap();
+    let one = simulator.unit(ONE).unwrap().clone();
+    one.set_holding_register(0, 99).unwrap();
+    assert!(matches!(simulator.start().await, Err(SimError::Server(_))));
+    assert_eq!(simulator.elapsed(), None);
+    assert_eq!(one.holding_register(0).unwrap(), 99);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_of_the_device_goes_on_if_its_caller_does_not_wait() {
+    let simulator = start(two_units()).await;
+    let one = simulator.unit(ONE).unwrap();
+    one.set_holding_register(0, 99).unwrap();
+    let mut open = Wire::new(&simulator);
+
+    let restart = simulator.restart(ms(1000), AfterRestart::Initial);
+    assert!(restart.now_or_never().is_none());
+
+    assert!(open.has_ended().await);
+    assert_eq!(simulator.elapsed(), Some(ms(0)));
+    assert_eq!(one.holding_register(0).unwrap(), 1);
+    sleep(ms(999)).await;
+    assert!(is_refused(&simulator));
+    sleep(ms(1)).await;
+    assert!(!is_refused(&simulator));
+}
+
+/// The bytes of the write are there when the restart begins. The connection ends after that,
+/// so the unit may still run the write, and the registers have to be reset later.
+#[tokio::test(start_paused = true)]
+async fn no_write_from_before_a_restart_changes_the_initial_values() {
+    let simulator = start(two_units()).await;
+    let one = simulator.unit(ONE).unwrap();
+    let mut wire = Wire::new(&simulator);
+    assert!(wire.ask(ONE, READ).await.is_some());
+
+    let (restart, ()) = tokio::join!(
+        biased;
+        simulator.restart(ms(10), AfterRestart::Initial),
+        wire.send(1, ONE, &[0x06, 0, 0, 0, 99]),
+    );
+
+    restart.unwrap();
+    assert_eq!(one.holding_register(0).unwrap(), 1);
+}
+
+/// Here the end of the connections takes 300 ms, as for a store that does not yield. The
+/// runtime takes one step of a task at a time, so the clock can move on during the restart.
+#[test]
+fn the_time_until_the_connections_have_ended_counts_as_down() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .event_interval(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let simulator = start(two_units()).await;
+        let mut wire = Wire::new(&simulator);
+        assert!(wire.ask(ONE, READ).await.is_some());
+
+        let begin = Instant::now();
+        let restart = simulator.restart(ms(1000), AfterRestart::Initial);
+        let slow = async {
+            while !is_refused(&simulator) {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(ms(300)).await;
+        };
+        let (restart, ()) = tokio::join!(biased; restart, slow);
+        restart.unwrap();
+        assert_eq!(begin.elapsed(), ms(300));
+
+        sleep(ms(699)).await;
+        assert!(is_refused(&simulator));
+        sleep(ms(1)).await;
+        assert!(!is_refused(&simulator));
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_configured_restart_that_begins_late_ends_in_time() {
+    for registers in [AfterRestart::Keep, AfterRestart::Initial] {
+        let mut config = two_units();
+        config.restarts = vec![restart(1000, 2000, registers)];
+        let simulator = start(config).await;
+        let mut open = Wire::new(&simulator);
+
+        // The clock jumps past the start, as when the process gets no processor time.
+        tokio::time::advance(ms(1500)).await;
+        assert!(open.has_ended().await);
+        assert_eq!(simulator.elapsed(), Some(ms(1500)));
+        sleep(ms(499)).await;
+        assert!(is_refused(&simulator));
+        sleep(ms(1)).await;
+        assert!(!is_refused(&simulator));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_example_with_faults_does_what_its_notes_say() {
     let json = include_str!("../examples/faults.json");
     let mut simulator = ModbusSimulator::from_json(json).unwrap();
@@ -314,7 +447,7 @@ async fn the_example_with_faults_does_what_its_notes_say() {
         assert_eq!(wire.receive().await, Some((2, vec![0x03, 2, 0, 100])));
     }
 
-    // The power cut.
+    // The gateway starts again.
     assert!(wire.has_ended().await);
     assert_eq!(simulator.elapsed(), Some(ms(60_000)));
     assert!(is_refused(&simulator));
