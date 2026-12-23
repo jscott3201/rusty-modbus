@@ -103,6 +103,11 @@ is as today.
   be told that its peer is the device itself, and then waits for the answer. The default
   stays broadcast, because a gateway does not answer.
 - An unknown type under 0x2B gives 01, as type 0x0D does today. It gives 03 now.
+- A PDU over 253 bytes gives 01 if its function, 0x08 sub-function or 0x2B type is
+  unknown. It gives 03 now. The framing never delivers such a PDU.
+- A 0x08 request for another sub-function than 0x0000 needs exactly 2 data bytes
+  (V1.1b3, §6.8.1), and otherwise gives 03. Today any even number goes to the store,
+  also 0. The value of the two bytes is still for the store to check.
 - 0x18 gives 01 if the store has no FIFO. It gives 02 now.
 - One group of a file read may have 124 registers, which is what fits in an answer. The
   limit is 122 now. A request over the limit gives 03, for one group (02 now) and for all

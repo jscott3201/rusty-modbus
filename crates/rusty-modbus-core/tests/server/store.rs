@@ -131,7 +131,7 @@ fn what_the_store_leaves_out_is_sent_as_zero() {
 
 #[test]
 fn a_length_must_fit_the_space() {
-    let diagnostic = fields(0x08, &[0x0B]);
+    let diagnostic = fields(0x08, &[0x0B, 0]);
     let query = fields(0x08, &[0x00, 0x1234]);
     let queue = fields(0x18, &[0]);
     let custom = vec![0x41];

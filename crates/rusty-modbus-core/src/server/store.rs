@@ -13,9 +13,12 @@ use super::{Bits, BitsMut, Registers, RegistersMut};
 /// An error is sent as the exception code of the answer. A store that does not have an
 /// address returns [`ExceptionCode::IllegalDataAddress`].
 ///
-/// The core has checked every address, count and value against the protocol before it
-/// calls. Values to fill in are zero at first, and what the store leaves out is sent as
-/// zero.
+/// Before it calls, the core has checked all that is the same for every device: the length
+/// of the request, its counts and address ranges, and the value of 0x05. The rest is for
+/// the store to check: whether it has an address, which register values it takes, and the
+/// data of a diagnostic or custom function.
+///
+/// Values to fill in are zero at first, and what the store leaves out is sent as zero.
 #[expect(
     clippy::missing_errors_doc,
     reason = "the trait says it once for all methods"
@@ -99,6 +102,11 @@ pub trait Store {
     }
 
     /// Runs a diagnostic sub-function (0x08).
+    ///
+    /// `data` has exactly 2 bytes, or any even number for
+    /// [`DiagnosticSubFunction::ReturnQueryData`]. The core does not look at its value. Some
+    /// sub-functions allow only certain values (V1.1b3, §6.8.1), and the store returns
+    /// [`ExceptionCode::IllegalDataValue`] for another one.
     ///
     /// Writes the data of the answer to the start of `answer`, which has 250 bytes, and
     /// returns its length. `None` means that no answer is due, as for

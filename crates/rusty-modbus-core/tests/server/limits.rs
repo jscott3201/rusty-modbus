@@ -1,6 +1,10 @@
 //! Each limit of a request, at it and one past it.
 
-use crate::support::{Device, answer_to, code_of, fields, file_request, group, read_write, write};
+use rusty_modbus_core::server::Destination;
+
+use crate::support::{
+    Device, UNIT_ID, answer_to, ask, code_of, fields, file_request, group, read_write, write,
+};
 
 /// Checks requests that must succeed, and then requests with the code that they must give.
 /// Nothing that fails may reach the store.
@@ -148,25 +152,33 @@ fn a_queue_request_has_every_address() {
     check(&[], &wrong_lengths(&fields(0x18, &[0])));
 }
 
+/// Only the data that comes back may be longer or shorter than 2 bytes (V1.1b3, §6.8.1).
 #[test]
-fn diagnostics_have_words_and_a_known_sub_function() {
-    // The longest data is that of the longest PDU.
+fn diagnostics_have_one_word_and_a_known_sub_function() {
+    let sub_functions = (0x01..=0x04).chain(0x0A..=0x12).chain([0x14]);
+    for sub_function in sub_functions.clone() {
+        let request = |bytes: usize| [fields(0x08, &[sub_function]), vec![0; bytes]].concat();
+        let mut device = Device::default();
+        ask(&mut device, &request(2), Destination::Unit(UNIT_ID), None);
+        assert_eq!(device.calls.len(), 1);
+        for bytes in [0, 1, 3, 4, 250] {
+            check(&[], &[(request(bytes), 0x03)]);
+        }
+    }
+
+    let query = |bytes: usize| [fields(0x08, &[0x00]), vec![7; bytes]].concat();
     check(
-        &[
-            fields(0x08, &[0x0A]),
-            [fields(0x08, &[0x0A]), vec![7; 250]].concat(),
-        ],
+        &[query(0), query(2), query(4), query(250)],
         &[
             (vec![0x08], 0x03),
             (vec![0x08, 0], 0x03),
-            (vec![0x08, 0, 0x0A, 0], 0x03),
-            (fields(0x08, &[0x05, 0]), 0x01),
-            (fields(0x08, &[0x09, 0]), 0x01),
-            (fields(0x08, &[0x13, 0]), 0x01),
-            (fields(0x08, &[0x15, 0]), 0x01),
-            (fields(0x08, &[0xFFFF, 0]), 0x01),
+            (query(1), 0x03),
+            (query(249), 0x03),
         ],
     );
+    for unknown in (0x05..=0x09).chain([0x13, 0x15, 0xFFFF]) {
+        check(&[], &[(fields(0x08, &[unknown, 0]), 0x01)]);
+    }
 }
 
 #[test]

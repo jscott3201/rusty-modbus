@@ -2,7 +2,7 @@
 
 use rusty_modbus_codec::request::FileSubRequest;
 use rusty_modbus_codec::{DecodeError, RequestPdu, decode_request, validate};
-use rusty_modbus_types::{ExceptionCode, MAX_PDU_SIZE, MeiType};
+use rusty_modbus_types::{DiagnosticSubFunction, ExceptionCode, MAX_PDU_SIZE, MeiType};
 
 /// The function code and the length, before the groups in the answer to a file read.
 pub(super) const FILE_READ_HEADER: usize = 2;
@@ -79,6 +79,15 @@ fn check_values(pdu: &[u8]) -> Result<RequestPdu<'_>, ExceptionCode> {
                 return Err(ExceptionCode::IllegalDataValue);
             }
         }
+        RequestPdu::Diagnostics(request) => {
+            // Only 0x0000, whose data is sent back, may have more or less than one word
+            // (V1.1b3, §6.8.1). The codec only checks that the length is even.
+            if request.sub_function != DiagnosticSubFunction::ReturnQueryData
+                && request.data.len() != 2
+            {
+                return Err(ExceptionCode::IllegalDataValue);
+            }
+        }
         RequestPdu::EncapsulatedInterface(request) => {
             if request.mei_type != MeiType::ReadDeviceIdentification {
                 return Err(ExceptionCode::IllegalFunction);
@@ -91,7 +100,6 @@ fn check_values(pdu: &[u8]) -> Result<RequestPdu<'_>, ExceptionCode> {
         | RequestPdu::ReadFifoQueue(_)
         | RequestPdu::WriteFileRecord(_)
         | RequestPdu::ReadExceptionStatus
-        | RequestPdu::Diagnostics(_)
         | RequestPdu::GetCommEventCounter
         | RequestPdu::GetCommEventLog
         | RequestPdu::ReportServerId

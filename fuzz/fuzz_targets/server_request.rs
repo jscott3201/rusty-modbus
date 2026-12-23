@@ -155,6 +155,7 @@ impl Store for Checked {
         answer: &mut [u8],
     ) -> Result<Option<usize>, ExceptionCode> {
         assert_eq!(answer.len(), 250);
+        assert!(sub_function == DiagnosticSubFunction::ReturnQueryData || data.len() == 2);
         match sub_function {
             DiagnosticSubFunction::ReturnQueryData => {
                 self.call()?;
