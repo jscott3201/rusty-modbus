@@ -697,9 +697,9 @@ mod tests {
             // It cannot be passed over, because nothing says where it ends.
             (adu(2, &[0x41, 1, 2]), "Indeterminate"),
             // These are good frames from the right unit.
-            (adu(1, &[0x03, 4, 0, 5, 0, 6]), "AnswerMismatch(Count)"),
-            (adu(1, &[0x04, 2, 0, 5]), "AnswerMismatch(Function)"),
-            (adu(1, &[0x84, 2]), "AnswerMismatch(Function)"),
+            (adu(1, &[0x03, 4, 0, 5, 0, 6]), "AnswerMismatch(Count"),
+            (adu(1, &[0x04, 2, 0, 5]), "AnswerMismatch(Function"),
+            (adu(1, &[0x84, 2]), "AnswerMismatch(Function"),
         ]
     }
 

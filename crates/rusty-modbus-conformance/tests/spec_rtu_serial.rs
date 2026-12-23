@@ -267,7 +267,10 @@ async fn each_kind_of_bad_frame_fails_only_its_request() {
             [0x03, 2] => assert!(matches!(fault, FrameError::CrcMismatch { .. })),
             [0x03, _] => assert!(matches!(
                 fault,
-                FrameError::AnswerMismatch(AnswerError::Count)
+                FrameError::AnswerMismatch(AnswerError::Count {
+                    expected: 2,
+                    actual: 4
+                })
             )),
             [0x41, _] => assert!(matches!(
                 fault,

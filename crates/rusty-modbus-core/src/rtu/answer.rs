@@ -5,8 +5,8 @@ use core::fmt;
 use rusty_modbus_codec::{DecodeError, decode_response};
 
 use super::length::{
-    DEVICE_IDENTIFICATION, DIAGNOSTICS, ENCAPSULATED_INTERFACE, EXCEPTION_BIT, PendingRequest,
-    RETURN_QUERY_DATA,
+    DIAGNOSTICS, ENCAPSULATED_INTERFACE, EXCEPTION_BIT, PendingRequest, RETURN_QUERY_DATA,
+    caller_states_length,
 };
 
 impl PendingRequest<'_> {
@@ -36,82 +36,143 @@ impl PendingRequest<'_> {
         let (Some((&function_code, request)), Some((&answered, data))) =
             (self.pdu.split_first(), answer.split_first())
         else {
-            return Err(AnswerError::Function);
+            return Err(AnswerError::Function {
+                expected: self.pdu.first().copied().unwrap_or(0),
+                actual: answer.first().copied().unwrap_or(0),
+            });
         };
         if answered & !EXCEPTION_BIT != function_code {
-            return Err(AnswerError::Function);
+            return Err(AnswerError::Function {
+                expected: function_code,
+                actual: answered,
+            });
         }
 
         if answered == function_code {
-            // Both a read and FC 0x17 have the number to read after an address.
-            let quantity = request
-                .get(2..4)
-                .map(|quantity| usize::from(u16::from_be_bytes([quantity[0], quantity[1]])));
-            let count = data.first().copied().map(usize::from);
             match function_code {
-                0x01 | 0x02 => ensure(
-                    count == quantity.map(|bits| bits.div_ceil(8)),
-                    AnswerError::Count,
-                ),
-                0x03 | 0x04 | 0x17 => ensure(
-                    count == quantity.map(|registers| 2 * registers),
-                    AnswerError::Count,
-                ),
+                0x01..=0x04 | 0x17 => check_byte_count(self.pdu, data),
                 // The answer to a multiple write leaves out the values.
                 0x05 | 0x06 | 0x0F | 0x10 => {
-                    return ensure(request.get(..4) == Some(data), AnswerError::Echo);
+                    return check_echo(request.get(..4).unwrap_or(request), data);
                 }
-                0x15 | 0x16 => return ensure(request == data, AnswerError::Echo),
-                0x14 => ensure(file_records_fit(request, data), AnswerError::Count),
+                0x15 | 0x16 => return check_echo(request, data),
+                0x14 => check_file_records(request, data),
                 DIAGNOSTICS => {
-                    ensure(request.get(..2) == data.get(..2), AnswerError::SubFunction)?;
+                    check_sub_function(first_word(request), first_word(data))?;
                     if request.starts_with(&RETURN_QUERY_DATA) {
-                        return ensure(request == data, AnswerError::Echo);
+                        return check_echo(request, data);
                     }
                     Ok(())
                 }
                 ENCAPSULATED_INTERFACE => {
-                    ensure(request.first() == data.first(), AnswerError::SubFunction)
+                    let first = |data: &[u8]| data.first().copied().map(u16::from);
+                    check_sub_function(first(request), first(data))
                 }
                 _ => Ok(()),
             }?;
         }
 
-        let caller_states_length = match function_code {
-            0x01..=0x08 | 0x0B | 0x0C | 0x0F..=0x11 | 0x14..=0x18 => false,
-            ENCAPSULATED_INTERFACE => request.first() != Some(&DEVICE_IDENTIFICATION),
-            _ => true,
-        };
-        if !caller_states_length {
+        if !caller_states_length(self.pdu) {
             decode_response(answer).map_err(AnswerError::Decode)?;
         }
         Ok(())
     }
 }
 
-fn ensure(fits: bool, error: AnswerError) -> Result<(), AnswerError> {
-    if fits { Ok(()) } else { Err(error) }
+/// The number of bytes with values that a read asks for, or `None` if `request` is not a
+/// read of bits or registers.
+pub(super) fn requested_bytes(request: &[u8]) -> Option<usize> {
+    // Both a read and FC 0x17 have the number to read after an address.
+    let (&function_code, data) = request.split_first()?;
+    let quantity = usize::from(first_word(data.get(2..)?)?);
+    match function_code {
+        0x01 | 0x02 => Some(quantity.div_ceil(8)),
+        0x03 | 0x04 | 0x17 => Some(2 * quantity),
+        _ => None,
+    }
 }
 
-/// Whether the answer to FC 0x14 has one record for each that was asked for, with as
+fn check_byte_count(request: &[u8], answer: &[u8]) -> Result<(), AnswerError> {
+    let expected = requested_bytes(request);
+    let actual = answer.first().copied().map(usize::from);
+    if expected.is_some() && expected == actual {
+        return Ok(());
+    }
+    Err(AnswerError::Count {
+        expected: expected.unwrap_or(0),
+        actual: actual.unwrap_or(0),
+    })
+}
+
+/// Checks that the answer to FC 0x14 has one record for each that was asked for, with as
 /// many registers. Both start with a count of bytes.
-fn file_records_fit(request: &[u8], answer: &[u8]) -> bool {
-    let (Some((_, request)), Some((_, mut answer))) = (request.split_first(), answer.split_first())
-    else {
-        return false;
-    };
+fn check_file_records(request: &[u8], answer: &[u8]) -> Result<(), AnswerError> {
     // Type, file, first register, and the number of registers.
-    let (groups, rest) = request.as_chunks::<7>();
+    let (groups, rest) = request.get(1..).unwrap_or_default().as_chunks::<7>();
+    let mut answer = answer.get(1..).unwrap_or_default();
     for group in groups {
         let registers = usize::from(u16::from_be_bytes([group[5], group[6]]));
         // The length of the record counts its type too.
-        let length = 1 + 2 * registers;
-        match answer.split_at_checked(1 + length) {
-            Some((record, others)) if usize::from(record[0]) == length => answer = others,
-            _ => return false,
+        let expected = 1 + 2 * registers;
+        let stated = answer.first().copied().map_or(0, usize::from);
+        match answer.split_at_checked(1 + expected) {
+            Some((_, others)) if stated == expected => answer = others,
+            _ => {
+                let actual = if stated == expected {
+                    answer.len() - 1
+                } else {
+                    stated
+                };
+                return Err(AnswerError::Count { expected, actual });
+            }
         }
     }
-    rest.is_empty() && answer.is_empty()
+    if groups.is_empty() || !rest.is_empty() || !answer.is_empty() {
+        return Err(AnswerError::Count {
+            expected: 0,
+            actual: answer.len(),
+        });
+    }
+    Ok(())
+}
+
+fn check_sub_function(expected: Option<u16>, actual: Option<u16>) -> Result<(), AnswerError> {
+    if expected.is_some() && expected == actual {
+        return Ok(());
+    }
+    Err(AnswerError::SubFunction {
+        expected: expected.unwrap_or(0),
+        actual,
+    })
+}
+
+fn check_echo(expected: &[u8], actual: &[u8]) -> Result<(), AnswerError> {
+    if expected.len() != actual.len() {
+        return Err(AnswerError::Count {
+            expected: expected.len(),
+            actual: actual.len(),
+        });
+    }
+    let words = expected.chunks(2).zip(actual.chunks(2));
+    for (at, (expected, actual)) in (0..).step_by(2).zip(words) {
+        if expected != actual {
+            let word = |bytes: &[u8]| match *bytes {
+                [high, low, ..] => u16::from_be_bytes([high, low]),
+                [high] => u16::from_be_bytes([high, 0]),
+                [] => 0,
+            };
+            return Err(AnswerError::Echo {
+                at,
+                expected: word(expected),
+                actual: word(actual),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn first_word(data: &[u8]) -> Option<u16> {
+    data.first_chunk().map(|word| u16::from_be_bytes(*word))
 }
 
 /// Why a frame from the right unit does not answer the pending request.
@@ -119,13 +180,39 @@ fn file_records_fit(request: &[u8], answer: &[u8]) -> bool {
 #[non_exhaustive]
 pub enum AnswerError {
     /// It has another function.
-    Function,
+    Function {
+        /// The function code of the request.
+        expected: u8,
+        /// The function code of the frame, with its exception bit.
+        actual: u8,
+    },
     /// It has another sub-function of FC 0x08, or another type of FC 0x2B.
-    SubFunction,
-    /// It does not have as many values as the request asks for.
-    Count,
+    SubFunction {
+        /// The sub-function or type of the request.
+        expected: u16,
+        /// The one in the frame, or `None` if that is too short to have one.
+        actual: Option<u16>,
+    },
+    /// It has another number of bytes than the request asks for.
+    ///
+    /// They are the bytes with values for a read, those of the first record that differs
+    /// for FC 0x14, and all after the function code for an answer that repeats the request.
+    /// A number is 0 if there is none.
+    Count {
+        /// The number of bytes that the request asks for.
+        expected: usize,
+        /// The number of bytes in the frame.
+        actual: usize,
+    },
     /// It does not repeat what it has to repeat of the request.
-    Echo,
+    Echo {
+        /// Where the first two bytes that differ start, counted after the function code.
+        at: u8,
+        /// These bytes in the request, high byte first. A last single byte has a 0 after it.
+        expected: u16,
+        /// The same bytes in the frame.
+        actual: u16,
+    },
     /// It does not decode.
     Decode(DecodeError),
 }
@@ -133,10 +220,26 @@ pub enum AnswerError {
 impl fmt::Display for AnswerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Function => f.write_str("another function"),
-            Self::SubFunction => f.write_str("another sub-function or type"),
-            Self::Count => f.write_str("another number of values than asked for"),
-            Self::Echo => f.write_str("a field of the request is not repeated"),
+            Self::Function { expected, actual } => {
+                write!(f, "function code {actual:#04X}, expected {expected:#04X}")
+            }
+            Self::SubFunction {
+                expected,
+                actual: Some(actual),
+            } => write!(
+                f,
+                "sub-function or type {actual:#06X}, expected {expected:#06X}"
+            ),
+            Self::SubFunction {
+                expected,
+                actual: None,
+            } => write!(f, "no sub-function or type, expected {expected:#06X}"),
+            Self::Count { expected, actual } => write!(f, "{actual} bytes, expected {expected}"),
+            Self::Echo {
+                at,
+                expected,
+                actual,
+            } => write!(f, "{actual:#06X} at byte {at}, expected {expected:#06X}"),
             Self::Decode(error) => write!(f, "{error}"),
         }
     }
@@ -208,44 +311,64 @@ mod tests {
         for &(request, _) in EXCHANGES {
             for &(other, answer) in EXCHANGES.iter().filter(|(other, _)| other[0] != request[0]) {
                 for answer in [answer, &[other[0] | EXCEPTION_BIT, 2]] {
-                    assert_eq!(check(request, answer), Err(AnswerError::Function));
+                    let error = AnswerError::Function {
+                        expected: request[0],
+                        actual: answer[0],
+                    };
+                    assert_eq!(check(request, answer), Err(error));
                 }
             }
         }
-        for (request, answer) in [(&[][..], &[0x03, 0][..]), (&[0x03], &[]), (&[], &[])] {
-            assert_eq!(check(request, answer), Err(AnswerError::Function));
+        for (request, answer, expected, actual) in [
+            (&[][..], &[0x03, 0][..], 0, 0x03),
+            (&[0x03], &[], 0x03, 0),
+            (&[], &[], 0, 0),
+            (&[0xC1], &[0xC1, 1], 0xC1, 0xC1),
+        ] {
+            assert_eq!(
+                check(request, answer),
+                Err(AnswerError::Function { expected, actual })
+            );
         }
-        assert_eq!(check(&[0xC1], &[0xC1, 1]), Err(AnswerError::Function));
     }
 
     #[test]
     fn a_read_gets_as_many_values_as_it_asked_for() {
-        for (request, answers) in [
+        for (request, expected, answers) in [
             // Nine bits need two bytes, and so do sixteen.
             (
                 &[0x01, 0, 7, 0, 9][..],
+                2,
                 [&[0x01, 1, 0][..], &[0x01, 3, 0, 0, 0]],
             ),
-            (&[0x01, 0, 7, 0, 16], [&[0x01, 1, 0], &[0x01, 3, 0, 0, 0]]),
-            (&[0x02, 0, 7, 0, 8], [&[0x02, 0], &[0x02, 2, 0, 0]]),
-            (&[0x03, 0, 7, 0, 1], [&[0x03, 0], &[0x03, 4, 0, 0, 0, 0]]),
-            (&[0x04, 0, 7, 0, 1], [&[0x04, 0], &[0x04, 4, 0, 0, 0, 0]]),
+            (
+                &[0x01, 0, 7, 0, 16],
+                2,
+                [&[0x01, 1, 0], &[0x01, 3, 0, 0, 0]],
+            ),
+            (&[0x02, 0, 7, 0, 8], 1, [&[0x02, 0], &[0x02, 2, 0, 0]]),
+            (&[0x03, 0, 7, 0, 1], 2, [&[0x03, 0], &[0x03, 4, 0, 0, 0, 0]]),
+            (&[0x04, 0, 7, 0, 1], 2, [&[0x04, 0], &[0x04, 4, 0, 0, 0, 0]]),
             (
                 &[0x17, 0, 7, 0, 1, 0, 9, 0, 2, 4, 0, 5, 0, 6],
+                2,
                 [&[0x17, 0], &[0x17, 4, 0, 0, 0, 0]],
             ),
             // The number of values is above 255 and has the same low byte.
             (
                 &[0x03, 0, 7, 1, 1],
+                514,
                 [&[0x03, 2, 0, 0], &[0x03, 4, 0, 0, 0, 0]],
             ),
-            // The request has no number of values.
-            (&[0x03, 0, 7], [&[0x03, 2, 0, 0], &[0x03, 0]]),
+            // The request has no number of values, or the answer no count.
+            (&[0x03, 0, 7], 0, [&[0x03, 2, 0, 0], &[0x03, 0]]),
+            (&[0x03, 0, 7, 0, 1], 2, [&[0x03], &[0x03, 0]]),
         ] {
             for answer in answers {
+                let actual = answer.get(1).copied().map_or(0, usize::from);
                 assert_eq!(
                     check(request, answer),
-                    Err(AnswerError::Count),
+                    Err(AnswerError::Count { expected, actual }),
                     "{answer:02X?} to {request:02X?}"
                 );
             }
@@ -256,15 +379,27 @@ mod tests {
     fn a_file_read_gets_the_records_that_it_asked_for() {
         // Two registers of one file, and one register of another.
         let request = &[0x14, 14, 6, 0, 4, 0, 1, 0, 2, 6, 0, 3, 0, 9, 0, 1];
-        for answer in [
+        for (answer, expected, actual) in [
             // One record is missing, one is too many, and both have another size.
-            &[0x14, 6, 5, 6, 1, 2, 3, 4][..],
-            &[0x14, 14, 5, 6, 1, 2, 3, 4, 3, 6, 5, 6, 3, 6, 7, 8],
-            &[0x14, 10, 3, 6, 1, 2, 5, 6, 3, 4, 5, 6],
-            &[0x14, 0],
-            &[0x14],
+            (&[0x14, 6, 5, 6, 1, 2, 3, 4][..], 3, 0),
+            (&[0x14, 14, 5, 6, 1, 2, 3, 4, 3, 6, 5, 6, 3, 6, 7, 8], 0, 4),
+            (&[0x14, 10, 3, 6, 1, 2, 5, 6, 3, 4, 5, 6], 5, 3),
+            // The first record says that it is longer than what is there.
+            (&[0x14, 4, 5, 6, 1, 2], 5, 3),
+            (&[0x14, 0], 5, 0),
+            (&[0x14], 5, 0),
         ] {
-            assert_eq!(check(request, answer), Err(AnswerError::Count));
+            assert_eq!(
+                check(request, answer),
+                Err(AnswerError::Count { expected, actual }),
+                "{answer:02X?}"
+            );
+        }
+        // The request ends in the middle of a record, or has none.
+        for request in [&request[..15], &[0x14, 0], &[0x14]] {
+            let answer = &[0x14, 6, 5, 6, 1, 2, 3, 4];
+            let error = check(request, answer).unwrap_err();
+            assert!(matches!(error, AnswerError::Count { expected: 0, .. }));
         }
     }
 
@@ -283,18 +418,35 @@ mod tests {
             assert_eq!(check(request, &answer), Ok(()));
             for at in 1..=repeated {
                 answer[at] ^= 1;
-                let expected = match (request[0], at) {
-                    (DIAGNOSTICS, 1 | 2) => AnswerError::SubFunction,
-                    _ => AnswerError::Echo,
+                let start = (at - 1) & !1;
+                let word = |pdu: &[u8]| {
+                    let low = pdu[..=repeated].get(start + 2).copied();
+                    u16::from_be_bytes([pdu[start + 1], low.unwrap_or(0)])
                 };
-                assert_eq!(check(request, &answer), Err(expected), "byte {at}");
+                let (expected, actual) = (word(request), word(&answer));
+                let error = match (request[0], at) {
+                    (DIAGNOSTICS, 1 | 2) => AnswerError::SubFunction {
+                        expected,
+                        actual: Some(actual),
+                    },
+                    _ => AnswerError::Echo {
+                        at: u8::try_from(start).unwrap(),
+                        expected,
+                        actual,
+                    },
+                };
+                assert_eq!(check(request, &answer), Err(error), "byte {at}");
                 answer[at] ^= 1;
             }
 
             let next = request.get(repeated + 1).copied().unwrap_or_default();
             let longer = [&answer[..], &[next]].concat();
             for answer in [&answer[..repeated], &longer] {
-                assert_eq!(check(request, answer), Err(AnswerError::Echo));
+                let error = AnswerError::Count {
+                    expected: repeated,
+                    actual: answer.len() - 1,
+                };
+                assert_eq!(check(request, answer), Err(error));
             }
         }
     }
@@ -324,22 +476,20 @@ mod tests {
     fn the_sub_function_and_the_type_are_those_of_the_request() {
         let mut interface = PendingRequest::new(1, &[0x2B, 0x0D, 1]);
         interface.answer_length = Some(LengthRule::Fixed(6));
-        for (request, answer) in [
-            (
-                PendingRequest::new(1, &[0x08, 0, 0x0B, 0, 0]),
-                &[0x08, 0, 0x0C, 0, 0][..],
-            ),
-            (
-                PendingRequest::new(1, &[0x08, 0, 0x0B, 0, 0]),
-                &[0x08, 0, 0, 0, 0],
-            ),
-            (interface, &[0x2B, 0x0E, 1, 1, 0, 0, 0]),
-            (
-                PendingRequest::new(1, &[0x2B, 0x0E, 1, 0]),
-                &[0x2B, 0x0D, 1],
-            ),
+        let count = PendingRequest::new(1, &[0x08, 0, 0x0B, 0, 0]);
+        let identification = PendingRequest::new(1, &[0x2B, 0x0E, 1, 0]);
+        for (request, answer, expected, actual) in [
+            (count, &[0x08, 0, 0x0C, 0, 0][..], 0x0B, Some(0x0C)),
+            (count, &[0x08, 0, 0, 0, 0], 0x0B, Some(0)),
+            (count, &[0x08, 0], 0x0B, None),
+            (interface, &[0x2B, 0x0E, 1, 1, 0, 0, 0], 0x0D, Some(0x0E)),
+            (identification, &[0x2B, 0x0D, 1], 0x0E, Some(0x0D)),
+            (identification, &[0x2B], 0x0E, None),
         ] {
-            assert_eq!(request.check_answer(answer), Err(AnswerError::SubFunction));
+            assert_eq!(
+                request.check_answer(answer),
+                Err(AnswerError::SubFunction { expected, actual })
+            );
         }
     }
 
@@ -374,7 +524,8 @@ mod tests {
             for answer in answers {
                 assert_eq!(request.check_answer(answer), Ok(()), "{answer:02X?}");
             }
-            assert_eq!(request.check_answer(&[0x42, 9]), Err(AnswerError::Function));
+            let error = request.check_answer(&[0x42, 9]).unwrap_err();
+            assert!(matches!(error, AnswerError::Function { .. }));
         }
     }
 }
