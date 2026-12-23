@@ -15,6 +15,7 @@ cargo fmt --all --check              # Format check
 cargo deny check bans licenses sources  # Supply-chain policy (advisories handled by cargo-audit)
 cargo audit                          # Advisory / vulnerability scan
 cargo check -p rusty-modbus --features full  # Verify facade with all features
+scripts/ci-features.sh               # Lint each crate on its own, with and without default features
 ```
 
 Install local git hooks once per clone (pre-commit fmt, pre-push rust-analyzer + clippy):
@@ -97,7 +98,7 @@ PyO3 0.30 + maturin crate providing `rusty_modbus` Python package. Excluded from
 Four GitHub Actions workflows model a `feature → dev → main` flow plus tag releases:
 
 - **`ci.yml`** (PRs → `dev`): fmt, clippy (`-D warnings`), nextest + doctests on Linux, `scripts/ci-bare-metal.sh`, and cargo-deny (only when dependency manifests change). The everyday fast gate.
-- **`release.yml`** (PRs → `main`): the comprehensive pre-release gate — fmt, clippy + nextest/doctests across Linux/macOS/Windows, feature-flag combination checks (facade no-default/full/all-features), `scripts/ci-bare-metal.sh`, cargo-deny (`bans licenses sources`), and cargo-audit.
+- **`release.yml`** (PRs → `main`): the comprehensive pre-release gate — fmt, clippy + nextest/doctests across Linux/macOS/Windows, `scripts/ci-features.sh` (clippy for each crate on its own, and for the facade with no-default/full/all features), `scripts/ci-bare-metal.sh`, cargo-deny (`bans licenses sources`), and cargo-audit.
 - **`nightly.yml`** (06:30 UTC daily + push to `main`): clippy + tests on macOS, and a cargo-audit advisory-db drift scan against the pinned `Cargo.lock`.
 - **`publish.yml`** (`v*` tags): validate tag matches version → publish crates sequentially → build CLI binaries for 5 targets → GitHub release.
 

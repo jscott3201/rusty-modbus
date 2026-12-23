@@ -57,8 +57,7 @@ impl core::fmt::Display for TypeError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for TypeError {}
+impl core::error::Error for TypeError {}
 
 #[cfg(test)]
 mod tests {

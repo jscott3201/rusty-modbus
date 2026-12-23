@@ -92,8 +92,7 @@ impl core::fmt::Display for ExceptionCode {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for ExceptionCode {}
+impl core::error::Error for ExceptionCode {}
 
 #[cfg(test)]
 mod tests {

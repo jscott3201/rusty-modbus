@@ -159,11 +159,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   but will not run. It drops them for up to 10 ms and then closes the connection, so the
   client gets the last answer and then the end of the connection. A request that arrives
   after that can still cause a reset.
+- `rusty-modbus-frame` compiles without its default features. The examples of the facade
+  name the features that they need, so `cargo test -p rusty-modbus` works.
 
 ### Removed
 
 - `rusty-modbus-tls` no longer depends on `webpki-roots`, which it never used. It
   still trusts only the CA certificates that it is given.
+- **Breaking:** the `std` features of `rusty-modbus-types`, `rusty-modbus-codec` and
+  `rusty-modbus-frame`. Their errors now always implement `core::error::Error`, which is
+  the same trait as `std::error::Error`. Take `std` out of your feature list.
 
 ## [0.2.0]
 
