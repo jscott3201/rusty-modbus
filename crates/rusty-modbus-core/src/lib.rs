@@ -17,6 +17,7 @@
 #[cfg(test)]
 extern crate alloc;
 
+pub mod client;
 pub mod crc;
 pub mod mbap;
 pub mod rtu;

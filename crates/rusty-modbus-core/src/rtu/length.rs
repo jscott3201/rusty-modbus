@@ -5,6 +5,7 @@ use core::fmt;
 use rusty_modbus_types::{MAX_PDU_SIZE, RTU_CRC_LEN, UNIT_ID_BROADCAST};
 
 use super::answer::requested_bytes;
+use super::frame::Frame;
 
 pub(super) const EXCEPTION_BIT: u8 = 0x80;
 /// Unit identifier, function code, exception code and CRC.
@@ -183,12 +184,18 @@ pub fn response_length(
     input: &[u8],
     pending: Option<&PendingRequest<'_>>,
 ) -> Result<Option<usize>, LengthError> {
+    form_length(input, pending.and_then(AnswerForm::new))
+}
+
+/// Does the work of [`response_length`] with the form of the answer that is due.
+pub(crate) fn form_length(
+    input: &[u8],
+    form: Option<AnswerForm>,
+) -> Result<Option<usize>, LengthError> {
     let [unit_id, function_code, data @ ..] = input else {
         return Ok(None);
     };
-    let form = pending
-        .and_then(AnswerForm::new)
-        .filter(|form| form.unit_id == *unit_id);
+    let form = form.filter(|form| form.unit_id == *unit_id);
     answer_length(*function_code, data, form)
 }
 
@@ -196,7 +203,7 @@ pub fn response_length(
 /// has the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AnswerForm {
-    unit_id: u8,
+    pub(crate) unit_id: u8,
     function_code: u8,
     /// The type of FC 0x2B.
     interface_type: Option<u8>,
@@ -222,6 +229,21 @@ impl AnswerForm {
             interface_type: data.first().copied(),
             rule,
         })
+    }
+
+    /// Whether `frame` has the unit, the function and the length of the answer. An
+    /// exception from the unit has them too.
+    pub(crate) fn is_answered_by(self, frame: &Frame<'_>) -> bool {
+        let Some((&function_code, data)) = frame.pdu.split_first() else {
+            return false;
+        };
+        let size = match self.rule {
+            Some(rule) if function_code & EXCEPTION_BIT == 0 => rule.adu_size(data),
+            _ => answer_length(function_code, data, None),
+        };
+        frame.unit_id == self.unit_id
+            && function_code & !EXCEPTION_BIT == self.function_code
+            && size == Ok(Some(1 + frame.pdu.len() + RTU_CRC_LEN))
     }
 }
 
@@ -694,6 +716,58 @@ mod tests {
                 too_long(length)
             );
         }
+    }
+
+    /// The request is gone, so only the unit, the function and the length are known.
+    #[test]
+    fn an_answer_is_known_by_its_unit_function_and_length() {
+        let two_records = &[0x14, 14, 6, 0, 4, 0, 1, 0, 2, 6, 0, 3, 0, 9, 0, 1];
+        let rule = Some(LengthRule::CountU8 { at: 0 });
+        let forms: &[(&[u8], &[u8], &[u8])] = &[
+            // A request, an answer of the right length, and one of another.
+            (&[0x01, 0, 7, 0, 9], &[0x01, 2, 9, 9], &[0x01, 1, 9]),
+            (
+                &[0x03, 0, 7, 0, 1],
+                &[0x03, 2, 9, 9],
+                &[0x03, 4, 9, 9, 9, 9],
+            ),
+            (&[0x03, 0, 7, 1, 1], &[0x83, 2], &[0x03, 2, 9, 9]),
+            (&[0x06, 0, 7, 0, 1], &[0x06, 9, 9, 9, 9], &[0x06, 9, 9, 9]),
+            (&[0x08, 0, 0, 1], &[0x08, 0, 0, 9], &[0x08, 0, 2, 9, 9]),
+            (
+                &[0x08, 0, 2, 0, 0],
+                &[0x08, 0, 3, 9, 9],
+                &[0x08, 0, 0, 9, 9],
+            ),
+            (&[0x0B], &[0x0B, 9, 9, 9, 9], &[0x0B, 9, 9]),
+            (&[0x11], &[0x11, 3, 9, 9, 9], &[0x11, 3, 9, 9]),
+            (
+                two_records,
+                &[0x14, 10, 5, 6, 9, 9, 9, 9, 3, 6, 9, 9],
+                &[0x14, 6, 5, 6, 9, 9, 9, 9],
+            ),
+            (&[0x15, 2, 1, 2], &[0x15, 2, 9, 9], &[0x15, 1, 9]),
+            (&[0x18, 0, 7], &[0x18, 0, 2, 0, 0], &[0x18, 0, 2, 0]),
+            (
+                &[0x2B, 0x0E, 1, 0],
+                &[0x2B, 0x0E, 1, 1, 0, 0, 0],
+                &[0x2B, 0x0E, 1, 1, 0, 0, 1],
+            ),
+            (&[0x41], &[0x41, 2, 9, 9], &[0x41, 2, 9]),
+        ];
+        for &(request, right, wrong) in forms {
+            let form = AnswerForm::new(&pending(request, rule)).unwrap();
+            let is_answered_by = |unit_id, pdu: &[u8]| form.is_answered_by(&Frame { unit_id, pdu });
+
+            assert!(is_answered_by(UNIT, right), "{right:02X?}");
+            assert!(is_answered_by(UNIT, &[request[0] | EXCEPTION_BIT, 2]));
+            assert!(!is_answered_by(UNIT, wrong), "{wrong:02X?}");
+            assert!(!is_answered_by(UNIT + 1, right));
+            assert!(!is_answered_by(UNIT, &[request[0] | EXCEPTION_BIT, 2, 2]));
+            assert!(!is_answered_by(UNIT, &[0x04, 2, 9, 9]));
+            assert!(!is_answered_by(UNIT, &[]));
+        }
+        assert_eq!(AnswerForm::new(&pending(&[], None)), None);
     }
 
     #[test]
