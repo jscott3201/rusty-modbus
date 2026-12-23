@@ -282,6 +282,33 @@ async fn a_stop_ends_a_connection_that_waits_to_be_served_at_once() {
     assert!(begin.elapsed() >= ServerConfig::default().shutdown_timeout);
 }
 
+/// The stop comes before the supervisor has seen the disconnect.
+#[tokio::test(start_paused = true)]
+async fn a_disconnect_counts_if_a_stop_comes_right_after_it() {
+    let reading = Arc::new(AtomicBool::new(false));
+    let server = start(Stuck {
+        inner: in_memory(),
+        reading: Arc::clone(&reading),
+    })
+    .await;
+    let mut client = connect(&server).unwrap();
+    send(&mut client, 1, &[0x04, 0, 0, 0, 1]).await;
+    while !reading.load(Ordering::SeqCst) {
+        tokio::task::yield_now().await;
+    }
+
+    let begin = Instant::now();
+    let disconnect = async {
+        server.disconnect_for(DOWN).await;
+        assert!(!reading.load(Ordering::SeqCst), "a request still runs");
+    };
+    let ((), outcome) = tokio::join!(disconnect, server.stop());
+
+    assert_eq!(outcome, ShutdownOutcome::Drained);
+    assert_eq!(begin.elapsed(), Duration::ZERO);
+    assert_eq!(receive(&mut client).await, None);
+}
+
 /// This one needs real sockets, so it runs on real time.
 #[tokio::test]
 async fn a_disconnect_keeps_the_port_and_closes_new_tcp_connections() {

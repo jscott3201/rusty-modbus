@@ -206,7 +206,8 @@ impl ServerLifecycle {
     }
 
     /// Refuses new connections from now on for `time`, in place of what was set before, and
-    /// runs `end` before a stop can begin. Does nothing if the server stops already.
+    /// runs `end` before a stop can begin. Does nothing if the server stops already: then the
+    /// supervisor may have looked at its commands for the last time.
     pub(crate) fn refuse_for(&self, time: Duration, end: impl FnOnce()) {
         let mut state = self.state.lock();
         if state.phase == Phase::Running {

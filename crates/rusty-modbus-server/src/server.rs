@@ -334,9 +334,16 @@ async fn supervise<S: AsyncStore + 'static>(
         }
     };
 
-    // Closing the listen socket precedes every connection-drain wait. The commands go with
-    // it, and with them the connections that no task has started to serve.
-    drop((listener, commands));
+    // Closing the listen socket precedes every connection-drain wait.
+    drop(listener);
+    // Nothing is sent after the stop has begun, so these are the last commands. A disconnect
+    // still counts. A connection that no task has started to serve ends here.
+    while let Ok(command) = commands.try_recv() {
+        if let Command::Disconnect(ended) = command {
+            abort_connections(&mut connections).await;
+            let _ = ended.send(());
+        }
+    }
     drain_connections(&mut connections, deadline).await
 }
 
