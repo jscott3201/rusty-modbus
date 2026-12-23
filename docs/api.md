@@ -299,10 +299,12 @@ carried it out. Acknowledge (0x05) is returned as `ClientError::Exception`, and 
 checks later whether the work is done.
 
 `ClientError::sending_began` tells whether sending a request that failed had begun. If it had, the
-result of a write is unknown: it may have been carried out, and it can still arrive after the
-connection has closed. `RetriesExhausted` comes only if retries are on. A send that fails or takes
-too long closes the connection, because the rest of the frame would otherwise go out with the next
-request. The [README of the client](../crates/rusty-modbus-client/README.md) has the time limits,
+result of a write is unknown: it may have been carried out, or still be on its way. After the
+connection has closed, nothing more of it leaves this machine, because the client resets a
+connection on which a write has no answer. `RetriesExhausted` comes only if retries are on. A
+send that fails or takes too long closes the connection, because the rest of the frame would
+otherwise go out with the next request. The
+[README of the client](../crates/rusty-modbus-client/README.md) has the time limits,
 retries and faults in tables.
 
 `shutdown().await` lets the requests on their way finish, within `ClientConfig::shutdown_timeout`,

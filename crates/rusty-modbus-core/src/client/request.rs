@@ -42,6 +42,19 @@ impl<'a> Request<'a> {
         }
     }
 
+    /// Whether the request changes nothing in the device, as far as anyone can tell.
+    ///
+    /// It is one of the reads that [`Repeat::ByFunction`] lists, or its caller said so with
+    /// [`Repeat::AsRead`]. With [`Repeat::Never`], a read counts as one that changes something.
+    #[must_use]
+    pub fn is_read(&self) -> bool {
+        match self.repeat {
+            Repeat::ByFunction => matches!(Kind::of(self.pdu), Kind::Read),
+            Repeat::Never => false,
+            Repeat::AsRead => true,
+        }
+    }
+
     pub(super) const fn pending(&self) -> PendingRequest<'a> {
         let mut pending = PendingRequest::new(self.unit_id, self.pdu);
         pending.answer_length = self.answer_length;

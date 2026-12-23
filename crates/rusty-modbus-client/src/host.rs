@@ -21,10 +21,12 @@ use std::time::Duration;
 use bytes::{Buf, Bytes, BytesMut};
 use parking_lot::Mutex;
 use rusty_modbus_codec::response::ExceptionResponse;
-use rusty_modbus_core::client::{Error, Reason, Request, RequestId, SubmitError};
+use rusty_modbus_core::client::{AttemptEnd, Error, Reason, Request, RequestId, SubmitError};
 use rusty_modbus_core::time::Instant;
+use rusty_modbus_tcp::OverTcp;
 use rusty_modbus_types::{FunctionCode, MAX_TCP_ADU_SIZE, UNIT_ID_BROADCAST};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::net::TcpStream;
 use tokio::task::unconstrained;
 use tokio::time;
 use tracing::{debug, trace, warn};
@@ -42,6 +44,81 @@ const INPUT_SIZE: usize = 4_096;
 pub(crate) trait Connection: AsyncRead + AsyncWrite + Any + Send + Unpin {}
 
 impl<T: AsyncRead + AsyncWrite + Any + Send + Unpin> Connection for T {}
+
+/// The TCP connection below, if there is one that the client can find.
+fn socket(connection: &dyn Connection) -> Option<&TcpStream> {
+    let connection: &dyn Any = connection;
+    connection.downcast_ref().or_else(|| {
+        let layer = connection.downcast_ref::<Box<dyn OverTcp>>()?;
+        Some(layer.socket())
+    })
+}
+
+/// Keeps a write that failed from leaving after the end of the connection.
+///
+/// The operating system goes on sending what it has taken, also after an ordinary close, and
+/// even if the process has died. So before a write is handed over, the socket is told to drop
+/// what it still has when it closes. That is a reset, and it can get lost, so all other
+/// connections end in order.
+///
+/// What counts is whether the write may still be on this machine. TCP keeps the order, so any
+/// answer to the same frame or to a later one shows that it is not.
+#[derive(Default)]
+struct LateWrites {
+    /// How many frames have been sent.
+    frames: u64,
+    /// The last frame with a write that may still be here.
+    last: Option<u64>,
+    /// What `last` was before the frame that was sent last.
+    before: Option<u64>,
+    /// The socket is told to drop what it has.
+    is_set: bool,
+}
+
+impl LateWrites {
+    /// Notes a frame before it is sent, and returns its number.
+    fn on_send(&mut self, is_write: bool, connection: Option<&dyn Connection>) -> u64 {
+        self.frames += 1;
+        self.before = self.last;
+        if is_write {
+            self.last = Some(self.frames);
+        }
+        self.apply(connection);
+        self.frames
+    }
+
+    /// The peer has answered this frame.
+    fn on_answer(&mut self, frame: u64, connection: Option<&dyn Connection>) {
+        for write in [&mut self.last, &mut self.before] {
+            *write = write.filter(|write| *write > frame);
+        }
+        self.apply(connection);
+    }
+
+    /// The frame that was sent last is done, because no answer is due. Its caller was told that
+    /// it was sent, so it does not count. Those before it still do.
+    fn on_done_without_answer(&mut self, connection: Option<&dyn Connection>) {
+        self.last = self.before;
+        self.apply(connection);
+    }
+
+    fn apply(&mut self, connection: Option<&dyn Connection>) {
+        let is_set = self.last.is_some();
+        if self.is_set == is_set {
+            return;
+        }
+        self.is_set = is_set;
+        if let Some(socket) = connection.and_then(socket) {
+            // Tokio warns of other times than zero, because they block the thread.
+            #[allow(deprecated)]
+            let result = socket.set_linger(is_set.then_some(Duration::ZERO));
+            if let Err(error) = result {
+                // The connection has ended already.
+                debug!(%error, "cannot choose how the connection closes");
+            }
+        }
+    }
+}
 
 /// The times of a serial port, in which bytes can wait after they were written.
 pub(crate) struct Port {
@@ -104,6 +181,9 @@ enum Phase {
 struct Call {
     request: RequestId,
     function_code: u8,
+    is_write: bool,
+    /// The number of the frame that was sent last for it.
+    frame: u64,
     waker: Option<Waker>,
     answer: Bytes,
     outcome: Option<Result<(), ClientError>>,
@@ -175,6 +255,7 @@ struct State {
     calls: Vec<Option<Call>>,
     queue: VecDeque<Queued>,
     next_ticket: u64,
+    late_writes: LateWrites,
     /// What the write returned that ended the connection.
     send_error: Option<io::Error>,
     task: Option<Waker>,
@@ -212,6 +293,7 @@ impl Host {
                 calls: Vec::new(),
                 queue: VecDeque::new(),
                 next_ticket: 0,
+                late_writes: LateWrites::default(),
                 send_error: None,
                 task: None,
                 alarm: None,
@@ -566,6 +648,8 @@ impl State {
         let call = Call {
             request: id,
             function_code: request.pdu.first().copied().unwrap_or(0),
+            is_write: !request.is_read(),
+            frame: 0,
             waker: None,
             answer: Bytes::new(),
             outcome: None,
@@ -832,7 +916,8 @@ impl State {
         let mut closed = None;
         loop {
             match self.protocol.next_step(&mut self.frame) {
-                Step::Send { len } => {
+                Step::Send { request, len } => {
+                    self.note_frame(request);
                     self.sending = Sending::Frame { written: 0, len };
                     self.write(now);
                 }
@@ -847,6 +932,7 @@ impl State {
                     self.pass_in(now);
                 }
                 Step::AttemptEnded(end) => {
+                    self.note_end(&end);
                     if let Err(reason) = end.result {
                         debug!(attempt = end.attempt, %reason, "an attempt failed");
                         if let Some(reason) = SessionRetirementReason::of_attempt(reason) {
@@ -872,6 +958,31 @@ impl State {
         }
         if let Some(reason) = closed {
             self.retire(SessionRetirementReason::of_close(reason));
+        }
+    }
+
+    /// Prepares the connection for a frame that is about to be sent.
+    fn note_frame(&mut self, request: RequestId) {
+        // If the caller has left, the frame counts as a write.
+        let is_write = self.call(request).is_none_or(|call| call.is_write);
+        let connection = self.connection.as_deref();
+        let frame = self.late_writes.on_send(is_write, connection);
+        if let Some(call) = self.call(request) {
+            call.frame = frame;
+        }
+    }
+
+    /// Notes what the end of an attempt says about the frames before.
+    fn note_end(&mut self, end: &AttemptEnd) {
+        let Some(call) = self.call(end.request) else {
+            return;
+        };
+        let (frame, has_answer) = (call.frame, !call.answer.is_empty());
+        let connection = self.connection.as_deref();
+        match end.result {
+            Ok(()) if !has_answer => self.late_writes.on_done_without_answer(connection),
+            Ok(()) | Err(Reason::Exception(_)) => self.late_writes.on_answer(frame, connection),
+            Err(_) => {}
         }
     }
 
@@ -982,5 +1093,21 @@ impl State {
 
     fn is_before_alarm(&self, due: Instant) -> bool {
         self.alarm.is_none_or(|alarm| due < alarm)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LateWrites;
+
+    #[test]
+    fn a_write_that_is_answered_while_a_broadcast_leaves_does_not_count_again() {
+        let mut writes = LateWrites::default();
+        let write = writes.on_send(true, None);
+        writes.on_send(true, None);
+        writes.on_answer(write, None);
+        assert!(writes.is_set, "the broadcast may still be here");
+        writes.on_done_without_answer(None);
+        assert!(!writes.is_set);
     }
 }

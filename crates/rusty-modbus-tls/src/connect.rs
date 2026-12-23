@@ -1,7 +1,10 @@
 //! TLS client and server transport halves.
 
+use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
@@ -9,10 +12,12 @@ use rustls::pki_types::ServerName;
 use rusty_modbus_frame::error::FrameError;
 use rusty_modbus_frame::frame::Frame;
 use rusty_modbus_frame::mbap::MbapCodec;
-use tokio::io::{AsyncRead, AsyncWrite};
+use rusty_modbus_tcp::OverTcp;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
 use tokio_util::codec::Framed;
 use tracing::{debug, trace, warn};
 
@@ -55,7 +60,7 @@ impl TlsTransport {
     pub async fn connect_stream(
         addr: SocketAddr,
         config: &TlsClientConfig,
-    ) -> Result<impl AsyncRead + AsyncWrite + Send + Unpin + use<>, TlsError> {
+    ) -> Result<Box<dyn OverTcp>, TlsError> {
         debug!("building TLS client configuration");
         let rustls_config = tls_config::build_client_config(config)?;
         let connector = TlsConnector::from(Arc::new(rustls_config));
@@ -81,7 +86,44 @@ impl TlsTransport {
             .await
             .map_err(|e| TlsError::Handshake(e.to_string()))?;
         debug!("TLS client handshake complete");
-        Ok(tls_stream)
+        Ok(Box::new(ClientStream(tls_stream)))
+    }
+}
+
+/// The client's end of a TLS connection.
+struct ClientStream(TlsStream<TcpStream>);
+
+impl OverTcp for ClientStream {
+    fn socket(&self) -> &TcpStream {
+        self.0.get_ref().0
+    }
+}
+
+impl AsyncRead for ClientStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        output: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, output)
+    }
+}
+
+impl AsyncWrite for ClientStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
     }
 }
 
