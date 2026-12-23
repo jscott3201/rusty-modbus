@@ -155,6 +155,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `modbus shell` no longer sends a write again after a lost connection. The device may have
   carried it out already. The shell says so, reconnects, and leaves the write to the user.
   It still repeats a read, and a write that the device cannot have carried out.
+- A server that stops no longer resets a connection because of requests that have arrived
+  but will not run. It drops them for up to 10 ms and then closes the connection, so the
+  client gets the last answer and then the end of the connection. A request that arrives
+  after that can still cause a reset.
 
 ### Removed
 

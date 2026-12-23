@@ -273,6 +273,37 @@ async fn idle_connection_exits_and_clean_stop_releases_exact_address() {
 
 #[tokio::test]
 async fn admitted_request_drains_but_buffered_next_frame_is_rejected() {
+    stop_with_a_second_request(false).await;
+}
+
+/// The server has not read the second frame yet when it closes the connection. The client
+/// must see the end of the connection and not a reset, which could overtake the answer.
+#[tokio::test]
+async fn admitted_request_drains_but_unread_next_frame_is_rejected() {
+    stop_with_a_second_request(true).await;
+}
+
+/// A client that never stops sending must not hold up the stop until its time limit.
+#[tokio::test]
+async fn a_client_that_keeps_sending_does_not_delay_the_stop() {
+    let store = Arc::new(InMemoryStore::new(StoreConfig::default()));
+    let server = ModbusServer::start(server_config(Duration::from_secs(5)), store)
+        .await
+        .unwrap();
+    let (mut sink, mut stream) = connect(server.local_addr()).await;
+    let sender = tokio::spawn(async move { while sink.send(read_request(1)).await.is_ok() {} });
+    let first = stream.recv().await;
+    assert!(first.is_ok(), "{first:?}");
+    let receiver = tokio::spawn(async move { while stream.recv().await.is_ok() {} });
+
+    assert_eq!(server.stop().await, ShutdownOutcome::Drained);
+    sender.await.unwrap();
+    receiver.await.unwrap();
+}
+
+/// Stops a server that has started on one of two requests. If `unread`, the second one
+/// arrives after that.
+async fn stop_with_a_second_request(unread: bool) {
     let store = Arc::new(GateStore::new(ReadBehavior::Block));
     let server = Arc::new(
         ModbusServer::start(server_config(Duration::from_secs(1)), Arc::clone(&store))
@@ -282,8 +313,13 @@ async fn admitted_request_drains_but_buffered_next_frame_is_rejected() {
     let addr = server.local_addr();
     let (mut sink, mut stream) = connect(addr).await;
     sink.send(read_request(1)).await.unwrap();
-    sink.send(read_request(2)).await.unwrap();
-    store.wait_until_entered().await;
+    if unread {
+        store.wait_until_entered().await;
+        sink.send(read_request(2)).await.unwrap();
+    } else {
+        sink.send(read_request(2)).await.unwrap();
+        store.wait_until_entered().await;
+    }
     assert_eq!(server.metrics().active_requests, 1);
 
     let stop_server = Arc::clone(&server);
@@ -297,10 +333,8 @@ async fn admitted_request_drains_but_buffered_next_frame_is_rejected() {
         panic!("expected MBAP response");
     };
     assert_eq!(header.transaction_id.get(), 1);
-    assert!(matches!(
-        stream.recv().await,
-        Err(TransportError::Disconnected)
-    ));
+    let end = stream.recv().await;
+    assert!(matches!(end, Err(TransportError::Disconnected)), "{end:?}");
     assert_eq!(stop.await.unwrap(), ShutdownOutcome::Drained);
     assert_eq!(server.metrics().active_requests, 0);
     assert_eq!(server.metrics().active_connections, 0);
