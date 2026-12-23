@@ -86,11 +86,18 @@ pub struct Received<'a> {
     /// The answer to a request, if these bytes had one. The action `Done` for the request
     /// follows.
     pub answer: Option<Answer<'a>>,
+    /// The Modbus/TCP frame that these bytes had, if no request on its way has its number. It
+    /// was dropped and counted.
+    pub unknown: Option<UnknownAnswer>,
 }
 
 impl Received<'_> {
     const fn nothing(used: usize) -> Self {
-        Self { used, answer: None }
+        Self {
+            used,
+            answer: None,
+            unknown: None,
+        }
     }
 }
 
@@ -103,6 +110,19 @@ pub struct Answer<'a> {
     pub start: usize,
     /// The function code and its data. They borrow from the input.
     pub pdu: &'a [u8],
+}
+
+/// A Modbus/TCP frame with a transaction number that no request on its way has.
+///
+/// It is late, or a second answer. Or it answers a broadcast, which is done when it is sent, so
+/// a host that wants to tell this apart keeps the numbers of its broadcasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UnknownAnswer {
+    /// The number in the frame.
+    pub transaction_id: u16,
+    /// The unit in the frame.
+    pub unit_id: u8,
 }
 
 /// How one attempt to send a request went.

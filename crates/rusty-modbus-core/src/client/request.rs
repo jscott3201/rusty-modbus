@@ -23,6 +23,9 @@ pub struct Request<'a> {
     /// RTU needs it for these. On Modbus/TCP it can be left out. If it is stated, an answer of
     /// another length fails the request. It is not used for any other function.
     pub answer_length: Option<LengthRule>,
+    /// Whether a read of bits also succeeds if the answer sets bits that were not asked for.
+    /// A program that passes answers on can leave that check to whoever asked.
+    pub accept_unused_bits: bool,
 }
 
 impl<'a> Request<'a> {
@@ -35,6 +38,7 @@ impl<'a> Request<'a> {
             answer_timeout: None,
             repeat: Repeat::ByFunction,
             answer_length: None,
+            accept_unused_bits: false,
         }
     }
 

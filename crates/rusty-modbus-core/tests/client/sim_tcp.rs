@@ -288,7 +288,9 @@ impl<const N: usize> World<N> {
             Plan::random(rng, tag)
         };
         let is_broadcast = plan.unit_id == 0 && self.settings.unit_zero == UnitZero::Broadcast;
+        let has_place = self.client.has_place();
         let submitted = self.client.submit(at(self.now), &plan.request());
+        assert_eq!(submitted.is_ok(), has_place);
         if self.closed.is_some() {
             assert_eq!(submitted, Err(SubmitError::Closed));
         } else if self.places_taken() >= self.limit() {

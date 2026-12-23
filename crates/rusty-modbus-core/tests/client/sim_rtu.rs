@@ -419,7 +419,9 @@ impl World {
         } else {
             Plan::random(rng, tag)
         };
+        let has_place = self.client.has_place();
         let submitted = self.client.submit(at(self.now), &plan.request());
+        assert_eq!(submitted.is_ok(), has_place);
         let is_taken = self.jobs.all.iter().enumerate().any(|(index, job)| {
             let is_sending = matches!(self.holder, Holder::Sending { job, .. } if job == index);
             is_sending || job.state != State::Over

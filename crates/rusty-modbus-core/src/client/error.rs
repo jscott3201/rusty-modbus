@@ -75,6 +75,10 @@ pub struct Error {
     pub reason: Reason,
     /// How often sending began. This stops at [`u32::MAX`].
     pub attempts: u32,
+    /// Whether the request may be sent again after this [`reason`](Self::reason). It was not,
+    /// because [`Retries`](super::Retries) allows no more, or because the repeat could not be
+    /// sent.
+    pub repeatable: bool,
 }
 
 impl Error {
@@ -349,8 +353,12 @@ mod tests {
             (1, "sending failed"),
             (3, "sending failed after 3 attempts"),
         ] {
-            let reason = Reason::SendFailed;
-            assert_eq!(Error { reason, attempts }.to_string(), text);
+            let error = Error {
+                reason: Reason::SendFailed,
+                attempts,
+                repeatable: false,
+            };
+            assert_eq!(error.to_string(), text);
         }
     }
 
