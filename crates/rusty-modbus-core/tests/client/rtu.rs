@@ -514,6 +514,41 @@ fn sending_that_fails_or_takes_too_long_costs_as_much_time_as_a_lost_answer() {
 }
 
 #[test]
+fn sending_that_fails_for_a_request_without_an_answer_costs_only_the_quiet_time() {
+    let listen_only = &[0x08, 0, 4, 0, 0][..];
+    for (unit_id, pdu) in [(0, WRITE), (1, listen_only)] {
+        for (turnaround, wait) in [(TURNAROUND, QUIET), (QUIET + 50, QUIET + 50)] {
+            for is_given_up in [false, true] {
+                let mut config = serial();
+                config.line = Line::Serial {
+                    silence: time(SILENCE),
+                    quiet: time(QUIET),
+                    turnaround: time(turnaround),
+                };
+                let start = || {
+                    let mut host = Host::new(config);
+                    let request = host.0.submit(ms(0), &Request::new(unit_id, pdu)).unwrap();
+                    host.take_send(request);
+                    if is_given_up {
+                        host.0.cancel(ms(1), request);
+                    }
+                    host
+                };
+                let mut host = start();
+                host.0.on_send_failed(ms(20));
+                host.events();
+                assert_eq!(host.time_to_send(ms(20)), ms(20 + wait));
+
+                let mut host = start();
+                host.wait_until(ms(300));
+                host.events();
+                assert_eq!(host.time_to_send(ms(300)), ms(300 + wait));
+            }
+        }
+    }
+}
+
+#[test]
 fn bytes_from_an_answer_that_ends_late_are_dropped() {
     // A part of the answer is there when its time ends, and the rest comes later.
     let answer = adu(1, &value(5));
@@ -1287,6 +1322,34 @@ fn an_answer_has_the_length_that_the_caller_states() {
             let free = if is_right { 90 } else { TIMEOUT + QUIET };
             assert_eq!(host.time_to_send(ms(90)), ms(free));
         }
+    }
+}
+
+#[test]
+fn a_byte_that_the_client_knows_is_not_activity() {
+    let frame = Frame {
+        unit_id: 1,
+        pdu: &value(1),
+    };
+    // The last byte of the answer comes at 100.
+    let answered = || {
+        let mut host = Host::new(serial());
+        let request = host.send(ms(0), READ);
+        host.0.on_activity(ms(100));
+        assert_eq!(host.0.on_frame(ms(100 + SILENCE), &frame), Some(request));
+        host.assert_done(&[(request, Ok(()))]);
+        host
+    };
+    for (activity, unasked, free) in [
+        (100, 0, 100 + SILENCE),
+        (99, 0, 100 + SILENCE),
+        // This one is new. Its time is that of the call before it.
+        (101, 1, 100 + SILENCE + QUIET),
+    ] {
+        let mut host = answered();
+        host.0.on_activity(ms(activity));
+        assert_eq!(host.time_to_send(ms(100 + SILENCE)), ms(free), "{activity}");
+        assert_eq!(host.0.take_counters().unasked, unasked);
     }
 }
 

@@ -382,8 +382,12 @@ impl World {
         let Holder::Sending { job, .. } = self.holder else {
             return;
         };
-        self.last_byte = self.last_byte.max(Some(self.now));
-        let deadline = self.now + self.jobs.all[job].timeout;
+        let deadline = if self.jobs.all[job].expects_answer {
+            self.now + self.jobs.all[job].timeout
+        } else {
+            self.wait_until(self.now + self.turnaround());
+            self.now
+        };
         self.wait_until(self.now + self.settings.pause);
         if self.jobs.all[job].state != State::Over {
             self.jobs.end(self.now, job, Err(reason));
@@ -529,7 +533,9 @@ impl World {
             }
             if is_byte {
                 self.client.on_activity(at(time));
-                self.hear(time);
+                if self.last_byte < Some(time) {
+                    self.hear(time);
+                }
             }
         }
         self.now = now;
@@ -854,6 +860,10 @@ impl World {
                     .is_none_or(|next| next > at(self.now))
                 {
                     self.client.on_deadline(past);
+                }
+                if let Some(last_byte) = self.last_byte {
+                    self.client.on_activity(at(last_byte));
+                    self.client.on_activity(at(last_byte / 2));
                 }
             }
             _ => {

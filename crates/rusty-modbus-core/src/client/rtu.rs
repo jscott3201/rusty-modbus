@@ -421,9 +421,12 @@ impl RtuClient {
     ///
     /// Firmware calls this with the time of the last byte that it passed to the assembler,
     /// before it runs `poll_action`. Without it, a request could go out while a frame is
-    /// arriving.
+    /// arriving. If that byte is not later than the last one that the client knows of, such as
+    /// that of a frame, nothing changes.
     pub fn on_activity(&mut self, now: Instant) {
-        self.hear(now, Duration::from_nanos(0));
+        if self.last_byte < Some(now) {
+            self.hear(now, Duration::from_nanos(0));
+        }
     }
 
     /// When to call [`on_deadline`](Self::on_deadline), if there is anything to wait for.
@@ -441,8 +444,6 @@ impl RtuClient {
             let limit = since.saturating_add(self.turn_timeout());
             match self.free_at().map(|free| free.max(since)) {
                 Some(turn) if turn <= limit => (turn > self.now).then_some(turn),
-                // The next `poll_action` closes the connection.
-                None if self.config.line == Line::OverTcp => None,
                 _ => Some(limit),
             }
         });
@@ -635,14 +636,18 @@ impl RtuClient {
         if !matches!(self.phase, Phase::Sending { .. }) {
             return;
         }
-        self.last_byte = Some(self.now);
         if self.place.state() == State::Sending {
             self.place.end_attempt(self.now, Err(reason));
         } else {
             self.place.sending_ended(self.now);
         }
         // The device may have the whole request.
-        let deadline = self.now.saturating_add(self.place.answer_timeout());
+        let mut deadline = self.now;
+        if self.place.expects_answer() {
+            deadline = deadline.saturating_add(self.place.answer_timeout());
+        } else {
+            self.wait_at_least(self.turnaround());
+        }
         self.wait_at_least(self.config.pause);
         self.fault(Some(deadline), CloseReason::SendingStopped);
     }

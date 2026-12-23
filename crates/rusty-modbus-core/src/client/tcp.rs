@@ -295,7 +295,7 @@ impl<const N: usize> TcpClient<N> {
         let Some(sending) = self.sending.take() else {
             return;
         };
-        self.not_before = self.not_before.max(self.now);
+        self.not_before = self.now;
         let place = self.places.get_mut(sending.place);
         if let Some(place) = place {
             place.sending_ended(self.now);
@@ -534,8 +534,7 @@ impl<const N: usize> TcpClient<N> {
     /// Starts the pause after a request.
     fn pause(&mut self) {
         if self.is_one_at_a_time() {
-            let end = self.now.saturating_add(self.config.pause);
-            self.not_before = self.not_before.max(end);
+            self.not_before = self.now.saturating_add(self.config.pause);
         }
     }
 
