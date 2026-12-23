@@ -8,7 +8,7 @@ use rusty_modbus_codec::request::{
 use rusty_modbus_types::{ExceptionCode, MAX_FIFO_VALUES, MAX_PDU_SIZE};
 
 use super::access::Done;
-use super::check::FILE_READ_HEADER;
+use super::check::{FILE_READ_HEADER, is_diagnostic_len};
 use super::device_id::{self, DeviceIdentification};
 use super::request::Request;
 
@@ -63,9 +63,9 @@ impl Request<'_> {
                 self.answer[1] = status;
                 Ok(2)
             }
-            RequestPdu::Diagnostics(_) => {
+            RequestPdu::Diagnostics(request) => {
                 let len = done.length(MAX_PDU_SIZE - 3)?;
-                if !len.is_multiple_of(2) {
+                if !is_diagnostic_len(request.sub_function, len) {
                     return Err(FAILURE);
                 }
                 // The function code and the sub-function.

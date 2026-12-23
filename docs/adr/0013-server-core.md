@@ -57,7 +57,8 @@ Both have the same shape:
   answer can have. If it returns a length that does not fit, the answer is 04. A FIFO
   with more than 31 registers is 03, as the specification says (V1.1b3, §6.18).
 - **For 0x08,** the core answers sub-function 0x0000 unless the store does. The others go
-  to the store, which may also say that no answer is due. An odd length gives 04.
+  to the store, which may also say that no answer is due. Data that the store returns has
+  one word (V1.1b3, §6.8.1), or any number of them for 0x0000. Otherwise the answer is 04.
 - **Device identification** is borrowed text from the host. Without it, 0x2B/0x0E
   answers 01.
 
@@ -108,7 +109,8 @@ is as today.
   unknown. It gives 03 now. The framing never delivers such a PDU.
 - A 0x08 request for another sub-function than 0x0000 needs exactly 2 data bytes
   (V1.1b3, §6.8.1), and otherwise gives 03. Today any even number goes to the store,
-  also 0. The value of the two bytes is still for the store to check.
+  also 0. The value of the two bytes is still for the store to check. The data of the
+  answer follows the same rule, with 04.
 - 0x18 gives 01 if the store has no FIFO. It gives 02 now.
 - One group of a file read may have 124 registers, which is what fits in an answer. The
   limit is 122 now. A request over the limit gives 03, for one group (02 now) and for all

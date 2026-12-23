@@ -80,11 +80,7 @@ fn check_values(pdu: &[u8]) -> Result<RequestPdu<'_>, ExceptionCode> {
             }
         }
         RequestPdu::Diagnostics(request) => {
-            // Only 0x0000, whose data is sent back, may have more or less than one word
-            // (V1.1b3, §6.8.1). The codec only checks that the length is even.
-            if request.sub_function != DiagnosticSubFunction::ReturnQueryData
-                && request.data.len() != 2
-            {
+            if !is_diagnostic_len(request.sub_function, request.data.len()) {
                 return Err(ExceptionCode::IllegalDataValue);
             }
         }
@@ -158,5 +154,14 @@ pub(super) const fn runs_on_broadcast(request: &RequestPdu<'_>) -> bool {
         | RequestPdu::ReadFifoQueue(_)
         | RequestPdu::EncapsulatedInterface(_)
         | RequestPdu::Custom(..) => false,
+    }
+}
+
+/// Whether the data of a diagnostic, in a request or an answer, can have this length. It is
+/// one word, and only 0x0000 may have more or less than that (V1.1b3, §6.8.1).
+pub(super) fn is_diagnostic_len(sub_function: DiagnosticSubFunction, len: usize) -> bool {
+    match sub_function {
+        DiagnosticSubFunction::ReturnQueryData => len.is_multiple_of(2),
+        _ => len == 2,
     }
 }

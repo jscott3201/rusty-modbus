@@ -251,7 +251,7 @@ fn a_result_must_belong_to_its_access() {
     // 0x08 also takes `NoAnswer`, and nothing else.
     for result in results {
         let mut buffer = [0xEE; MAX_PDU_SIZE];
-        let pdu = fields(0x08, &[0x0B, 0]);
+        let pdu = fields(0x08, &[0, 0]);
         let mut request = accept(&pdu, Destination::Unit(UNIT_ID), &mut buffer).unwrap();
         assert!(request.next_access().is_some());
         request.complete(Ok(result));

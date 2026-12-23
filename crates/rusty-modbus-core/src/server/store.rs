@@ -93,8 +93,9 @@ pub trait Store {
     /// [`ExceptionCode::IllegalDataValue`] for another one.
     ///
     /// Writes the data of the answer to the start of `answer`, which has 250 bytes, and
-    /// returns its length. `None` means that no answer is due, as for
-    /// [`DiagnosticSubFunction::ForceListenOnlyMode`]. An odd length is answered with 04.
+    /// returns its length, which has to follow the same rule as that of `data`, or the answer
+    /// is 04. `None` means that no answer is due, as for
+    /// [`DiagnosticSubFunction::ForceListenOnlyMode`].
     ///
     /// If this returns 01 for [`DiagnosticSubFunction::ReturnQueryData`], the core sends
     /// the data back.
