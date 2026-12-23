@@ -318,6 +318,11 @@ pub(crate) async fn handle_connection<
             trace!(peer_addr = %peer_addr, txn_id, "sent Modbus server response");
         }
     }
+
+    // Drop the requests that have arrived but will not run. A socket that closes with
+    // unread bytes resets the connection, and that can overtake the last answer. The
+    // timeout is zero, so this does not wait for more.
+    while let Ok(Ok(_)) = tokio::time::timeout(Duration::ZERO, stream.recv()).await {}
     debug!(peer_addr = %peer_addr, "Modbus server connection closed");
 }
 
