@@ -470,8 +470,10 @@ let server = ModbusServer::start(ServerConfig::default(), units).await?;
 - All units have the same type of store. An enum that implements `AsyncStore` can hold
   different ones.
 
-The client in this workspace still sends a write to unit 0 as a broadcast, and does not wait
-for the answer. Use unit id 255 to talk to the device itself.
+The client in this workspace still sends a write to unit 0 as a broadcast, and does not
+expect the answer. The write returns and the connection still works, but the answer makes it
+unfit for reuse, so a pool closes it when it comes back. Use unit id 255 to talk to the
+device itself.
 
 ### Limits and shutdown
 

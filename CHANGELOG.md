@@ -91,7 +91,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not start.
 - **Breaking:** a server on TCP or TLS runs and answers a request to unit 0. It used to
   drop a read, and to run a write without an answer. `ModbusClient` still sends a write to
-  unit 0 as a broadcast and ignores the answer.
+  unit 0 as a broadcast and does not expect the answer. The write returns and the
+  connection still works, but it is no longer fit for reuse, so a pool closes it when it
+  comes back. Use unit id 255 to talk to the device itself.
 - **Breaking:** some requests get another answer from a server:
   - an unknown type under FC 0x2B gets 01 and no longer 03;
   - FC 0x08 with another sub-function than 0x0000 gets 03 unless it has exactly two bytes
