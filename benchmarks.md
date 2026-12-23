@@ -1333,10 +1333,10 @@ Recorded on 2026-12-22 with Rust 1.100.1, aarch64 and Valgrind 3.19.0:
 
 | Side | Registers | Instructions per read | Allocations per read |
 |---|---:|---:|---:|
-| client | 1 | 17,381 | 3.00 |
-| client | 125 | 17,497 | 3.00 |
-| server | 1 | 6,767 | 1.00 |
-| server | 125 | 6,987 | 1.00 |
+| client | 1 | 17,357 | 3.00 |
+| client | 125 | 17,472 | 3.00 |
+| server | 1 | 6,824 | 0.00 |
+| server | 125 | 6,961 | 0.00 |
 
 - The client is `ModbusClient` and the server is `ModbusServer` with
   `InMemoryStore`. Each runs on a single-threaded runtime with one request in
@@ -1531,7 +1531,7 @@ paths to the in-memory store:
 | Max file-record wire bytes via `Vec<u16>` | 70.9 ns | Approximate old FC15 handler shape; per-group vector materialization dominates. |
 
 After 0.2.0 the store has only the methods on wire bytes. The benchmarks of the other forms
-are gone, and one group of file records has 124 registers in place of 122.
+are gone, and the read of one group of file records has 124 registers in place of 122.
 
 The RTU-over-TCP CRC scan quick smoke was run with
 `scripts/bench-local.sh codec rtu_tcp --quick --noplot` after changing the

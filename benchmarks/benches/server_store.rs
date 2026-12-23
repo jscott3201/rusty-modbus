@@ -17,8 +17,9 @@ const MAX_READ_REGISTER_COUNT: usize = MAX_READ_REGISTERS as usize;
 const MAX_READ_REGISTER_BYTES: usize = MAX_READ_REGISTER_COUNT * 2;
 const MAX_FIFO_VALUE_COUNT: usize = MAX_FIFO_VALUES as usize;
 const MAX_FIFO_VALUE_BYTES: usize = MAX_FIFO_VALUE_COUNT * 2;
-const MAX_FILE_RECORD_REGISTER_COUNT: usize = 124;
-const MAX_FILE_RECORD_BYTES: usize = MAX_FILE_RECORD_REGISTER_COUNT * 2;
+const MAX_FILE_READ_REGISTER_COUNT: usize = 124;
+const MAX_FILE_READ_BYTES: usize = MAX_FILE_READ_REGISTER_COUNT * 2;
+const MAX_FILE_WRITE_REGISTER_COUNT: usize = 122;
 const BENCH_FILE_NUMBER: u16 = 4;
 
 fn bench_in_memory_store_register_writes(c: &mut Criterion) {
@@ -131,12 +132,12 @@ fn bench_in_memory_store_fifo_reads(c: &mut Criterion) {
 fn bench_in_memory_store_file_record_reads(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
     let store = InMemoryStore::new(StoreConfig::default());
-    seed_file_record(&store, BENCH_FILE_NUMBER, MAX_FILE_RECORD_REGISTER_COUNT);
+    seed_file_record(&store, BENCH_FILE_NUMBER, MAX_FILE_READ_REGISTER_COUNT);
 
     let mut group = c.benchmark_group("in_memory_store_file_record_reads");
     group.bench_function("wire_be_max", |b| {
         b.to_async(&rt).iter(|| async {
-            let mut bytes = [0u8; MAX_FILE_RECORD_BYTES];
+            let mut bytes = [0u8; MAX_FILE_READ_BYTES];
             store
                 .read_file_record(
                     BENCH_FILE_NUMBER,
@@ -154,7 +155,7 @@ fn bench_in_memory_store_file_record_reads(c: &mut Criterion) {
 fn bench_in_memory_store_file_record_writes(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
     let store = InMemoryStore::new(StoreConfig::default());
-    let value_bytes = register_value_bytes(MAX_FILE_RECORD_REGISTER_COUNT);
+    let value_bytes = register_value_bytes(MAX_FILE_WRITE_REGISTER_COUNT);
 
     let mut group = c.benchmark_group("in_memory_store_file_record_writes");
     group.bench_with_input(
