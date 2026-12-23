@@ -283,6 +283,24 @@ async fn admitted_request_drains_but_unread_next_frame_is_rejected() {
     stop_with_a_second_request(true).await;
 }
 
+/// A client that never stops sending must not hold up the stop until its time limit.
+#[tokio::test]
+async fn a_client_that_keeps_sending_does_not_delay_the_stop() {
+    let store = Arc::new(InMemoryStore::new(StoreConfig::default()));
+    let server = ModbusServer::start(server_config(Duration::from_secs(5)), store)
+        .await
+        .unwrap();
+    let (mut sink, mut stream) = connect(server.local_addr()).await;
+    let sender = tokio::spawn(async move { while sink.send(read_request(1)).await.is_ok() {} });
+    let first = stream.recv().await;
+    assert!(first.is_ok(), "{first:?}");
+    let receiver = tokio::spawn(async move { while stream.recv().await.is_ok() {} });
+
+    assert_eq!(server.stop().await, ShutdownOutcome::Drained);
+    sender.await.unwrap();
+    receiver.await.unwrap();
+}
+
 /// Stops a server that has started on one of two requests. If `unread`, the second one
 /// arrives after that.
 async fn stop_with_a_second_request(unread: bool) {

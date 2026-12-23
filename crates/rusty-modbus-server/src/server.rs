@@ -23,6 +23,8 @@ use crate::store::DataStore;
 
 const ACCEPT_BACKOFF_INITIAL: Duration = Duration::from_millis(10);
 const ACCEPT_BACKOFF_MAXIMUM: Duration = Duration::from_secs(1);
+/// The longest time that a connection reads and drops requests when the server stops.
+const DISCARD_LIMIT: Duration = Duration::from_millis(10);
 
 /// Async Modbus server, generic over the data store implementation.
 ///
@@ -320,9 +322,13 @@ pub(crate) async fn handle_connection<
     }
 
     // Drop the requests that have arrived but will not run. A socket that closes with
-    // unread bytes resets the connection, and that can overtake the last answer. The
-    // timeout is zero, so this does not wait for more.
-    while let Ok(Ok(_)) = tokio::time::timeout(Duration::ZERO, stream.recv()).await {}
+    // unread bytes resets the connection, and that can overtake the last answer. The limit
+    // is for all of them together, because a client may never stop sending.
+    if let Some(deadline) = lifecycle.shutdown_deadline() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let limit = DISCARD_LIMIT.min(left / 2);
+        let _ = tokio::time::timeout(limit, async { while stream.recv().await.is_ok() {} }).await;
+    }
     debug!(peer_addr = %peer_addr, "Modbus server connection closed");
 }
 
