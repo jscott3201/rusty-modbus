@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use rcgen::{CertificateParams, CertifiedIssuer, KeyPair};
-use rusty_modbus_frame::FrameError;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_server::{
     AsyncStore, BitTable, Bits, BitsMut, IdentityTlsConfigError, InMemoryStore, RegisterTable,
@@ -25,6 +24,7 @@ use rusty_modbus_types::{ExceptionCode, MbapHeader, UnitId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, Semaphore};
+use tokio_rustls::client::TlsStream;
 
 struct Certs {
     _dir: tempfile::TempDir,
@@ -123,6 +123,28 @@ fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
     )]
     let ring = rustls::crypto::ring::default_provider();
     Arc::new(ring)
+}
+
+/// Connects without the client of this workspace, so that a test sees how the stream ends.
+async fn connect_raw<S: AsyncStore + 'static>(
+    server: &TlsModbusServer<S>,
+    certs: &Certs,
+    version: &'static rustls::SupportedProtocolVersion,
+) -> std::io::Result<TlsStream<TcpStream>> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(certs.ca.clone()).unwrap();
+    let client = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_protocol_versions(&[version])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_client_auth_cert(
+            vec![certs.client_der.clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(certs.client_key_der.clone()).into(),
+        )
+        .unwrap();
+    let socket = TcpStream::connect(server.local_addr()).await.unwrap();
+    let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    bounded(tokio_rustls::TlsConnector::from(Arc::new(client)).connect(name, socket)).await
 }
 
 fn frame(id: u16, unit: u8, pdu: &[u8]) -> Frame {
@@ -591,17 +613,92 @@ async fn stop_with_a_second_request(unread: bool) {
         panic!("expected MBAP");
     };
     assert_eq!(header.transaction_id.get(), 1);
-    // The server closes without a close_notify alert, so the client sees an unexpected end.
-    // With requests left unread it would see a reset.
-    match bounded(stream.recv()).await {
-        Err(TransportError::Frame(FrameError::Io(error))) => {
-            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
-        }
-        end => assert!(matches!(end, Err(TransportError::Disconnected)), "{end:?}"),
-    }
+    // With requests left unread the client would see a reset.
+    let end = bounded(stream.recv()).await;
+    assert!(matches!(end, Err(TransportError::Disconnected)), "{end:?}");
     assert_eq!(bounded(stop).await.unwrap(), ShutdownOutcome::Drained);
     assert_eq!(store.calls.load(Ordering::SeqCst), 1);
     assert_idle(&server);
+}
+
+/// One read of a register whose value is 0, and its answer.
+const READ: [u8; 12] = [0, 1, 0, 0, 0, 6, 1, 3, 0, 0, 0, 1];
+const ANSWER: [u8; 11] = [0, 1, 0, 0, 0, 5, 1, 3, 2, 0, 0];
+
+/// Without the alert `close_notify` (RFC 8446, §6.1), each of the next four tests gets the
+/// error `UnexpectedEof`, as if somebody had cut the connection off.
+#[tokio::test]
+async fn a_client_sees_an_end_in_order_after_a_stop() {
+    let certs = certs(false);
+    let server = TlsModbusServer::start(config(&certs), Arc::new(ProbeStore::new(false)))
+        .await
+        .unwrap();
+    let mut client = connect_raw(&server, &certs, &rustls::version::TLS13)
+        .await
+        .unwrap();
+    client.write_all(&READ).await.unwrap();
+    let mut answer = [0; ANSWER.len()];
+    bounded(client.read_exact(&mut answer)).await.unwrap();
+    assert_eq!(answer, ANSWER);
+
+    let mut more = [0];
+    let (outcome, end) =
+        bounded(async { tokio::join!(server.stop(), client.read(&mut more)) }).await;
+
+    assert_eq!(end.unwrap(), 0);
+    assert_eq!(outcome, ShutdownOutcome::Drained);
+    assert_idle(&server);
+}
+
+#[tokio::test]
+async fn a_client_sees_an_end_in_order_after_the_idle_time() {
+    let certs = certs(false);
+    let mut config = config(&certs);
+    config.read_timeout = Some(Duration::from_millis(100));
+    let server = TlsModbusServer::start(config, Arc::new(ProbeStore::new(false)))
+        .await
+        .unwrap();
+    let mut client = connect_raw(&server, &certs, &rustls::version::TLS13)
+        .await
+        .unwrap();
+
+    assert_eq!(bounded(client.read(&mut [0])).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_client_sees_an_end_in_order_after_bytes_that_are_not_a_frame() {
+    let certs = certs(false);
+    let server = TlsModbusServer::start(config(&certs), Arc::new(ProbeStore::new(false)))
+        .await
+        .unwrap();
+    let mut client = connect_raw(&server, &certs, &rustls::version::TLS13)
+        .await
+        .unwrap();
+    let mut other_protocol = READ;
+    other_protocol[2] = 1;
+    client.write_all(&other_protocol).await.unwrap();
+
+    assert_eq!(bounded(client.read(&mut [0])).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_client_that_has_ended_its_side_gets_its_answer_and_an_end_in_order() {
+    let certs = certs(false);
+    let store = Arc::new(ProbeStore::new(true));
+    let server = TlsModbusServer::start(config(&certs), Arc::clone(&store))
+        .await
+        .unwrap();
+    let mut client = connect_raw(&server, &certs, &rustls::version::TLS13)
+        .await
+        .unwrap();
+    client.write_all(&READ).await.unwrap();
+    bounded(store.entered.notified()).await;
+    client.shutdown().await.unwrap();
+    store.release.add_permits(1);
+
+    let mut received = Vec::new();
+    bounded(client.read_to_end(&mut received)).await.unwrap();
+    assert_eq!(received, ANSWER);
 }
 
 #[tokio::test]
@@ -857,29 +954,12 @@ async fn serving_negotiates_tls13_and_rejects_tls12() {
         .await
         .unwrap();
     for tls13 in [true, false] {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(certs.ca.clone()).unwrap();
-        let versions = if tls13 {
-            vec![&rustls::version::TLS13]
+        let version = if tls13 {
+            &rustls::version::TLS13
         } else {
-            vec![&rustls::version::TLS12]
+            &rustls::version::TLS12
         };
-        let client = rustls::ClientConfig::builder_with_provider(ring_provider())
-            .with_protocol_versions(&versions)
-            .unwrap()
-            .with_root_certificates(roots)
-            .with_client_auth_cert(
-                vec![certs.client_der.clone()],
-                rustls::pki_types::PrivatePkcs8KeyDer::from(certs.client_key_der.clone()).into(),
-            )
-            .unwrap();
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
-        let socket = TcpStream::connect(server.local_addr()).await.unwrap();
-        let result = bounded(connector.connect(
-            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
-            socket,
-        ))
-        .await;
+        let result = connect_raw(&server, &certs, version).await;
         if tls13 {
             let stream = result.unwrap();
             assert_eq!(

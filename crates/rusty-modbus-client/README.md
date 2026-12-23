@@ -78,8 +78,8 @@ is stored in an `Arc`, dropping a non-final handle leaves the shared client
 running.
 
 Shutdown completes the client-owned logical lifecycle; it does not guarantee a
-transport flush or physical close. `TransportSink` has no close method, and the
-client retains the generic sink until the client itself is dropped. Cancellation
+transport flush or physical close. The client does not call `TransportSink::close`,
+and retains the generic sink until the client itself is dropped. Cancellation
 can race a transport send after some or all request bytes were accepted, so
 mutating requests retain the same ambiguous-write warning as transport errors
 and timeouts.

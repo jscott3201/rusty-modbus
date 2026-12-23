@@ -19,12 +19,16 @@ use rusty_modbus_server::{
 };
 use rusty_modbus_tcp::{TransportError, TransportSink, TransportStream};
 use rusty_modbus_types::{ExceptionCode, MAX_PDU_SIZE, MbapHeader};
-use tokio::io::{AsyncReadExt, DuplexStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Instant;
 use tokio_util::codec::Framed;
 
 const READ: &[u8] = &[0x03, 0x00, 0x00, 0x00, 0x01];
+/// The size of the answer to it on the wire.
+const ANSWER_SIZE: usize = 11;
+/// The transaction identifier of what the server sends last.
+const GOODBYE: u16 = 0xFFFF;
 const DOWN: Duration = Duration::from_secs(5);
 /// The longest time that a test waits for something that should come at once.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -33,9 +37,15 @@ type InMemory = Framed<DuplexStream, MbapCodec>;
 
 struct Sink(SplitSink<InMemory, Frame>);
 
+/// Takes leave before the end, as TLS does. That needs space in the buffer.
 impl TransportSink for Sink {
     async fn send(&mut self, frame: Frame) -> Result<(), TransportError> {
         Ok(self.0.send(frame).await?)
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.0.send(frame(GOODBYE, &[0])).await?;
+        Ok(self.0.close().await?)
     }
 }
 
@@ -51,7 +61,14 @@ impl TransportStream for Stream {
 fn connect<S: AsyncStore + 'static>(
     server: &ModbusServer<S>,
 ) -> Result<InMemory, ConnectionRefused> {
-    let (client, device) = tokio::io::duplex(1024);
+    connect_with_buffer(server, 1024)
+}
+
+fn connect_with_buffer<S: AsyncStore + 'static>(
+    server: &ModbusServer<S>,
+    size: usize,
+) -> Result<InMemory, ConnectionRefused> {
+    let (client, device) = tokio::io::duplex(size);
     let (sink, stream) = Framed::new(device, MbapCodec).split();
     server.serve_connection(Sink(sink), Stream(stream))?;
     Ok(Framed::new(client, MbapCodec))
@@ -70,13 +87,16 @@ fn in_memory() -> InMemoryStore {
     InMemoryStore::new(StoreConfig::default())
 }
 
-async fn send(client: &mut InMemory, transaction_id: u16, pdu: &'static [u8]) {
+fn frame(transaction_id: u16, pdu: &'static [u8]) -> Frame {
     let len = u16::try_from(pdu.len()).unwrap();
-    let request = Frame {
+    Frame {
         header: FrameHeader::Mbap(MbapHeader::new(transaction_id, 1, len)),
         pdu: Bytes::from_static(pdu),
-    };
-    client.send(request).await.unwrap();
+    }
+}
+
+async fn send(client: &mut InMemory, transaction_id: u16, pdu: &'static [u8]) {
+    client.send(frame(transaction_id, pdu)).await.unwrap();
 }
 
 /// The transaction identifier and the PDU of the next answer, or `None` if the connection
@@ -221,6 +241,160 @@ async fn a_disconnect_drops_running_requests_and_refuses_for_a_time() {
     send(&mut client, 2, READ).await;
     assert_eq!(receive(&mut client).await.unwrap().0, 2);
     assert_eq!(server.stop().await, ShutdownOutcome::Drained);
+}
+
+/// Waits until nothing more can happen without the clock. The paused clock only moves then.
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(1)).await;
+}
+
+/// A client that has sent a request and then ended its side, and does not read yet. The answer
+/// fills the buffer, so the end does not fit.
+async fn connect_and_end<S: AsyncStore + 'static>(server: &ModbusServer<S>) -> InMemory {
+    let mut client = connect_with_buffer(server, ANSWER_SIZE).unwrap();
+    send(&mut client, 1, READ).await;
+    client.get_mut().shutdown().await.unwrap();
+    client
+}
+
+/// How long the server still takes to end its only connection.
+async fn time_to_end<S: AsyncStore + 'static>(server: &ModbusServer<S>) -> Duration {
+    let begin = Instant::now();
+    while server.metrics().active_connections > 0 {
+        assert!(begin.elapsed() < LIMIT, "the connection does not end");
+        settle().await;
+    }
+    begin.elapsed()
+}
+
+/// The timer works in whole milliseconds and may round up, and so may the test.
+fn assert_took(took: Duration, expected: Duration) {
+    let latest = expected + Duration::from_millis(2);
+    assert!(
+        (expected..=latest).contains(&took),
+        "{took:?} and not {expected:?}"
+    );
+}
+
+/// The client keeps its side open, so the server waits for more requests until its limit. The
+/// client does not have to wait that long.
+#[tokio::test(start_paused = true)]
+async fn a_stop_ends_the_answers_before_it_drops_requests() {
+    let server = start(in_memory()).await;
+    let mut client = connect(&server).unwrap();
+    send(&mut client, 1, READ).await;
+    assert_eq!(receive(&mut client).await.unwrap().0, 1);
+
+    let begin = Instant::now();
+    let (outcome, ended) = tokio::join!(server.stop(), async {
+        assert_eq!(receive(&mut client).await.unwrap().0, GOODBYE);
+        assert_eq!(receive(&mut client).await, None);
+        begin.elapsed()
+    });
+
+    assert_eq!(ended, Duration::ZERO);
+    assert_eq!(outcome, ShutdownOutcome::Drained);
+    assert_took(begin.elapsed(), Duration::from_millis(10));
+}
+
+/// The first answer fills the buffer. Then the end does not fit, or the second answer, which
+/// has no time limit here.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_does_not_read_does_not_hold_up_a_stop() {
+    let shutdown_timeout = ServerConfig::default().shutdown_timeout;
+    for (requests, outcome, limit) in [
+        (1, ShutdownOutcome::Drained, Duration::from_millis(10)),
+        (2, ShutdownOutcome::Forced, shutdown_timeout),
+    ] {
+        let server = start(in_memory()).await;
+        let mut client = connect_with_buffer(&server, ANSWER_SIZE).unwrap();
+        for transaction_id in 1..=requests {
+            send(&mut client, transaction_id, READ).await;
+        }
+        settle().await;
+
+        let begin = Instant::now();
+        assert_eq!(server.stop().await, outcome);
+        assert_took(begin.elapsed(), limit);
+
+        assert_eq!(receive(&mut client).await.unwrap().0, 1);
+        assert_eq!(receive(&mut client).await, None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_does_not_read_keeps_its_place_for_a_second() {
+    let server = start(in_memory()).await;
+    let mut client = connect_and_end(&server).await;
+
+    assert_took(time_to_end(&server).await, Duration::from_secs(1));
+
+    assert_eq!(receive(&mut client).await.unwrap().0, 1);
+    assert_eq!(receive(&mut client).await, None);
+}
+
+/// A client that only reads late gets the end too.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_has_ended_its_side_gets_the_end_when_it_reads() {
+    let server = start(in_memory()).await;
+    let mut client = connect_and_end(&server).await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+
+    assert_eq!(receive(&mut client).await.unwrap().0, 1);
+    assert_eq!(receive(&mut client).await.unwrap().0, GOODBYE);
+    assert_eq!(receive(&mut client).await, None);
+    assert_took(time_to_end(&server).await, Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_shortens_an_end_that_has_begun() {
+    let server = start(in_memory()).await;
+    let _client = connect_and_end(&server).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.metrics().active_connections, 1);
+
+    let begin = Instant::now();
+    assert_eq!(server.stop().await, ShutdownOutcome::Drained);
+    assert_took(begin.elapsed(), Duration::from_millis(10));
+}
+
+/// Fails to send after a second, and notes whether the server ends its side after that.
+struct Failing(Arc<AtomicBool>);
+
+impl TransportSink for Failing {
+    async fn send(&mut self, _: Frame) -> Result<(), TransportError> {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        Err(TransportError::Timeout)
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.0.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// The sink no longer works then, so to close it could only take time.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_sent_after_an_answer_that_failed() {
+    for stop in [false, true] {
+        let server = start(in_memory()).await;
+        let closed = Arc::new(AtomicBool::new(false));
+        let (client, device) = tokio::io::duplex(1024);
+        let mut client = Framed::new(client, MbapCodec);
+        let (_, stream) = Framed::new(device, MbapCodec).split::<Frame>();
+        server
+            .serve_connection(Failing(Arc::clone(&closed)), Stream(stream))
+            .unwrap();
+        send(&mut client, 1, READ).await;
+        settle().await;
+
+        if stop {
+            assert_eq!(server.stop().await, ShutdownOutcome::Drained);
+        } else {
+            assert_took(time_to_end(&server).await, Duration::from_millis(999));
+        }
+        assert!(!closed.load(Ordering::SeqCst), "stop: {stop}");
+    }
 }
 
 /// The runtime looks at the main future of the test after every step of a task. So it sees

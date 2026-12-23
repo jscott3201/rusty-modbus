@@ -15,6 +15,8 @@ use rusty_modbus_tcp::config::TcpConfig;
 use rusty_modbus_tcp::transport::{TransportConnect, TransportSink, TransportStream};
 use rusty_modbus_tcp::{TcpRecvStream, TcpSink, TcpTransport, TransportError};
 use rusty_modbus_types::{ExceptionCode, MbapHeader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::{Barrier, Notify};
 
 #[derive(Debug, Clone, Copy)]
@@ -275,6 +277,26 @@ async fn a_client_that_keeps_sending_does_not_delay_the_stop() {
     assert_eq!(server.stop().await, ShutdownOutcome::Drained);
     sender.await.unwrap();
     receiver.await.unwrap();
+}
+
+/// The client ends its side while its request runs, and goes on to read.
+#[tokio::test]
+async fn a_client_that_has_ended_its_side_still_gets_its_answer() {
+    let store = Arc::new(GateStore::new(ReadBehavior::Block));
+    let server = ModbusServer::start(server_config(Duration::from_secs(1)), Arc::clone(&store))
+        .await
+        .unwrap();
+    let mut client = TcpStream::connect(server.local_addr()).await.unwrap();
+    let request = [0, 1, 0, 0, 0, 6, 1, 3, 0, 0, 0, 1];
+    client.write_all(&request).await.unwrap();
+    store.wait_until_entered().await;
+    client.shutdown().await.unwrap();
+    store.release();
+
+    let mut received = Vec::new();
+    client.read_to_end(&mut received).await.unwrap();
+    assert_eq!(received, [0, 1, 0, 0, 0, 5, 1, 3, 2, 0x12, 0x34]);
+    wait_until(|| server.metrics().active_connections == 0).await;
 }
 
 /// Stops a server that has started on one of two requests. If `unread`, the second one

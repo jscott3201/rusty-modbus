@@ -109,6 +109,18 @@ impl rusty_modbus_tcp::TransportSink for TlsSink {
         }
         result
     }
+
+    /// Sends `close_notify`, and ends the stream to the peer. The write timeout applies.
+    async fn close(&mut self) -> Result<(), rusty_modbus_tcp::TransportError> {
+        let fut = SinkExt::close(&mut self.inner);
+        let result = match self.write_timeout {
+            Some(dur) => timeout(dur, fut)
+                .await
+                .map_err(|_| rusty_modbus_tcp::TransportError::Timeout)?,
+            None => fut.await,
+        };
+        result.map_err(rusty_modbus_tcp::TransportError::Frame)
+    }
 }
 
 /// Read half of a TLS transport (works for both client and server sides).
