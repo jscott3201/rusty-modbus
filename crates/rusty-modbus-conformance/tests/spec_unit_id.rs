@@ -168,6 +168,18 @@ async fn a_unit_with_id_0_or_255_comes_before_the_device_itself() {
 }
 
 #[tokio::test]
+async fn a_unit_with_an_id_that_is_there_already_replaces_it() {
+    let units = Units::device(UnitId(1), store(0x1111)).with(UnitId(1), store(0x2222));
+    let server = ModbusServer::start(config(), units).await.unwrap();
+    let mut client = Client::connect(server.local_addr()).await;
+
+    // The new one is the device itself as well.
+    for id in [0, 1, 255] {
+        assert_eq!(client.ask(id, &READ).await, value(0x2222), "unit {id}");
+    }
+}
+
+#[tokio::test]
 async fn a_request_for_a_unit_that_is_not_served_can_get_an_exception() {
     for (unserved, code) in [
         (UnservedUnit::PathUnavailable, 0x0A),
@@ -179,8 +191,13 @@ async fn a_request_for_a_unit_that_is_not_served_can_get_an_exception() {
         let server = ModbusServer::start(config(), units).await.unwrap();
         let mut client = Client::connect(server.local_addr()).await;
 
+        let write = [0x06, 0x00, 0x00, 0x56, 0x78];
+        let custom = [0x41];
         for id in [0, 3, 255] {
-            assert_eq!(client.ask(id, &READ).await, Some(vec![0x83, code]));
+            for request in [&READ[..], &write, &custom] {
+                let exception = Some(vec![request[0] | 0x80, code]);
+                assert_eq!(client.ask(id, request).await, exception);
+            }
         }
         assert_eq!(client.ask(1, &READ).await, value(0x1111));
     }

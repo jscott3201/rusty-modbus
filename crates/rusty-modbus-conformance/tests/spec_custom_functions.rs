@@ -344,6 +344,33 @@ async fn tcp_response_preserves_mbap_identity() {
 }
 
 #[tokio::test]
+async fn the_hook_gets_the_unit_id_of_the_request() {
+    let store = Arc::new(CustomStore::new(CustomBehavior::EchoRequest));
+    let server = ModbusServer::start(server_config(), Units::device(UNIT, Arc::clone(&store)))
+        .await
+        .unwrap();
+    let (mut sink, mut stream) = connect(server.local_addr()).await;
+
+    // Units 0 and 255 are the device itself, but the hook can tell them apart.
+    let unit_ids = [UNIT, UnitId(0), UnitId(255)];
+    for unit_id in unit_ids {
+        sink.send(Frame {
+            header: FrameHeader::Mbap(MbapHeader::new(1, unit_id.0, 1)),
+            pdu: Bytes::from_static(&[CUSTOM_FC]),
+        })
+        .await
+        .unwrap();
+        stream.recv().await.unwrap();
+    }
+    let observed: Vec<_> = store
+        .observations()
+        .iter()
+        .map(|seen| seen.unit_id)
+        .collect();
+    assert_eq!(observed, unit_ids);
+}
+
+#[tokio::test]
 async fn custom_hook_panic_reclaims_connection_and_request() {
     let store = Arc::new(CustomStore::new(CustomBehavior::Panic));
     let server = ModbusServer::start(server_config(), Units::device(UNIT, Arc::clone(&store)))

@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rusty_modbus_client::{ClientConfig, ModbusClient};
+use rusty_modbus_client::{
+    ClientConfig, ModbusClient, SessionRetirementReason, SessionReuseVerdict,
+};
 use rusty_modbus_server::config::ServerConfig;
 use rusty_modbus_server::store::memory::{InMemoryStore, StoreConfig};
 use rusty_modbus_server::{
@@ -342,23 +344,33 @@ async fn coil_bit_packing_round_trip() {
     );
 }
 
-/// Broadcast writes execute but return no response
+/// The client sends a write to unit 0 as a broadcast. A server on TCP runs it, and answers.
 #[tokio::test]
-async fn broadcast_write_executes_silently() {
+async fn a_client_write_to_unit_0_is_run_and_answered() {
     let store = Arc::new(InMemoryStore::new(StoreConfig::default()));
     let config = ServerConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
         ..ServerConfig::default()
     };
     let server = ModbusServer::start(config, store.clone()).await.unwrap();
-    let addr = server.local_addr();
+    let client = ModbusClient::connect(server.local_addr(), client_config())
+        .await
+        .unwrap();
 
-    let client = ModbusClient::connect(addr, client_config()).await.unwrap();
+    client
+        .write_single_register(UnitId(0), 5, 0x1234)
+        .await
+        .unwrap();
 
-    // Broadcast write — should execute but return no response (timeout)
-    let _result = client.write_single_register(UnitId(0), 5, 0x1234).await;
+    // The answer to this read comes after the one to the write.
+    let read = client.read_holding_registers(UnitId(1), 5, 1).await;
+    assert_eq!(read.unwrap(), [0x1234]);
+    assert_eq!(store.holding_register(5), Ok(0x1234));
 
-    // The broadcast should not produce a response, so the client times out
-    // But the store should have been updated
-    // Note: broadcast behavior depends on how the client handles no-response
+    // The client did not expect the answer to the write, so a pool does not take this
+    // connection back.
+    assert_eq!(
+        client.session_reuse_verdict(),
+        SessionReuseVerdict::Retire(SessionRetirementReason::UnknownOrDuplicateResponse)
+    );
 }
