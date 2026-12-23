@@ -34,6 +34,7 @@ TARGETS = (
     "rtu_frame",
     "rtu_tcp_stream",
     "server_request",
+    "client_input",
 )
 TARGET_FEATURES = {
     "pdu_decode": None,
@@ -42,6 +43,7 @@ TARGET_FEATURES = {
     "rtu_frame": "frame",
     "rtu_tcp_stream": "frame",
     "server_request": "server",
+    "client_input": "client",
 }
 CLASSES = frozenset({"valid", "malformed", "boundary", "regression"})
 ENTRY_KEYS = (
@@ -60,6 +62,7 @@ TARGET_MAX_FILE_SIZE = {
     "rtu_frame": 257,
     "rtu_tcp_stream": 2048,
     "server_request": 256,
+    "client_input": 2048,
 }
 REPLAY_SEEDS = {
     "pdu_decode": 3_230_003_001,
@@ -68,6 +71,7 @@ REPLAY_SEEDS = {
     "rtu_frame": 3_230_003_004,
     "rtu_tcp_stream": 3_230_003_005,
     "server_request": 3_230_003_006,
+    "client_input": 3_230_003_007,
 }
 MAX_INPUT_LENGTH = 2048
 INPUT_TIMEOUT_SECONDS = 2

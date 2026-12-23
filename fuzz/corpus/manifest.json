@@ -6,7 +6,8 @@
     "rtu_assembler",
     "rtu_frame",
     "rtu_tcp_stream",
-    "server_request"
+    "server_request",
+    "client_input"
   ],
   "entries": [
     {
@@ -378,6 +379,106 @@
       "source": "MODBUS Application Protocol V1.1b3 FC10 example request.",
       "contract": "A broadcast write runs and is not answered.",
       "sha256": "c6309c43569c72e1979e421f5c7ab762abdd9737f7e184db453a431ee7464435"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/APP-011__client_input__unused-bits.bin",
+      "requirement_ids": [
+        "APP-011"
+      ],
+      "class": "malformed",
+      "source": "An answer to a read of three bits that sets a fourth one, in strict mode.",
+      "contract": "The request fails, and the connection goes on.",
+      "sha256": "9b1ca530d374724f78343dbd8d25d6127e9760b5703dd04f40f396d26e397c86"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/APP-016__client_input__busy-and-sent-again.bin",
+      "requirement_ids": [
+        "APP-016"
+      ],
+      "class": "valid",
+      "source": "Exception 0x06 to a read and to a write, and then the answers to their second attempts.",
+      "contract": "The answers belong to the new transaction numbers, and each request has one result.",
+      "sha256": "b8e4ed53ec0aa17a7c54328006eba9f06ab8b5ffa4e36e0f03251cea20f795ca"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/EXT-002__client_input__two-answers.bin",
+      "requirement_ids": [
+        "EXT-002"
+      ],
+      "class": "boundary",
+      "source": "The same answer twice in one group of bytes on RTU over TCP.",
+      "contract": "The first one is the answer, and the second one closes the connection.",
+      "sha256": "bcf148479943bb336e0ed8d049d049ff5062a145e3977afeaed418f0a4c5eff6"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/RTU-008__client_input__answer-after-another-unit.bin",
+      "requirement_ids": [
+        "RTU-008"
+      ],
+      "class": "valid",
+      "source": "A frame from another unit and then the answer, one byte at a time on a serial line.",
+      "contract": "The frame is passed over, and the answer reaches the request.",
+      "sha256": "e318cbda87c27b4782c496b122d935b8f79eb6fc48f886aae92a8a15c0a9b42a"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/RTU-008__client_input__stated-length.bin",
+      "requirement_ids": [
+        "RTU-008"
+      ],
+      "class": "valid",
+      "source": "An answer to a custom function whose length the caller states.",
+      "contract": "The count in the frame gives its end, however the bytes are split.",
+      "sha256": "3d3ef7384ef7dae9bec0e12acb83ca915ce102290407a3cb15fdbc1bf3925333"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/RTU-009__client_input__damaged-answer.bin",
+      "requirement_ids": [
+        "RTU-009"
+      ],
+      "class": "malformed",
+      "source": "An answer with a wrong CRC, and then the right one.",
+      "contract": "The first one ends the request, and the second one is dropped.",
+      "sha256": "2f403358ff82392ccae9cfc4bd290a17267b240b4160047b01d35649bbbf0c19"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/TCP-002__client_input__header-after-an-answer.bin",
+      "requirement_ids": [
+        "TCP-002"
+      ],
+      "class": "malformed",
+      "source": "A good answer, and then a header whose protocol identifier is not 0.",
+      "contract": "The first request is answered, and the header ends all others and closes the connection.",
+      "sha256": "ac8841e14b3aca4d50545b9d0e12e72a801d71d2633c6a7f16307f5abbc7c579"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/TCP-004_TCP-006__client_input__answers-out-of-order.bin",
+      "requirement_ids": [
+        "TCP-004",
+        "TCP-006"
+      ],
+      "class": "valid",
+      "source": "Answers to four pipelined requests in another order, the first one twice, in groups of seven bytes.",
+      "contract": "Each request gets its own answer once, and the second copy is dropped and counted.",
+      "sha256": "6e2757580232c3d4bd2be713d2f40ced4f221bbf368405c0bc741b1fc0d342ba"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/TCP-007__client_input__answers-that-do-not-fit.bin",
+      "requirement_ids": [
+        "TCP-007"
+      ],
+      "class": "malformed",
+      "source": "Answers with a known transaction number and another unit, function or count.",
+      "contract": "Each one fails its request only, and the connection goes on.",
+      "sha256": "96764dfdd58c27a2b6cfa0190ccf3cb19d90b59159119f364da7599ba304667f"
     }
   ]
 }

@@ -23,6 +23,7 @@ default = []
 assembler = ["dep:rusty-modbus-core"]
 frame = ["dep:bytes", "dep:rusty-modbus-core", "dep:rusty-modbus-frame", "dep:tokio-util"]
 server = ["dep:rusty-modbus-core"]
+client = ["dep:rusty-modbus-core"]
 
 [[bin]]
 name = "pdu_decode"
@@ -70,6 +71,14 @@ test = false
 doc = false
 bench = false
 required-features = ["server"]
+
+[[bin]]
+name = "client_input"
+path = "fuzz_targets/client_input.rs"
+test = false
+doc = false
+bench = false
+required-features = ["client"]
 
 [workspace]
 members = ["."]
