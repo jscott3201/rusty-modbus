@@ -48,6 +48,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `ModbusServer::disconnect_for` ends all connections at once, without a drain, and refuses
   new ones for a time. The server keeps its port.
 - `InMemoryStore::holding_register` and `InMemoryStore::coil` read one value.
+- `InMemoryStore::set_holding_registers` and `InMemoryStore::set_input_registers` set several
+  registers in one step, so that no request reads half of a value. `StoreError` has the new
+  variant `RangeOutOfRange` for them.
 - The simulator serves several units, and each can misbehave: no answer, a late one, an
   exception, another word order of its values, or a restart. A test changes this while the
   simulator runs, with `SimulatedUnit::add_fault` and `remove_fault`, and a configuration

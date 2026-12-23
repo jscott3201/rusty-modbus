@@ -757,6 +757,85 @@ fn setup_write_outside_configured_table_returns_error() {
     );
 }
 
+#[tokio::test]
+async fn several_registers_are_set_as_a_whole_or_not_at_all() {
+    type Set = fn(&InMemoryStore, u16, &[u16]) -> Result<(), StoreError>;
+    let store = InMemoryStore::new(StoreConfig {
+        holding_register_count: 4,
+        input_register_count: 4,
+        ..StoreConfig::default()
+    });
+    let tables: [(RegisterTable, &str, Set); 2] = [
+        (
+            RegisterTable::Holding,
+            "holding_registers",
+            InMemoryStore::set_holding_registers,
+        ),
+        (
+            RegisterTable::Input,
+            "input_registers",
+            InMemoryStore::set_input_registers,
+        ),
+    ];
+    for (table, name, set) in tables {
+        let registers = async || {
+            let mut bytes = [0; 8];
+            let values = RegistersMut::from_be_bytes(&mut bytes);
+            store.read_registers(table, 0, values).await.unwrap();
+            let (registers, _) = bytes.as_chunks::<2>();
+            registers
+                .iter()
+                .map(|it| u16::from_be_bytes(*it))
+                .collect::<Vec<_>>()
+        };
+        set(&store, 1, &[7, 8, 9]).unwrap();
+        assert_eq!(registers().await, [0, 7, 8, 9]);
+        set(&store, 4, &[]).unwrap();
+        for (address, values) in [(2, &[1, 2, 3][..]), (5, &[]), (u16::MAX, &[1, 2])] {
+            assert_eq!(
+                set(&store, address, values),
+                Err(StoreError::RangeOutOfRange {
+                    table: name,
+                    address,
+                    count: values.len(),
+                    len: 4,
+                })
+            );
+        }
+        assert_eq!(registers().await, [0, 7, 8, 9]);
+    }
+}
+
+/// The two threads meet anywhere, so a store that sets one register after the other nearly
+/// always fails this.
+#[test]
+fn no_request_sees_half_of_several_registers() {
+    const COUNT: usize = 125;
+    let store = Arc::new(InMemoryStore::new(StoreConfig::default()));
+    let both = Arc::new(std::sync::Barrier::new(2));
+    let writer = std::thread::spawn({
+        let (store, both) = (Arc::clone(&store), Arc::clone(&both));
+        move || {
+            both.wait();
+            for round in 0..20_000 {
+                store.set_input_registers(0, &[round; COUNT]).unwrap();
+            }
+        }
+    });
+    both.wait();
+    while !writer.is_finished() {
+        let mut bytes = [0; 2 * COUNT];
+        let values = RegistersMut::from_be_bytes(&mut bytes);
+        let read = store.read_registers(RegisterTable::Input, 0, values);
+        futures_util::FutureExt::now_or_never(read)
+            .unwrap()
+            .unwrap();
+        let (registers, _) = bytes.as_chunks::<2>();
+        assert!(registers.iter().all(|it| *it == registers[0]), "{bytes:?}");
+    }
+    writer.join().unwrap();
+}
+
 #[test]
 fn file_setup_rejects_file_zero() {
     let store = InMemoryStore::new(StoreConfig::default());

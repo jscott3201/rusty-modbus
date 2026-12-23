@@ -192,19 +192,27 @@ impl ServerLifecycle {
         (state.phase == Phase::Running).then(|| self.metrics.begin_request())
     }
 
-    /// Runs `admit` if the server takes a connection now. A stop and [`Self::refuse_for`]
-    /// wait until it has returned.
-    pub(crate) fn admit_connection<T>(&self, admit: impl FnOnce() -> T) -> Option<T> {
+    /// Runs `admit`, and tells it whether the server takes a connection now. A stop and
+    /// [`Self::refuse_for`] wait until it has returned.
+    ///
+    /// This holds the state lock. What belongs to the application may only be moved in
+    /// there: its `Drop` can call the server again, which would wait for the lock for ever.
+    pub(crate) fn admit_connection<T>(&self, admit: impl FnOnce(bool) -> T) -> T {
         let state = self.state.lock();
         let refuses = state
             .refuse_until
             .is_some_and(|until| Instant::now() < until);
-        (state.phase == Phase::Running && !refuses).then(admit)
+        admit(state.phase == Phase::Running && !refuses)
     }
 
-    /// Refuses new connections from now on for `time`, in place of what was set before.
-    pub(crate) fn refuse_for(&self, time: Duration) {
-        self.state.lock().refuse_until = Some(saturating_instant_add(Instant::now(), time));
+    /// Refuses new connections from now on for `time`, in place of what was set before, and
+    /// runs `end` before a stop can begin. Does nothing if the server stops already.
+    pub(crate) fn refuse_for(&self, time: Duration, end: impl FnOnce()) {
+        let mut state = self.state.lock();
+        if state.phase == Phase::Running {
+            state.refuse_until = Some(saturating_instant_add(Instant::now(), time));
+            end();
+        }
     }
 
     pub(crate) async fn shutdown(self: &Arc<Self>, timeout: Duration) -> ShutdownOutcome {

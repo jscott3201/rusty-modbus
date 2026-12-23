@@ -225,7 +225,9 @@ pub trait AsyncStore: Send + Sync {
     ///
     /// [`serve`] calls only this method, and this one calls the one that belongs to the
     /// access. A store that only passes requests on, such as an enum of other stores, can
-    /// implement this one and leave out the optional ones.
+    /// implement this one and leave out the optional ones. It has to pass on
+    /// [`Self::respond`] too, because the server begins there. Otherwise that of the other
+    /// store never runs, and with it is lost what it does before or after [`serve`].
     fn run(&self, access: Access<'_>) -> impl Future<Output = Result<Done, ExceptionCode>> + Send {
         async move {
             Ok(match access {
@@ -325,7 +327,8 @@ pub trait AsyncStore: Send + Sync {
     ///
     /// The server calls this once for each request to the unit, also for those that never
     /// reach the other methods: the ones that [`serve`] refuses, and Read Device
-    /// Identification. `None` means that nothing is sent, and the connection goes on.
+    /// Identification. `None` means that nothing is sent, and the connection goes on. If the
+    /// length in the [`Reply`] is 0 or more than 253, the server sends 04 instead.
     ///
     /// This calls [`serve`], which is right for nearly every store. A store can put
     /// something before or after that, or answer with an exception through [`refuse`]. The

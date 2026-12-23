@@ -438,7 +438,8 @@ this method.
 methods above and writes the answer. The server calls `respond` for each request, also for
 those that the checks refuse and for Read Device Identification. A store that has its own can
 hold an answer back, send nothing, or answer with an exception through
-`rusty_modbus_core::server::refuse`. A host with a transport of its own calls it too.
+`rusty_modbus_core::server::refuse`. If the length that it returns does not fit in an answer,
+the client gets 04. A host with a transport of its own calls `respond` too.
 
 ### Units
 
@@ -472,7 +473,7 @@ let server = ModbusServer::start(ServerConfig::default(), units).await?;
 - A request for a unit that is not served gets no answer. `on_unserved` can choose
   exception 0A or 0B instead.
 - All units have the same type of store. An enum that implements `AsyncStore` can hold
-  different ones.
+  different ones. It passes on `run` and `respond`, and can leave out the optional methods.
 
 The client in this workspace still sends a write to unit 0 as a broadcast, and does not
 expect the answer. The write returns and the connection still works, but the answer makes it
@@ -493,6 +494,8 @@ memory. It takes the two halves of a transport, which carry Modbus/TCP frames:
 Requests that run are dropped and not answered. The listen socket stays open, so no other
 process can take the address. The operating system still completes the handshake of a new
 TCP connection, so a client's connect succeeds, and the server then closes the connection.
+A device that has lost its power or its cable looks different. It closes nothing, and its
+clients wait until their own time limits.
 
 ### Limits and shutdown
 
@@ -515,8 +518,9 @@ even if an earlier stop future was cancelled.
 
 `ModbusServer::metrics()` returns an immutable `ServerMetrics` snapshot with
 active connections and requests, accepted connections, access-control denials,
-connection-limit rejections, and accept errors. Accept failures use
-shutdown-interruptible exponential backoff from 10 milliseconds to 1 second.
+connection-limit rejections, and accept errors. After an accept error the server pauses
+before the next accept, from 10 milliseconds up to 1 second with each error in a row. Only
+accepting waits. Open connections, `serve_connection`, `disconnect_for` and `stop` do not.
 
 Tokio abort is cooperative. A store future or Python callback that does not
 yield can delay task termination beyond the configured deadline. Dropping a
@@ -527,6 +531,8 @@ The built-in `InMemoryStore` is thread-safe and optimized for common paths:
 
 - Coil and discrete-input tables are stored as packed byte-backed bit tables.
 - Reads copy from the tables straight into the answer.
+- `set_holding_registers` and `set_input_registers` set several registers in one step. Use
+  them for a value that has more than one, or a request can read half of it.
 - FC 0x16 uses one holding-register write guard. FC 0x17 validates both table ranges
   before writing and encoding the post-write read under one guard.
 

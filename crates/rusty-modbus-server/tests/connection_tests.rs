@@ -1,8 +1,8 @@
 //! Connections that the application gives to the server, the end of all connections, and a
 //! store that answers whole requests itself.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak, mpsc};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -26,6 +26,8 @@ use tokio_util::codec::Framed;
 
 const READ: &[u8] = &[0x03, 0x00, 0x00, 0x00, 0x01];
 const DOWN: Duration = Duration::from_secs(5);
+/// The longest time that a test waits for something that should come at once.
+const LIMIT: Duration = Duration::from_secs(10);
 
 type InMemory = Framed<DuplexStream, MbapCodec>;
 
@@ -221,6 +223,65 @@ async fn a_disconnect_drops_running_requests_and_refuses_for_a_time() {
     assert_eq!(server.stop().await, ShutdownOutcome::Drained);
 }
 
+/// The runtime looks at the main future of the test after every step of a task. So it sees
+/// it if a disconnect returns before the last task has ended.
+#[test]
+fn a_disconnect_returns_after_the_last_task_has_ended() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .event_interval(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let reading = Arc::new(AtomicBool::new(false));
+        let server = start(Stuck {
+            inner: in_memory(),
+            reading: Arc::clone(&reading),
+        })
+        .await;
+        let mut stuck = connect(&server).unwrap();
+        let _idle = connect(&server).unwrap();
+        send(&mut stuck, 1, &[0x04, 0, 0, 0, 1]).await;
+        while !reading.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+
+        server.disconnect_for(DOWN).await;
+
+        assert!(!reading.load(Ordering::SeqCst));
+        assert_eq!(server.metrics().active_requests, 0);
+        assert_eq!(server.metrics().active_connections, 0);
+    });
+}
+
+/// The connection that no task serves yet must not wait for the requests of the others.
+#[tokio::test(start_paused = true)]
+async fn a_stop_ends_a_connection_that_waits_to_be_served_at_once() {
+    let reading = Arc::new(AtomicBool::new(false));
+    let server = start(Stuck {
+        inner: in_memory(),
+        reading: Arc::clone(&reading),
+    })
+    .await;
+    let mut stuck = connect(&server).unwrap();
+    send(&mut stuck, 1, &[0x04, 0, 0, 0, 1]).await;
+    while !reading.load(Ordering::SeqCst) {
+        tokio::task::yield_now().await;
+    }
+
+    let begin = Instant::now();
+    let mut unserved = connect(&server).unwrap();
+    let (outcome, ended) = tokio::join!(server.stop(), async {
+        assert_eq!(receive(&mut unserved).await, None);
+        begin.elapsed()
+    });
+
+    assert_eq!(ended, Duration::ZERO);
+    assert_eq!(outcome, ShutdownOutcome::Forced);
+    assert!(begin.elapsed() >= ServerConfig::default().shutdown_timeout);
+}
+
 /// This one needs real sockets, so it runs on real time.
 #[tokio::test]
 async fn a_disconnect_keeps_the_port_and_closes_new_tcp_connections() {
@@ -251,6 +312,162 @@ async fn a_disconnect_keeps_the_port_and_closes_new_tcp_connections() {
     }
 }
 
+/// The two calls overlap in another way each time, so a fault shows only in some rounds. No
+/// test can hold them at the place that matters, which is inside Tokio.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disconnect_during_a_stop_returns() {
+    for round in 0..3_000 {
+        let server = Arc::new(start(in_memory()).await);
+        let both = Arc::new(tokio::sync::Barrier::new(2));
+        let disconnect = tokio::spawn({
+            let (server, both) = (Arc::clone(&server), Arc::clone(&both));
+            async move {
+                both.wait().await;
+                for _ in 0..round % 60 {
+                    std::hint::spin_loop();
+                }
+                server.disconnect_for(Duration::ZERO).await;
+            }
+        });
+        let stop = tokio::spawn(async move {
+            both.wait().await;
+            server.stop().await
+        });
+        assert_eq!(stop.await.unwrap(), ShutdownOutcome::Drained);
+        tokio::time::timeout(LIMIT, disconnect)
+            .await
+            .unwrap_or_else(|_| panic!("round {round}: the disconnect waits for ever"))
+            .unwrap();
+    }
+}
+
+/// Half of a connection that gives the server another connection when it is dropped, as an
+/// application does that replaces the connections that end.
+struct Replaced {
+    server: Weak<ModbusServer<InMemoryStore>>,
+    dropped: mpsc::Sender<Option<ConnectionRefused>>,
+}
+
+impl TransportSink for Replaced {
+    async fn send(&mut self, _: Frame) -> Result<(), TransportError> {
+        Ok(())
+    }
+}
+
+impl Drop for Replaced {
+    fn drop(&mut self) {
+        let server = self.server.upgrade().unwrap();
+        self.dropped.send(connect(&server).err()).unwrap();
+    }
+}
+
+/// A refused connection is dropped, and that runs code of the application. It can call the
+/// server again.
+#[test]
+fn a_refused_connection_may_call_the_server_when_it_is_dropped() {
+    for (down, reason) in [
+        (false, ConnectionRefused::LimitReached),
+        (true, ConnectionRefused::NotAccepting),
+    ] {
+        // On a thread of its own, because a deadlock would hold up the whole runtime.
+        let (dropped, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let server = Arc::new(start(in_memory()).await);
+                let _connections = [connect(&server).unwrap(), connect(&server).unwrap()];
+                if down {
+                    server.disconnect_for(DOWN).await;
+                }
+                let sink = Replaced {
+                    server: Arc::downgrade(&server),
+                    dropped: dropped.clone(),
+                };
+                let (_, stream) = Framed::new(tokio::io::duplex(1).0, MbapCodec).split::<Frame>();
+                let refused = server.serve_connection(sink, Stream(stream));
+                dropped.send(refused.err()).unwrap();
+            });
+        });
+        for call in ["the drop", "the call itself"] {
+            let refused = seen.recv_timeout(LIMIT);
+            assert_eq!(refused, Ok(Some(reason)), "{call}, down: {down}");
+        }
+    }
+}
+
+/// While the process has no file descriptor left, the server waits longer and longer before
+/// it accepts again. That may not hold up anything else.
+///
+/// The test starts itself again with a low limit on descriptors, because it has to use them
+/// all up.
+#[cfg(unix)]
+#[test]
+fn a_pause_after_a_failed_accept_holds_up_nothing_else() {
+    const NAME: &str = "a_pause_after_a_failed_accept_holds_up_nothing_else";
+    const CHILD: &str = "RUSTY_MODBUS_TEST_FEW_DESCRIPTORS";
+
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new("sh")
+            .args(["-c", r#"ulimit -n 64 && exec "$0" "$@""#])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let text =
+            String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
+        return;
+    }
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let server = start(in_memory()).await;
+        let mut old = connect(&server).unwrap();
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        let mut files = Vec::new();
+        while let Ok(file) = std::fs::File::open("/dev/null") {
+            files.push(file);
+        }
+        let _waiting = socket.connect(server.local_addr()).await.unwrap();
+
+        // The clock stands still while this loop runs, so the pause is not over after it.
+        let begin = Instant::now();
+        while server.metrics().accept_errors == 0 {
+            tokio::task::yield_now().await;
+        }
+        let mut new = connect(&server).unwrap();
+        for client in [&mut old, &mut new] {
+            send(client, 1, READ).await;
+            assert_eq!(receive(client).await.unwrap().0, 1);
+        }
+        server.disconnect_for(Duration::ZERO).await;
+        assert_eq!(receive(&mut old).await, None);
+        assert_eq!(receive(&mut new).await, None);
+        assert_eq!(server.metrics().accept_errors, 1);
+        assert_eq!(begin.elapsed(), Duration::ZERO);
+
+        // The server goes on to accept when the pause is over. macOS has dropped the first
+        // connection by then.
+        drop(files);
+        let _next = TcpStream::connect(server.local_addr()).await.unwrap();
+        while server.metrics().accepted_connections == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(server.metrics().accept_errors, 1);
+        assert!(begin.elapsed() >= Duration::from_millis(10));
+        assert_eq!(server.stop().await, ShutdownOutcome::Drained);
+    });
+}
+
 /// Drops what the server never gives to the data methods, and refuses writes.
 struct WholeRequests(InMemoryStore);
 
@@ -265,6 +482,12 @@ impl AsyncStore for WholeRequests {
         match pdu {
             [0x2B, ..] | [0x03, _, _, 0, 0] => None,
             [0x06, ..] => refuse(pdu, destination, ExceptionCode::ServerDeviceBusy, answer),
+            // The length of the answer is the address of this read.
+            [0x04, high, low, ..] => {
+                let mut reply = serve(&self.0, pdu, destination, identification, answer).await?;
+                reply.len = u16::from_be_bytes([*high, *low]).into();
+                Some(reply)
+            }
             _ => serve(&self.0, pdu, destination, identification, answer).await,
         }
     }
@@ -306,4 +529,27 @@ async fn a_store_can_answer_whole_requests() {
     assert_eq!((transaction_id, &answer[..]), (3, &[0x86, 0x06][..]));
     let (transaction_id, answer) = receive(&mut client).await.unwrap();
     assert_eq!((transaction_id, &answer[..]), (4, &[0x03, 2, 0, 0][..]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_with_a_length_that_does_not_fit_becomes_04() {
+    let server = start(WholeRequests(in_memory())).await;
+    let mut client = connect(&server).unwrap();
+
+    for (transaction_id, pdu, expected) in [
+        (1, &[0x04, 0, 0, 0, 1], 0),
+        (2, &[0x04, 0, 1, 0, 1], 1),
+        (3, &[0x04, 0, 253, 0, 1], 253),
+        (4, &[0x04, 0, 254, 0, 1], 0),
+        (5, &[0x04, 0xFF, 0xFF, 0, 1], 0),
+    ] {
+        send(&mut client, transaction_id, pdu).await;
+        let (answered, answer) = receive(&mut client).await.expect("the connection ended");
+        assert_eq!(answered, transaction_id);
+        if expected == 0 {
+            assert_eq!(answer[..], [0x84, 0x04], "{pdu:?}");
+        } else {
+            assert_eq!((answer.len(), answer[0]), (expected, 0x04), "{pdu:?}");
+        }
+    }
 }

@@ -13,7 +13,7 @@ use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_tcp::config::TcpServerConfig;
 use rusty_modbus_tcp::listener::TcpServerListener;
 use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
-use rusty_modbus_types::{MAX_PDU_SIZE, MbapHeader, UnitId};
+use rusty_modbus_types::{ExceptionCode, MAX_PDU_SIZE, MbapHeader, UnitId};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
@@ -139,46 +139,57 @@ impl<S: AsyncStore + 'static> ModbusServer<S> {
         sink: impl TransportSink + 'static,
         stream: impl TransportStream + 'static,
     ) -> Result<(), ConnectionRefused> {
+        let slot = ConnectionSlot::reserve(&self.active_connections, self.config.max_connections);
+        let has_slot = slot.is_some();
+        let units = Arc::clone(&self.units);
+        let lifecycle = Arc::clone(&self.lifecycle);
+        let command = Command::Serve(Box::pin(async move {
+            let _slot = slot;
+            handle_connection(sink, stream, NO_ADDRESS, units, lifecycle).await;
+        }));
         // The command is sent under the lock of the lifecycle, so a stop or a disconnect
         // that comes later also finds this connection.
-        self.lifecycle
-            .admit_connection(|| {
-                let slot =
-                    ConnectionSlot::reserve(&self.active_connections, self.config.max_connections)
-                        .ok_or(ConnectionRefused::LimitReached)?;
-                let units = Arc::clone(&self.units);
-                let lifecycle = Arc::clone(&self.lifecycle);
-                let connection = Box::pin(async move {
-                    let _slot = slot;
-                    handle_connection(sink, stream, NO_ADDRESS, units, lifecycle).await;
-                });
-                self.commands
-                    .send(Command::Serve(connection))
-                    .map_err(|_| ConnectionRefused::NotAccepting)
-            })
-            .unwrap_or(Err(ConnectionRefused::NotAccepting))
+        let sent = self.lifecycle.admit_connection(|admitted| {
+            if !admitted {
+                return Err((ConnectionRefused::NotAccepting, command));
+            }
+            if !has_slot {
+                return Err((ConnectionRefused::LimitReached, command));
+            }
+            self.commands
+                .send(command)
+                .map_err(|unsent| (ConnectionRefused::NotAccepting, unsent.0))
+        });
+        // This drops a refused `sink` and `stream`, after the lock.
+        sent.map_err(|(refused, _command)| refused)
     }
 
     /// Ends all connections at once, and refuses new ones for `time`.
     ///
-    /// Requests that run are dropped and not answered, as if the device had lost its power.
-    /// When this returns, none of them runs any more. A task ends only when its store
-    /// yields, so a store that does not can delay that.
+    /// Requests that run are dropped and not answered. When this returns, none of them runs
+    /// any more. A task ends only when its store yields, so a store that does not can delay
+    /// that.
+    ///
+    /// Each client sees at once that its connection closes, as when the program in a device
+    /// ends. This is not how a device looks that has lost its power or its cable: that one
+    /// closes nothing, and its clients wait until their own time limits.
     ///
     /// The server keeps its listen socket, so no other process can take the address in the
     /// meantime. The operating system therefore still completes the handshake of a new TCP
     /// connection. The client's connect succeeds, and the server closes the connection
     /// before it reads a request.
     ///
-    /// A second call replaces the time of the first one. On a server that stops, this does
-    /// nothing. The connections end also if the caller does not wait.
+    /// A second call replaces the time of the first one. If the server has begun to stop,
+    /// this does nothing. The connections end also if the caller does not wait.
     pub async fn disconnect_for(&self, time: Duration) {
-        self.lifecycle.refuse_for(time);
         let (ended, all_ended) = oneshot::channel();
-        if self.commands.send(Command::Disconnect(ended)).is_ok() {
-            // An error means that the server stops, which ends them too.
-            let _ = all_ended.await;
-        }
+        // The lifecycle sends the command before a stop can begin. A channel that is just being
+        // closed could otherwise keep it, and then nobody would ever answer.
+        self.lifecycle.refuse_for(time, || {
+            let _ = self.commands.send(Command::Disconnect(ended));
+        });
+        // An error means that the server stops, which ends them too.
+        let _ = all_ended.await;
     }
 
     /// Stop admission and wait for the stable shutdown outcome.
@@ -284,13 +295,16 @@ async fn supervise<S: AsyncStore + 'static>(
                     let _ = ended.send(());
                 }
             },
-            result = listener.accept() => {
+            result = async {
+                backoff.pause().await;
+                listener.accept().await
+            } => {
                 match result {
                     Ok((sink, stream, peer_addr, guard)) => {
                         backoff.reset();
                         // This state read shares the seal lock, so an accepted
                         // socket is either admitted before the seal or dropped.
-                        if lifecycle.admit_connection(|| ()).is_none() {
+                        if !lifecycle.admit_connection(|admitted| admitted) {
                             debug!(peer_addr = %peer_addr, "refused Modbus server connection");
                             drop((sink, stream, guard));
                             continue;
@@ -312,9 +326,8 @@ async fn supervise<S: AsyncStore + 'static>(
                     }
                     Err(error) => {
                         lifecycle.metrics_handle().record_accept_error();
-                        let delay = backoff.failure_delay();
+                        let delay = backoff.failed();
                         warn!(error = %error, ?delay, "Modbus server accept failed");
-                        let _ = backoff_interrupted(delay, &mut shutdown_rx).await;
                     }
                 }
             }
@@ -445,40 +458,40 @@ pub(crate) async fn handle_connection<
     debug!(peer_addr = %peer_addr, "Modbus server connection closed");
 }
 
+/// The pause before the next accept, which gets longer with each error in a row.
+///
+/// It is a part of the accept, so whatever else a supervisor waits for goes on.
 #[derive(Debug)]
 pub(crate) struct AcceptBackoff {
     next: Duration,
+    paused_until: Option<Instant>,
 }
 
 impl AcceptBackoff {
     pub(crate) fn new() -> Self {
         Self {
             next: ACCEPT_BACKOFF_INITIAL,
+            paused_until: None,
         }
     }
 
-    pub(crate) fn failure_delay(&mut self) -> Duration {
+    /// Begins a pause after an error, and returns how long it is.
+    pub(crate) fn failed(&mut self) -> Duration {
         let delay = self.next;
         self.next = self.next.saturating_mul(2).min(ACCEPT_BACKOFF_MAXIMUM);
+        self.paused_until = Some(Instant::now() + delay);
         delay
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.next = ACCEPT_BACKOFF_INITIAL;
+    /// Waits until the pause is over. A call that was dropped can be made again.
+    pub(crate) async fn pause(&self) {
+        if let Some(until) = self.paused_until {
+            tokio::time::sleep_until(until).await;
+        }
     }
-}
 
-pub(crate) async fn backoff_interrupted(
-    delay: Duration,
-    shutdown_rx: &mut watch::Receiver<Option<Instant>>,
-) -> bool {
-    if shutdown_rx.borrow().is_some() {
-        return true;
-    }
-    tokio::select! {
-        biased;
-        changed = shutdown_rx.changed() => changed.is_err() || shutdown_rx.borrow().is_some(),
-        () = tokio::time::sleep(delay) => false,
+    pub(crate) fn reset(&mut self) {
+        *self = Self::new();
     }
 }
 
@@ -496,9 +509,20 @@ async fn respond<S: AsyncStore>(
         return refuse(pdu, destination, units.unserved.exception()?, answer);
     };
     let identification = (&unit.device_id).into();
-    unit.store
+    let reply = unit
+        .store
         .respond(pdu, destination, Some(&identification), answer)
-        .await
+        .await?;
+    if (1..=MAX_PDU_SIZE).contains(&reply.len) {
+        Some(reply)
+    } else {
+        warn!(
+            unit_id = unit_id.0,
+            len = reply.len,
+            "a store gave an answer of a wrong length"
+        );
+        refuse(pdu, destination, ExceptionCode::ServerDeviceFailure, answer)
+    }
 }
 
 fn response_frame(txn_id: u16, unit_id: UnitId, pdu: Bytes) -> Frame {
@@ -562,30 +586,27 @@ mod tests {
         }
     }
 
-    #[test]
-    fn accept_backoff_caps_and_resets() {
+    #[tokio::test(start_paused = true)]
+    async fn accept_backoff_caps_and_resets() {
         let mut backoff = AcceptBackoff::new();
-        let delays: Vec<_> = (0..9).map(|_| backoff.failure_delay()).collect();
-        assert_eq!(
-            delays,
-            [10, 20, 40, 80, 160, 320, 640, 1_000, 1_000].map(Duration::from_millis)
-        );
+        for delay in [10, 20, 40, 80, 160, 320, 640, 1_000, 1_000].map(Duration::from_millis) {
+            assert_eq!(backoff.failed(), delay);
+            let begin = Instant::now();
+            // A pause that is interrupted ends when it would have ended anyway.
+            let _ = tokio::time::timeout(delay / 2, backoff.pause()).await;
+            assert_eq!(begin.elapsed(), delay / 2);
+            backoff.pause().await;
+            assert_eq!(begin.elapsed(), delay);
+            backoff.pause().await;
+            assert_eq!(begin.elapsed(), delay);
+        }
 
+        backoff.failed();
         backoff.reset();
-        assert_eq!(backoff.failure_delay(), ACCEPT_BACKOFF_INITIAL);
-    }
-
-    #[tokio::test]
-    async fn accept_backoff_is_interrupted_by_shutdown() {
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(None);
-        let wait = tokio::spawn(async move {
-            backoff_interrupted(Duration::from_mins(1), &mut shutdown_rx).await
-        });
-        tokio::task::yield_now().await;
-
-        shutdown_tx.send_replace(Some(Instant::now()));
-
-        assert!(wait.await.unwrap());
+        let begin = Instant::now();
+        backoff.pause().await;
+        assert_eq!(begin.elapsed(), Duration::ZERO);
+        assert_eq!(backoff.failed(), ACCEPT_BACKOFF_INITIAL);
     }
 
     #[tokio::test]

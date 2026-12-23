@@ -79,6 +79,18 @@ pub enum StoreError {
         /// Configured table length.
         len: usize,
     },
+    /// A setup helper addressed a range that goes past the end of the configured table.
+    #[error("{count} {table} from address {address} on go past configured table size {len}")]
+    RangeOutOfRange {
+        /// Table name.
+        table: &'static str,
+        /// The first Modbus address of the range.
+        address: u16,
+        /// The number of addresses.
+        count: usize,
+        /// Configured table length.
+        len: usize,
+    },
     /// A setup helper used file number 0, which is outside the Modbus range.
     #[error("file number {file_number} is outside Modbus file range ({minimum}..=65535)")]
     FileNumberOutOfRange {
@@ -170,6 +182,9 @@ impl InMemoryStore {
 
     /// Direct write to an input register (for application-level updates).
     ///
+    /// Use [`Self::set_input_registers`] for a value of several registers. With one call for
+    /// each of them, a request can come in between and read half of the new value.
+    ///
     /// # Errors
     ///
     /// Returns [`StoreError::AddressOutOfRange`] if `address` is outside the
@@ -179,6 +194,19 @@ impl InMemoryStore {
         let index = check_setup_address("input_registers", address, regs.len())?;
         regs[index] = value;
         Ok(())
+    }
+
+    /// Direct write to the input registers from `address` on, in one step.
+    ///
+    /// A request sees either all of the new values or none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::RangeOutOfRange`] if the range does not fit in the configured
+    /// input-register table. Nothing changes then.
+    pub fn set_input_registers(&self, address: u16, values: &[u16]) -> Result<(), StoreError> {
+        let mut regs = self.input_registers.write();
+        set_range("input_registers", &mut regs, address, values)
     }
 
     /// Direct write to a discrete input (for application-level updates).
@@ -196,6 +224,9 @@ impl InMemoryStore {
 
     /// Direct write to a holding register (for test setup).
     ///
+    /// Use [`Self::set_holding_registers`] for a value of several registers. With one call
+    /// for each of them, a request can come in between and read half of the new value.
+    ///
     /// # Errors
     ///
     /// Returns [`StoreError::AddressOutOfRange`] if `address` is outside the
@@ -205,6 +236,19 @@ impl InMemoryStore {
         let index = check_setup_address("holding_registers", address, regs.len())?;
         regs[index] = value;
         Ok(())
+    }
+
+    /// Direct write to the holding registers from `address` on, in one step.
+    ///
+    /// A request sees either all of the new values or none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::RangeOutOfRange`] if the range does not fit in the configured
+    /// holding-register table. Nothing changes then.
+    pub fn set_holding_registers(&self, address: u16, values: &[u16]) -> Result<(), StoreError> {
+        let mut regs = self.holding_registers.write();
+        set_range("holding_registers", &mut regs, address, values)
     }
 
     /// Direct write to a coil (for test setup).
@@ -314,6 +358,26 @@ fn check_setup_address(table: &'static str, address: u16, len: usize) -> Result<
         });
     }
     Ok(index)
+}
+
+fn set_range(
+    name: &'static str,
+    table: &mut [u16],
+    address: u16,
+    values: &[u16],
+) -> Result<(), StoreError> {
+    let start = usize::from(address);
+    let len = table.len();
+    table
+        .get_mut(start..start + values.len())
+        .ok_or(StoreError::RangeOutOfRange {
+            table: name,
+            address,
+            count: values.len(),
+            len,
+        })?
+        .copy_from_slice(values);
+    Ok(())
 }
 
 fn check_setup_file_record(file_number: u16, record_number: u16) -> Result<(), StoreError> {
