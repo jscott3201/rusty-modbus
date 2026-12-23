@@ -35,7 +35,8 @@ impl TlsTransport {
     ///
     /// # Errors
     ///
-    /// Returns [`TlsError`] on handshake failure, certificate issues, or I/O errors.
+    /// Returns [`TlsError::Timeout`] after `config.connect_timeout`, or another [`TlsError`] on
+    /// handshake failure, certificate issues, or I/O errors.
     pub async fn connect(
         addr: SocketAddr,
         config: &TlsClientConfig,
@@ -55,7 +56,8 @@ impl TlsTransport {
     ///
     /// # Errors
     ///
-    /// Returns [`TlsError`] on handshake failure, certificate issues, or I/O errors.
+    /// Returns [`TlsError::Timeout`] after `config.connect_timeout`, or another [`TlsError`] on
+    /// handshake failure, certificate issues, or I/O errors.
     #[tracing::instrument(level = "debug", skip(config), fields(addr = %addr, server_name = ?config.server_name))]
     pub async fn connect_stream(
         addr: SocketAddr,
@@ -65,14 +67,6 @@ impl TlsTransport {
         let rustls_config = tls_config::build_client_config(config)?;
         let connector = TlsConnector::from(Arc::new(rustls_config));
 
-        debug!(connect_timeout = ?config.connect_timeout, "connecting TLS TCP socket");
-        let tcp_stream = timeout(config.connect_timeout, TcpStream::connect(addr))
-            .await
-            .map_err(|_| TlsError::Timeout)?
-            .map_err(TlsError::Io)?;
-
-        tcp_stream.set_nodelay(true)?;
-
         // Verify the server certificate against the configured hostname (SNI +
         // DNS-SAN check) when set, otherwise against the connection IP address.
         let server_name = match &config.server_name {
@@ -80,11 +74,17 @@ impl TlsTransport {
                 .map_err(|_| TlsError::Certificate(format!("invalid server name: {name}")))?,
             None => ServerName::IpAddress(addr.ip().into()),
         };
-        debug!("starting TLS handshake");
-        let tls_stream = connector
-            .connect(server_name, tcp_stream)
+        let connect = async {
+            debug!(connect_timeout = ?config.connect_timeout, "connecting TLS TCP socket");
+            let tcp_stream = TcpStream::connect(addr).await?;
+            tcp_stream.set_nodelay(true)?;
+            debug!("starting TLS handshake");
+            let tls_stream = connector.connect(server_name, tcp_stream).await;
+            tls_stream.map_err(|e| TlsError::Handshake(e.to_string()))
+        };
+        let tls_stream = timeout(config.connect_timeout, connect)
             .await
-            .map_err(|e| TlsError::Handshake(e.to_string()))?;
+            .map_err(|_| TlsError::Timeout)??;
         debug!("TLS client handshake complete");
         Ok(Box::new(ClientStream(tls_stream)))
     }

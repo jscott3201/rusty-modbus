@@ -90,6 +90,15 @@ async fn clients_of_four_kinds_of_connection_fit_into_one_list() {
     }
 }
 
+/// Answers the first request of a client, which reads one register, with 9.
+async fn answer_a_read(sink: &mut impl TransportSink, device: &mut impl TransportStream) {
+    assert_eq!(device.recv().await.unwrap().pdu[..], [0x03, 0, 0, 0, 1]);
+    let pdu = Bytes::from_static(&[0x03, 2, 0, 9]);
+    // The first request of a client has number 1.
+    let header = FrameHeader::Mbap(MbapHeader::new(1, 1, 4));
+    sink.send(Frame { header, pdu }).await.unwrap();
+}
+
 /// The operating system would otherwise go on sending a write that has failed.
 #[tokio::test]
 async fn a_tls_connection_is_reset_only_while_a_write_has_no_answer() {
@@ -105,13 +114,7 @@ async fn a_tls_connection_is_reset_only_while_a_write_has_no_answer() {
 
         // With this answer, the client has also read what TLS sends after the handshake. An
         // operating system resets a connection that is closed with unread bytes.
-        let answer = async {
-            assert_eq!(device.recv().await.unwrap().pdu[..], [0x03, 0, 0, 0, 1]);
-            let pdu = Bytes::from_static(&[0x03, 2, 0, 9]);
-            // The first request of a client has number 1.
-            let header = FrameHeader::Mbap(MbapHeader::new(1, 1, 4));
-            sink.send(Frame { header, pdu }).await.unwrap();
-        };
+        let answer = answer_a_read(&mut sink, &mut device);
         let (values, ()) = tokio::join!(client.read_holding_registers(UnitId(1), 0, 1), answer);
         assert_eq!(values.unwrap(), [9]);
         if has_write {
@@ -126,4 +129,24 @@ async fn a_tls_connection_is_reset_only_while_a_write_has_no_answer() {
             if error.kind() == std::io::ErrorKind::ConnectionReset);
         assert_eq!(was_reset, has_write, "{end:?}");
     }
+}
+
+/// RFC 8446, section 6.1: each side says that it sends nothing more, before it closes.
+#[tokio::test]
+async fn a_tls_server_sees_that_the_client_has_ended_in_order() {
+    let (_files, config, tls_client) = tls::fixture();
+    let listener = TlsServerListener::bind(config.listen_addr, &config.tls)
+        .await
+        .unwrap();
+    let stream = TlsTransport::connect_stream(listener.local_addr().unwrap(), &tls_client);
+    let (stream, device) = tokio::join!(stream, listener.accept());
+    let (mut sink, mut device, ..) = device.unwrap();
+    let client = ModbusClient::from_stream(stream.unwrap(), ClientConfig::default());
+    let answer = answer_a_read(&mut sink, &mut device);
+    let (values, ()) = tokio::join!(client.read_holding_registers(UnitId(1), 0, 1), answer);
+    assert_eq!(values.unwrap(), [9]);
+
+    client.shutdown().await;
+    let end = device.recv().await.unwrap_err();
+    assert!(matches!(end, TransportError::Disconnected), "{end:?}");
 }

@@ -271,6 +271,9 @@ impl ModbusClient {
     /// [`ClientError::ShuttingDown`]. The others have [`ClientConfig::shutdown_timeout`] from
     /// the first call, and end with [`ClientError::ShuttingDown`] after that.
     ///
+    /// The stream ends in order, which over TLS sends `close_notify`. It does not if a write has
+    /// no answer, because the write could still leave with that.
+    ///
     /// When this returns, the task of the client has ended. If the future is dropped, the
     /// shutdown goes on and still closes the connection, and another call waits for it.
     pub async fn shutdown(&self) {
@@ -280,9 +283,9 @@ impl ModbusClient {
     /// Like [`shutdown`](Self::shutdown), but returns the connection if it can be used again.
     ///
     /// That is the case if [`session_reuse_verdict`](Self::session_reuse_verdict) is
-    /// [`SessionReuseVerdict::ReuseEligible`], if the client had not ended before this call, if
-    /// no other call has taken the connection, and if it is a `T`. If the future is dropped,
-    /// the connection closes.
+    /// [`SessionReuseVerdict::ReuseEligible`], if an earlier [`shutdown`](Self::shutdown) has not
+    /// closed the connection or begun to end it, if no other call has taken it, and if it is a
+    /// `T`. If the future is dropped, the connection closes, over TLS without `close_notify`.
     pub async fn shutdown_and_take<T: 'static>(&self) -> Option<T> {
         let taker = self.owner.host.taker();
         self.end().await;

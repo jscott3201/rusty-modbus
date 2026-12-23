@@ -5,6 +5,8 @@ mod support;
 use std::future::{Future, poll_fn};
 use std::io;
 use std::pin::{Pin, pin};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -25,7 +27,7 @@ use tokio::io::{
     AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, duplex,
 };
 use tokio::task::{JoinHandle, coop, yield_now};
-use tokio::time::{Instant, advance, sleep, timeout};
+use tokio::time::{Instant, Sleep, advance, sleep, timeout};
 
 const TIMEOUT: Duration = Duration::from_secs(1);
 const READ: &[u8] = &[0x03, 0, 0, 0, 1];
@@ -619,8 +621,8 @@ impl AsyncWrite for Holding {
         Poll::Ready(Ok(()))
     }
 
-    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        panic!("the client drops a connection, and does not shut it down")
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 
@@ -1455,4 +1457,128 @@ async fn a_client_lives_as_long_as_one_of_its_handles() {
     drop(other);
     sleep(ms(1)).await;
     assert!(is_dropped(&controls));
+}
+
+/// A stream that notes whether its end was asked for. It ends at once, or after a time.
+struct Ending {
+    stream: DuplexStream,
+    asked: Arc<AtomicUsize>,
+    delay: Option<Pin<Box<Sleep>>>,
+}
+
+impl AsyncRead for Ending {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for Ending {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        match &mut self.delay {
+            Some(delay) => delay.as_mut().poll(cx).map(Ok),
+            None => Poll::Ready(Ok(())),
+        }
+    }
+}
+
+const NEVER: Duration = Duration::from_secs(3_600);
+
+fn ending_stream(delay: Option<Duration>) -> (Ending, DuplexStream, Arc<AtomicUsize>) {
+    let (stream, peer) = duplex(1_024);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let stream = Ending {
+        stream,
+        asked: Arc::clone(&asked),
+        delay: delay.map(|delay| Box::pin(sleep(delay))),
+    };
+    (stream, peer, asked)
+}
+
+fn ending(delay: Option<Duration>) -> (ModbusClient, DuplexStream, Arc<AtomicUsize>) {
+    let (stream, peer, asked) = ending_stream(delay);
+    (ModbusClient::from_stream(stream, no_retries()), peer, asked)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_ends_the_stream_in_order_unless_a_write_has_no_answer() {
+    for (request, count) in [(None, 1), (Some(READ), 1), (Some(WRITE), 0)] {
+        let (client, _peer, asked) = ending(None);
+        if let Some(request) = request {
+            let result = client.request(UnitId(1), request).await;
+            assert!(matches!(result, Err(ClientError::Timeout)), "{result:?}");
+        }
+        client.shutdown().await;
+        assert_eq!(asked.load(Ordering::Relaxed), count, "{request:?}");
+    }
+
+    let (client, _peer, asked) = ending(None);
+    assert!(client.shutdown_and_take::<Ending>().await.is_some());
+    assert_eq!(asked.load(Ordering::Relaxed), 0, "it goes on elsewhere");
+
+    let (client, _peer, asked) = ending(None);
+    client.abort();
+    client.shutdown().await;
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+
+    let (port, _peer, asked) = ending_stream(None);
+    let client = ModbusClient::from_serial_port(port, &slow_line(), no_retries());
+    client.shutdown().await;
+    assert_eq!(asked.load(Ordering::Relaxed), 0, "a serial line has no end");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_returns_as_soon_as_the_stream_has_ended() {
+    let delay = no_retries().shutdown_timeout / 4;
+    let (client, _peer, asked) = ending(Some(delay));
+    let start = Instant::now();
+    client.shutdown().await;
+    assert_eq!(start.elapsed(), delay);
+    assert_ne!(asked.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_does_not_end_costs_only_the_shutdown_timeout() {
+    let limit = no_retries().shutdown_timeout;
+    let (client, mut peer, _asked) = ending(Some(NEVER));
+    let start = Instant::now();
+    client.shutdown().await;
+    assert_eq!(start.elapsed(), limit);
+    assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0, "it is closed");
+
+    // `abort` does not wait for it.
+    let (client, mut peer, asked) = ending(Some(NEVER));
+    let start = Instant::now();
+    let shutdown = client.clone();
+    let shutdown = tokio::spawn(async move { shutdown.shutdown().await });
+    sleep(limit / 2).await;
+    assert_ne!(asked.load(Ordering::Relaxed), 0);
+    client.abort();
+    shutdown.await.unwrap();
+    assert_eq!(start.elapsed(), limit / 2);
+    assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0, "it is closed");
+
+    // The peer was told that nothing more comes, so nobody can go on with it.
+    let (client, _peer, asked) = ending(Some(NEVER));
+    let shutdown = client.clone();
+    tokio::spawn(async move { shutdown.shutdown().await });
+    sleep(ms(1)).await;
+    assert_ne!(asked.load(Ordering::Relaxed), 0);
+    assert!(client.shutdown_and_take::<Ending>().await.is_none());
 }
