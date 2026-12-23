@@ -39,7 +39,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   any other unit gets: no answer, exception 0A or exception 0B.
 - `rusty_modbus_server::Locked` makes a store for the server of a synchronous
   `rusty_modbus_core::server::Store`. Requests then run one at a time.
-- `rusty_modbus_server::serve` runs one request, for a host with a transport of its own.
+- `rusty_modbus_server::serve` runs one request on a store. `AsyncStore::respond` calls it,
+  and the server calls that for each request, also for those that never reach the other
+  methods. A store that has its own can delay or leave out an answer. A host with a transport
+  of its own calls `respond` too.
+- `ModbusServer::serve_connection` serves a connection that did not come from the listener,
+  such as one in memory.
+- `ModbusServer::disconnect_for` ends all connections at once, without a drain, and refuses
+  new ones for a time. The server keeps its port.
 - `InMemoryStore::holding_register` and `InMemoryStore::coil` read one value.
 - `rusty_modbus_core::rtu::encode_in_place` finishes an RTU frame around a PDU that is
   already in it.

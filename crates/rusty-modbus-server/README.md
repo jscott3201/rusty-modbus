@@ -58,6 +58,18 @@ A Rust store can also answer function codes that the specification does not defi
 writes the data of the answer. This is not in the Python bindings, the CLI or the
 simulator. A store is trusted code in the same process. A panic in it ends the connection.
 
+`AsyncStore::respond` runs a whole request. The server calls it for each one, also for those
+that the checks refuse and for Read Device Identification, which reach no other method. By
+default it calls `serve`. A store that has its own can hold an answer back, send nothing, or
+answer with an exception.
+
+`ModbusServer::serve_connection` serves a connection that did not come from the listener,
+such as one in memory, on a `TransportSink` and a `TransportStream`. It counts against
+`max_connections`, and ends like the others. `ModbusServer::disconnect_for` ends all
+connections at once, without a drain, and refuses new ones for a time. The listen socket
+stays open, so no other process can take the address. A client can therefore still connect
+in that time, and the server closes the connection at once.
+
 `ModbusServer::stop` seals listener and request admission, drops the listener,
 and lets admitted requests finish until `ServerConfig::shutdown_timeout`. It
 returns `ShutdownOutcome::Drained` when all connection tasks finish or

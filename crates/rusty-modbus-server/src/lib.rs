@@ -7,7 +7,8 @@
 //! - [`Units`] has the units behind the address, each with its store and identification.
 //! - [`InMemoryStore`] keeps the data in memory.
 //! - [`Locked`] makes an [`AsyncStore`] of a [`Store`], which is the synchronous one.
-//! - [`serve`] runs a single request, for a host with a transport of its own.
+//! - [`serve`] runs a single request on a store. [`AsyncStore::respond`] calls it, and a host
+//!   with a transport of its own calls that.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::all, clippy::pedantic)]
@@ -25,7 +26,7 @@ pub mod tls;
 mod units;
 
 pub use config::{DeviceIdentification, ServerConfig};
-pub use error::{ServerConfigError, ServerError};
+pub use error::{ConnectionRefused, ServerConfigError, ServerError};
 pub use lifecycle::{ServerMetrics, ShutdownOutcome};
 pub use rusty_modbus_core::server::{
     Access, BitTable, Bits, BitsMut, CommEventCounter, CommEventLog, Destination, Done,

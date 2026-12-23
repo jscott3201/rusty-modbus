@@ -434,7 +434,11 @@ unit id, the function code and the data after it, and writes up to 252 bytes of 
 server puts the function code in front. The Python bindings, CLI and simulator do not have
 this method.
 
-`serve` runs one request on an `AsyncStore`, for a host with a transport of its own.
+`respond` runs a whole request and by default calls `serve`, which checks it, calls the
+methods above and writes the answer. The server calls `respond` for each request, also for
+those that the checks refuse and for Read Device Identification. A store that has its own can
+hold an answer back, send nothing, or answer with an exception through
+`rusty_modbus_core::server::refuse`. A host with a transport of its own calls it too.
 
 ### Units
 
@@ -474,6 +478,21 @@ The client in this workspace still sends a write to unit 0 as a broadcast, and d
 expect the answer. The write returns and the connection still works, but the answer makes it
 unfit for reuse, so a pool closes it when it comes back. Use unit id 255 to talk to the
 device itself.
+
+### Connections
+
+`serve_connection` serves a connection that did not come from the listener, such as one in
+memory. It takes the two halves of a transport, which carry Modbus/TCP frames:
+
+- The connection counts against `max_connections` and in `active_connections`. If the limit
+  is reached, or the server takes no connections, the call returns a `ConnectionRefused`.
+- `stop`, `disconnect_for` and dropping the server end it like the others.
+- IP access control does not apply to it. It has only the time limits of its own halves.
+
+`disconnect_for(time)` ends all connections at once and refuses new ones for that time.
+Requests that run are dropped and not answered. The listen socket stays open, so no other
+process can take the address. The operating system still completes the handshake of a new
+TCP connection, so a client's connect succeeds, and the server then closes the connection.
 
 ### Limits and shutdown
 

@@ -1,7 +1,10 @@
 //! `ModbusServer` TCP admission and sequential request execution.
 
+use std::fmt::Display;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -11,15 +14,14 @@ use rusty_modbus_tcp::config::TcpServerConfig;
 use rusty_modbus_tcp::listener::TcpServerListener;
 use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
 use rusty_modbus_types::{MAX_PDU_SIZE, MbapHeader, UnitId};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 use tracing::{debug, info, trace, warn};
 
 use crate::config::ServerConfig;
-use crate::error::{ServerConfigError, ServerError};
+use crate::error::{ConnectionRefused, ServerConfigError, ServerError};
 use crate::lifecycle::{ServerLifecycle, ServerMetrics, ShutdownOutcome};
-use crate::serve::serve;
 use crate::store::AsyncStore;
 use crate::units::Units;
 
@@ -27,6 +29,8 @@ const ACCEPT_BACKOFF_INITIAL: Duration = Duration::from_millis(10);
 const ACCEPT_BACKOFF_MAXIMUM: Duration = Duration::from_secs(1);
 /// The longest time that a connection reads and drops requests when the server stops.
 const DISCARD_LIMIT: Duration = Duration::from_millis(10);
+/// What the log has in place of an address for a connection without one.
+const NO_ADDRESS: &str = "none";
 
 /// A Modbus server on TCP, for one or more units.
 ///
@@ -42,6 +46,16 @@ pub struct ModbusServer<S: AsyncStore> {
     units: Arc<Units<S>>,
     local_addr: SocketAddr,
     lifecycle: Arc<ServerLifecycle>,
+    commands: mpsc::UnboundedSender<Command>,
+    active_connections: Arc<AtomicUsize>,
+}
+
+/// What the supervisor is asked to do. It owns the tasks of the connections.
+enum Command {
+    /// Run a connection that did not come from the listener.
+    Serve(Pin<Box<dyn Future<Output = ()> + Send>>),
+    /// End all connections, and then say so.
+    Disconnect(oneshot::Sender<()>),
 }
 
 impl<S: AsyncStore + 'static> ModbusServer<S> {
@@ -85,11 +99,14 @@ impl<S: AsyncStore + 'static> ModbusServer<S> {
         info!(addr = %local_addr, "Modbus server listening");
 
         let lifecycle = ServerLifecycle::new(listener.metrics());
+        let active_connections = listener.connection_counter();
+        let (commands, received) = mpsc::unbounded_channel();
         let supervisor = tokio::spawn(supervise(
             listener,
             Arc::clone(&units),
             Arc::clone(&lifecycle),
             lifecycle.shutdown_receiver(),
+            received,
         ));
         lifecycle.install_supervisor(supervisor);
 
@@ -98,7 +115,70 @@ impl<S: AsyncStore + 'static> ModbusServer<S> {
             units,
             local_addr,
             lifecycle,
+            commands,
+            active_connections,
         })
+    }
+
+    /// Serves a connection that did not come from the listener, such as one in memory.
+    ///
+    /// It is one of the server's connections: it counts against
+    /// [`ServerConfig::max_connections`] and in [`ServerMetrics::active_connections`], and
+    /// [`Self::stop`], [`Self::disconnect_for`] and dropping the server end it as they end
+    /// the others. IP access control does not apply to it, and it has only the time limits
+    /// of its own `sink` and `stream`.
+    ///
+    /// The frames have to be those of Modbus/TCP. An answer has the transaction identifier
+    /// of its request.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the server does not take the connection, which is closed then.
+    pub fn serve_connection(
+        &self,
+        sink: impl TransportSink + 'static,
+        stream: impl TransportStream + 'static,
+    ) -> Result<(), ConnectionRefused> {
+        // The command is sent under the lock of the lifecycle, so a stop or a disconnect
+        // that comes later also finds this connection.
+        self.lifecycle
+            .admit_connection(|| {
+                let slot =
+                    ConnectionSlot::reserve(&self.active_connections, self.config.max_connections)
+                        .ok_or(ConnectionRefused::LimitReached)?;
+                let units = Arc::clone(&self.units);
+                let lifecycle = Arc::clone(&self.lifecycle);
+                let connection = Box::pin(async move {
+                    let _slot = slot;
+                    handle_connection(sink, stream, NO_ADDRESS, units, lifecycle).await;
+                });
+                self.commands
+                    .send(Command::Serve(connection))
+                    .map_err(|_| ConnectionRefused::NotAccepting)
+            })
+            .unwrap_or(Err(ConnectionRefused::NotAccepting))
+    }
+
+    /// Ends all connections at once, and refuses new ones for `time`.
+    ///
+    /// Requests that run are dropped and not answered, as if the device had lost its power.
+    /// When this returns, none of them runs any more. A task ends only when its store
+    /// yields, so a store that does not can delay that.
+    ///
+    /// The server keeps its listen socket, so no other process can take the address in the
+    /// meantime. The operating system therefore still completes the handshake of a new TCP
+    /// connection. The client's connect succeeds, and the server closes the connection
+    /// before it reads a request.
+    ///
+    /// A second call replaces the time of the first one. On a server that stops, this does
+    /// nothing. The connections end also if the caller does not wait.
+    pub async fn disconnect_for(&self, time: Duration) {
+        self.lifecycle.refuse_for(time);
+        let (ended, all_ended) = oneshot::channel();
+        if self.commands.send(Command::Disconnect(ended)).is_ok() {
+            // An error means that the server stops, which ends them too.
+            let _ = all_ended.await;
+        }
     }
 
     /// Stop admission and wait for the stable shutdown outcome.
@@ -147,11 +227,32 @@ impl<S: AsyncStore> std::fmt::Debug for ModbusServer<S> {
     }
 }
 
+/// Counts a connection that did not come from the listener, until it is dropped.
+struct ConnectionSlot(Arc<AtomicUsize>);
+
+impl ConnectionSlot {
+    fn reserve(active: &Arc<AtomicUsize>, maximum: usize) -> Option<Self> {
+        active
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
+                (active < maximum).then_some(active + 1)
+            })
+            .ok()?;
+        Some(Self(Arc::clone(active)))
+    }
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 async fn supervise<S: AsyncStore + 'static>(
     listener: TcpServerListener,
     units: Arc<Units<S>>,
     lifecycle: Arc<ServerLifecycle>,
     mut shutdown_rx: watch::Receiver<Option<Instant>>,
+    mut commands: mpsc::UnboundedReceiver<Command>,
 ) -> ShutdownOutcome {
     let mut connections = JoinSet::new();
     let mut backoff = AcceptBackoff::new();
@@ -173,13 +274,24 @@ async fn supervise<S: AsyncStore + 'static>(
                     report_connection_result(result);
                 }
             }
+            Some(command) = commands.recv() => match command {
+                Command::Serve(connection) => {
+                    connections.spawn(connection);
+                }
+                Command::Disconnect(ended) => {
+                    debug!(connections = connections.len(), "ending all connections");
+                    abort_connections(&mut connections).await;
+                    let _ = ended.send(());
+                }
+            },
             result = listener.accept() => {
                 match result {
                     Ok((sink, stream, peer_addr, guard)) => {
                         backoff.reset();
                         // This state read shares the seal lock, so an accepted
                         // socket is either admitted before the seal or dropped.
-                        if lifecycle.shutdown_deadline().is_some() {
+                        if lifecycle.admit_connection(|| ()).is_none() {
+                            debug!(peer_addr = %peer_addr, "refused Modbus server connection");
                             drop((sink, stream, guard));
                             continue;
                         }
@@ -209,8 +321,9 @@ async fn supervise<S: AsyncStore + 'static>(
         }
     };
 
-    // Closing the listen socket precedes every connection-drain wait.
-    drop(listener);
+    // Closing the listen socket precedes every connection-drain wait. The commands go with
+    // it, and with them the connections that no task has started to serve.
+    drop((listener, commands));
     drain_connections(&mut connections, deadline).await
 }
 
@@ -223,10 +336,7 @@ pub(crate) async fn drain_connections(
             biased;
             () = tokio::time::sleep_until(deadline) => {
                 warn!(remaining = connections.len(), "Modbus server shutdown deadline elapsed");
-                connections.abort_all();
-                while let Some(result) = connections.join_next().await {
-                    report_connection_result(result);
-                }
+                abort_connections(connections).await;
                 return ShutdownOutcome::Forced;
             }
             joined = connections.join_next() => {
@@ -237,6 +347,14 @@ pub(crate) async fn drain_connections(
         }
     }
     ShutdownOutcome::Drained
+}
+
+/// Aborts all connections, and waits until their tasks have ended.
+async fn abort_connections(connections: &mut JoinSet<()>) {
+    connections.abort_all();
+    while let Some(result) = connections.join_next().await {
+        report_connection_result(result);
+    }
 }
 
 pub(crate) fn report_connection_result(result: Result<(), JoinError>) {
@@ -254,7 +372,7 @@ pub(crate) async fn handle_connection<
 >(
     mut sink: T,
     mut stream: R,
-    peer_addr: SocketAddr,
+    peer_addr: impl Display + Send + Sync,
     units: Arc<Units<S>>,
     lifecycle: Arc<ServerLifecycle>,
 ) {
@@ -378,14 +496,9 @@ async fn respond<S: AsyncStore>(
         return refuse(pdu, destination, units.unserved.exception()?, answer);
     };
     let identification = (&unit.device_id).into();
-    serve(
-        unit.store.as_ref(),
-        pdu,
-        destination,
-        Some(&identification),
-        answer,
-    )
-    .await
+    unit.store
+        .respond(pdu, destination, Some(&identification), answer)
+        .await
 }
 
 fn response_frame(txn_id: u16, unit_id: UnitId, pdu: Bytes) -> Frame {

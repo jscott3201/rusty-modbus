@@ -54,7 +54,8 @@ impl fmt::Display for ShutdownOutcome {
 /// snapshot is being collected.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ServerMetrics {
-    /// Connections currently holding a TCP listener admission reservation.
+    /// Connections that count against the limit: those that the TCP listener admitted, and
+    /// those of [`ModbusServer::serve_connection`](crate::ModbusServer::serve_connection).
     pub active_connections: usize,
     /// Requests currently executing a handler or sending its response.
     pub active_requests: usize,
@@ -125,6 +126,8 @@ struct State {
     deadline: Option<Instant>,
     outcome: Option<ShutdownOutcome>,
     coordinator_started: bool,
+    /// New connections are refused until then.
+    refuse_until: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -152,6 +155,7 @@ impl ServerLifecycle {
                 deadline: None,
                 outcome: None,
                 coordinator_started: false,
+                refuse_until: None,
             }),
             shutdown_tx,
             completion_tx,
@@ -186,6 +190,21 @@ impl ServerLifecycle {
     pub(crate) fn admit_request(&self) -> Option<RequestGuard> {
         let state = self.state.lock();
         (state.phase == Phase::Running).then(|| self.metrics.begin_request())
+    }
+
+    /// Runs `admit` if the server takes a connection now. A stop and [`Self::refuse_for`]
+    /// wait until it has returned.
+    pub(crate) fn admit_connection<T>(&self, admit: impl FnOnce() -> T) -> Option<T> {
+        let state = self.state.lock();
+        let refuses = state
+            .refuse_until
+            .is_some_and(|until| Instant::now() < until);
+        (state.phase == Phase::Running && !refuses).then(admit)
+    }
+
+    /// Refuses new connections from now on for `time`, in place of what was set before.
+    pub(crate) fn refuse_for(&self, time: Duration) {
+        self.state.lock().refuse_until = Some(saturating_instant_add(Instant::now(), time));
     }
 
     pub(crate) async fn shutdown(self: &Arc<Self>, timeout: Duration) -> ShutdownOutcome {

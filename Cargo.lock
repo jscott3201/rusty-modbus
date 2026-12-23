@@ -1970,6 +1970,7 @@ name = "rusty-modbus-server"
 version = "0.2.0"
 dependencies = [
  "bytes",
+ "futures-util",
  "parking_lot 0.13.0",
  "rcgen",
  "rustls",
@@ -1983,6 +1984,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tracing",
 ]
 
