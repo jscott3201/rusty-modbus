@@ -64,17 +64,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   already in it.
 - `rusty_modbus_core::client` decides when a request is sent, which answer belongs to it,
   when it has failed and whether it is sent again, for Modbus/TCP, serial lines and RTU over
-  TCP. It does no I/O, and its memory is fixed. `ModbusClient` does not use it yet.
+  TCP. It does no I/O, and its memory is fixed. `ModbusClient` runs on it.
 - `RtuConfig::with_quiet_time` sets how long a serial line must be silent after a fault
   before the next request, 200 ms by default. `RtuConfig::with_turnaround_time` sets how
   long the next request waits after a request that gets no answer, 100 ms by default.
 - `rusty_modbus_core::rtu::Timing` also computes t1.5 and t3.5 for characters of 10
   bits, such as 8N1.
-- `SerialSink::send_with_answer_length` and `RtuTcpSink::send_with_answer_length` send a
-  request and state the length of its answer with a `LengthRule`. Custom functions, and
-  FC 0x2B types other than 0x0E, need this.
-- `SerialTransport::from_stream` runs a serial client on a byte stream that is already
-  open, such as a pipe in a test.
+- `ModbusClient::request` sends a request PDU of your own and returns the PDU of the answer,
+  for custom functions and for programs that pass requests on.
+- `RequestOptions` has settings for single requests: the time for the answer, whether the
+  request may be sent again, the length of the answer to a custom function on RTU, and
+  whether to accept unused bits that are set. `ModbusClient::with` returns a handle to the
+  same connection whose requests have them.
+- `ClientError::sending_began` tells whether sending a request that failed had begun. If it had,
+  the result of a write is unknown.
+- New settings of `ClientConfig`: `turn_timeout` and `send_timeout` for the time limits before
+  the answer, `pause` between two requests, `strict` to close a Modbus/TCP connection after a
+  lost or wrong answer, and `unit_zero` to use unit 0 as the device itself.
+- `ModbusClient` is `Clone`. A clone uses the same connection.
+- `TlsTransport::connect_stream` and `TcpTransport::connect_stream` return a plain stream, and
+  `TcpTransport::split` and `unsplit` turn one into two halves and back.
+- `ModbusClient::from_serial_port` runs a serial client on any byte stream, such as a pipe in a
+  test.
 - `rusty_modbus_frame::rtu::decode_response` takes one response off a buffer, with the
   pending request.
 - `TransportSink::close` tells the peer that nothing more comes. `TcpSink` ends the stream,
@@ -83,6 +94,64 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking:** `ModbusClient` is one type for Modbus/TCP, TLS, serial lines and RTU over TCP,
+  without a type parameter. It runs on `rusty_modbus_core::client`. To change your code:
+
+  | Up to 0.2 | Now |
+  |---|---|
+  | `ModbusClient<S>`, `Arc<ModbusClient>` | `ModbusClient`, which is a handle |
+  | `TlsTransport::connect` and `ModbusClient::from_transport` | `TlsTransport::connect_stream` and `ModbusClient::from_stream` |
+  | `SerialTransport::open` and `ModbusClient::from_rtu_transport` | `SerialTransport::open` and `ModbusClient::from_serial_port` |
+  | `RtuOverTcpTransport::connect` and `ModbusClient::from_rtu_transport` | `ModbusClient::connect_rtu_over_tcp`, or `from_rtu_stream` |
+  | a sink and a stream of your own | a stream that is `AsyncRead` and `AsyncWrite` |
+
+  The two halves of the RTU transports are gone, with `SerialSink`, `SerialRecvStream`,
+  `RtuTcpSink`, `RtuTcpRecvStream` and `RtuOverTcpTransport`. `rusty-modbus-rtu` has the
+  settings of a line and opens ports, and `RtuOverTcpCodec` is only in `rusty-modbus-frame`. In
+  the facade, `rtu` now also turns on the client.
+- **Breaking:** the errors of `ModbusClient` have new names, and `ClientError` is
+  `#[non_exhaustive]`:
+
+  | Up to 0.2 | Now |
+  |---|---|
+  | `Transport`, from `connect` | `Connect` |
+  | `Transport`, from a request | `SendFailed` or `Closed`; `Timeout` if sending took too long |
+  | `ShuttingDown` | `ShuttingDown { sending_began }` |
+  | `UnexpectedResponse`, `UnexpectedResponseUnitId`, `UnexpectedResponseEcho`, `UnexpectedResponseLength`, `UnexpectedResponsePadding`, `UnexpectedFileRecordSubResponseCount`, `ShortResponse`, `Codec` | `BadAnswer`, with a `Reason` that has the expected and the received value |
+  | `TransactionConflict` | Gone: a number that is in use is skipped |
+  | – | `NotSent`: the request waited too long for its turn |
+  | – | `Refused`: the client cannot send this request |
+
+- **Breaking:** with `max_retries: 0`, a request fails with the plain error and not with
+  `RetriesExhausted`. `attempts` in that error counts the attempts that were sent.
+- **Breaking:** in Python, a read without an answer gives `TimeoutError` and not `RetryError` if
+  retries are off. A request that waited too long for its turn, and was not sent, also gives
+  `TimeoutError`.
+- **Breaking:** `RetryConfig::retryable_exceptions` and `is_retryable` are gone. A request is sent
+  again after exception 0x06 (Server Device Busy) and after no other one.
+- **Breaking:** a send that fails or takes too long closes the connection. The client used to go
+  on, and could hand over a write after it had reported a timeout for it. A read is no longer sent
+  again after that.
+- **Breaking:** `ClientConfig::timeout` now counts from the end of sending, and only for the
+  answer. The turn of a request and its sending have limits of their own, so a call can take
+  longer than before. A request that waits too long for its turn fails as `NotSent`.
+- If a caller gives a request up while its frame is being sent, the rest of the frame still goes
+  out. It used to go out with the next request, or never.
+- An answer counts if it came before its deadline, also if the client is late to look at it, and
+  if it came before the end of sending.
+- A read on a serial line is sent again after a wrong CRC.
+- `write_file_record` can go to unit 0.
+- Answers to Read File Record, Write File Record and Read Device Identification are checked more
+  strictly on Modbus/TCP. An example is a group of Read File Record with another number of
+  registers than it was asked for.
+- **Breaking:** `SessionRetirementReason` has no `ShutdownIncomplete`, `ResponseExpired` and
+  `ResponseChannelClosed` any more. The client cannot get into these states.
+- **Breaking:** `inspect_idle_tcp` takes a `TcpStream` that nobody uses, and
+  `TcpIdleObservation` has no `MismatchedHalves`.
+- **Breaking:** the pool: `into_retiring_client` returns a `ModbusClient`, and
+  `PooledClientSession::client` a reference to one. The wrappers for a sink and a stream are gone.
+  A clone of a client from a session ends with the session. A connection counts against the
+  capacity until it closes, and no longer until the last handle of its client is dropped.
 - **Breaking:** the server runs on `rusty_modbus_core::server`, and a store implements
   `AsyncStore` in place of `DataStore`. The values are views in wire order, which have the
   length of the request, so a store returns no count. What it leaves out is sent as zero.
@@ -113,9 +182,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not start.
 - **Breaking:** a server on TCP or TLS runs and answers a request to unit 0. It used to
   drop a read, and to run a write without an answer. `ModbusClient` still sends a write to
-  unit 0 as a broadcast and does not expect the answer. The write returns and the
-  connection still works, but it is no longer fit for reuse, so a pool closes it when it
-  comes back. Use unit id 255 to talk to the device itself.
+  unit 0 as a broadcast. It drops the answer, and a pool can use the connection again. To
+  talk to the device itself, use unit id 255, or `UnitZero::Device` in `ClientConfig`.
 - **Breaking:** some requests get another answer from a server:
   - an unknown type under FC 0x2B gets 01 and no longer 03;
   - FC 0x08 with another sub-function than 0x0000 gets 03 unless it has exactly two bytes
@@ -158,7 +226,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `RtuOverTcpCodec::new` takes the direction of the incoming frames, and the codec
   has no `Default`.
 - **Breaking:** an RTU client sends no request whose answer has no known length, unless
-  the caller states it. The error is `FrameError::IndeterminateRtuFrameLength`. These are:
+  the caller states it. The error is `ClientError::Refused`. These are:
   - custom, reserved and unknown functions, such as 0x09;
   - FC 0x08 sub-functions other than 0x0000 to 0x0004, 0x000A to 0x0012 and 0x0014;
   - FC 0x2B types other than 0x0E.
@@ -183,49 +251,38 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   response timeout. None has a default: 9600 baud with 8N1 is no longer assumed. The
   formats are 8E1, 8O1, 8N2 and 8N1. `StrictRtuConfig` is now `RtuConfig`. The old
   `RtuConfig`, `open_strict`, `DataBits`, `ResolvedRtuConfig::data_bits` and
-  `RtuConfigError::InvalidSerialFormat` are gone. `resolved_config()` on the two halves
-  returns the configuration without an `Option`.
+  `RtuConfigError::InvalidSerialFormat` are gone.
 - **Breaking:** the timers for 8N1 follow its 10 bits per character. The old `RtuConfig`
   counted 11.
-- **Breaking:** the RTU halves, serial and RTU-over-TCP, work on one request at a time.
-  A request is pending until its answer has come or the time for it has ended, also when
-  its caller has given up. The next one waits for that on serial, and closes the
-  connection on RTU-over-TCP. The read half returns only answers to the pending request,
-  with the header that the request was sent with. A fault that ends the connection closes
-  it at once, also while both halves still exist.
-- **Breaking:** `RtuConfig::response_timeout`, and `TcpConfig::read_timeout` for
-  RTU-over-TCP, now limit the time for an answer, from the end of sending. They used to
-  limit one call to `recv`, and `ModbusClient` ignored them. With no request pending,
-  `recv` waits without a limit.
+- **Breaking:** an RTU client works on one request at a time until its answer has come or the
+  time for it has ended, also when its caller has given up. The next one waits for that on
+  serial, and closes the connection on RTU-over-TCP.
+- **Breaking:** `RtuConfig::response_timeout` now limits the time for an answer on a serial
+  line, from the end of sending. It used to limit one call to `recv`, and `ModbusClient` ignored
+  it. On RTU-over-TCP, `ClientConfig::timeout` is that limit.
 - **Breaking:** an RTU-over-TCP connection closes when no answer comes in time, or when an
   answer does not fit its request. Later requests fail as not connected.
 - If an attempt timed out and the next one finds the connection closed, `ModbusClient`
   returns `ClientError::RetriesExhausted` with the timeout. It used to return
-  `NotConnected` or `TransportError::Disconnected`, as for a fault of the network. This also
-  applies to Modbus/TCP, if the server closes the connection in the normal way after the
-  timeout. The client has ended then, so code that opens a new one has to check
-  `is_connected()` after this error. `attempts` includes the one that found the connection
-  closed. In Python the exception is `RetryError` and no longer `ConnectionError`.
-- **Breaking:** an RTU client refuses an answer that does not fit its request in the
-  transport: another function, count, sub-function or type, or other fields in the echo of
-  a write. The error is `FrameError::AnswerMismatch` in a `TransportError`. It used to be
-  `ClientError::UnexpectedResponseEcho` or another error of the typed method, or a timeout.
-  The two halves of a transport and the gateway used to pass such an answer on, and now
-  refuse it too. An example is a read that is answered with more registers than it asked
-  for, as some devices with 32-bit registers do. `ModbusClient` refused that already.
-- **Breaking:** `TransportError` has three new variants, which name what happened to one
-  request. `FrameDropped`: its answer was bad, but the transport still works. `NoAnswer`:
-  no answer came in time. `LineBusy`: the line did not become free, and nothing was sent.
+  `NotConnected` or `TransportError::Disconnected`, as for a fault of the network. The client
+  has ended then, so code that opens a new one has to check `is_connected()` after this error.
+  In Python the exception is `RetryError` and no longer `ConnectionError`.
+- **Breaking:** an RTU client refuses an answer that does not fit its request: another
+  function, count, sub-function or type, or other fields in the echo of a write. The gateway
+  used to pass such an answer on, and now refuses it too. An example is a read that is answered
+  with more registers than it asked for, as some devices with 32-bit registers do.
+  `ModbusClient` refused that already.
 - **Breaking:** `TransportError`, `FrameError`, `RtuConfigError` and `RtuSerialFormat` are
   `#[non_exhaustive]`, so a match on them needs a wildcard arm.
-- **Breaking:** `RtuUnitIdRole::ResponderSource` is gone. A client takes answers only from
-  the unit that it asked.
-- Sending on a serial port returns when the last byte has left, as worked out from the baud
+- **Breaking:** `RtuUnitIdRole` and `RtuUnitIdError` are gone. A client takes answers only from
+  the unit that it asked, and `ClientError::Refused` names a unit that a serial line does not
+  have.
+- Sending on a serial port ends when the last byte has left, as worked out from the baud
   rate and the character format. It used to flush the port, which blocked the thread on
   Unix and did nothing on Windows. A USB adapter may hold the bytes longer than that.
 - **Breaking:** `FrameError::IndeterminateRtuOverTcpFrameLength` and
   `FrameError::InvalidRtuOverTcpFrameLength` are now `IndeterminateRtuFrameLength` and
-  `InvalidRtuFrameLength`, because serial clients return them too.
+  `InvalidRtuFrameLength`, because `rtu::decode_response` returns them too.
 - An RTU-over-TCP response with the exception bit set is always read as 5 bytes, also
   when its function is a custom one. The strict mode refused those.
 - An RTU-over-TCP connection also closes when bytes arrive with no request pending, or
@@ -238,7 +295,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A serial client finds the end of an answer by its expected length. An answer that
   arrived in pieces used to end the client.
 - A bad frame on serial, with a wrong CRC or without a valid length, fails only its
-  request, with `TransportError::FrameDropped`. It used to end the client.
+  request, with `ClientError::BadAnswer`. It used to end the client.
 - A serial client passes over answers from units 0 and 248 to 255, as from any other unit
   that it did not ask. They used to end the client.
 - A serial client drops bytes that arrive when no request is pending. Before a request it
@@ -253,9 +310,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   request.
 - A request that was admitted, but not yet sent, when `abort()` ran or the time limit of
   `shutdown()` ended could wait for ever. It now ends with `ClientError::ShuttingDown`.
-- `modbus shell` no longer sends a write again after a lost connection. The device may have
-  carried it out already. The shell says so, reconnects, and leaves the write to the user.
-  It still repeats a read, and a write that the device cannot have carried out.
+- A request that was reported as failed is never handed to the connection afterwards. Its
+  result is still unknown if sending had begun: a write may have been carried out, and it can
+  still arrive after the connection has closed, because the operating system goes on sending what
+  it has taken over.
+- `SyncModbusClient.connect_tls` in Python works. It always ended with a panic.
+- `modbus shell` no longer sends a write again after a lost connection if its sending had
+  begun, because the device may have carried it out. The shell says so, reconnects, and leaves
+  the write to the user. It still repeats a read, and a write that was not sent.
 - A server that stops no longer resets a connection because of requests that have arrived
   but will not run. It ends its own side, drops them for up to 10 ms, and then closes the
   connection, so the client gets the last answer and then the end of the connection. A

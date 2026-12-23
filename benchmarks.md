@@ -1329,14 +1329,14 @@ The script needs Docker. It prints the commit that it measured, and keeps a buil
 of about 450 MB for each checkout. To free that space, remove the Docker volume
 `rusty-modbus-read-cost`.
 
-Recorded on 2026-12-22 with Rust 1.100.1, aarch64 and Valgrind 3.19.0:
+Recorded on 2026-12-23 with Rust 1.100.1, aarch64 and Valgrind 3.19.0:
 
 | Side | Registers | Instructions per read | Allocations per read |
 |---|---:|---:|---:|
-| client | 1 | 17,357 | 3.00 |
-| client | 125 | 17,472 | 3.00 |
-| server | 1 | 6,824 | 0.00 |
-| server | 125 | 6,961 | 0.00 |
+| client | 1 | 9,563 | 1.01 |
+| client | 125 | 9,691 | 1.13 |
+| server | 1 | 6,762 | 0.00 |
+| server | 125 | 6,899 | 0.00 |
 
 - The client is `ModbusClient` and the server is `ModbusServer` with
   `InMemoryStore`. Each runs on a single-threaded runtime with one request in

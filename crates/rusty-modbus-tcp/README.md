@@ -11,14 +11,17 @@ Transport evidence and remaining gaps are scoped to the [TCP client](../../docs/
 - 📖 [API documentation](https://docs.rs/rusty-modbus-tcp)
 - 📦 [Workspace & examples](https://github.com/jscott3201/rusty-modbus)
 
+## Connections
+
+`TcpTransport::connect_stream` returns a plain `TcpStream`, such as `ModbusClient::from_stream`
+takes. `TcpTransport::connect` returns two halves that send and receive frames. `split` makes
+these halves of a stream, and `unsplit` puts them together again if nothing is held in between.
+
 ## Passive idle observation
 
-`inspect_idle_tcp` consumes and reconstructs a matching `TcpSink` and
-`TcpRecvStream` while preserving their socket, codec state, buffered data, and
-timeout settings. It reports decoder-buffered bytes, immediately socket-readable
-bytes, peer EOF, or a bounded socket error kind without consuming receive bytes,
-sending data, or waiting for readiness. Mismatched halves are returned unchanged
-with a defensive classification.
+`inspect_idle_tcp` looks at a `TcpStream` that nobody uses. It reports bytes that can be read,
+the end of the connection, or an error of the socket. It takes no bytes, sends nothing, and does
+not wait.
 
 The result is only an instantaneous passive observation. In particular,
 `NoAdverseSignal` does not prove peer liveness, Modbus protocol synchronization,

@@ -15,6 +15,10 @@ Capability and limitation evidence is profile-scoped: [TCP client](../../docs/co
 [simulator](../../docs/conformance/ledger.md#profile-simulator), and
 [RTU-over-TCP extension](../../docs/conformance/ledger.md#profile-rtu-over-tcp-extension).
 
+`rusty_modbus::Client` is one client for Modbus/TCP, TLS, serial lines and RTU over TCP. The
+default feature `tcp` has it, and so has `rtu`. `rtu-serial` opens serial ports, and `tls` TLS
+connections. See [the API guide](../../docs/api.md#rust-client).
+
 With the feature `server`, `rusty_modbus::Server` serves your data on TCP. The data is in a
 store that implements `rusty_modbus::server::AsyncStore`, and `rusty_modbus::server::Units`
 holds several units behind one address. See [the API guide](../../docs/api.md#rust-server).

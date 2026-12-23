@@ -42,7 +42,7 @@ state or imply Modbus Organization conformance testing or certification.
 ## Features
 
 - **Transport components** — Modbus/TCP, a physical serial RTU client, an RTU-over-TCP extension, and TLS 1.3 primitives with mutual authentication enabled by default
-- **Pipelined async client** — 16-slot transaction ring with background reader task
+- **One async client** — up to 16 requests at a time on Modbus/TCP and TLS, and the same type for serial lines and RTU over TCP
 - **Pluggable server** — async `AsyncStore` trait for your own data, and several units behind one address
 - **TCP-to-RTU-over-TCP gateway** — request routing and frame translation; no physical serial gateway
 - **Connection pooling** — two-pool architecture with idle eviction and reconnect backoff
@@ -237,10 +237,10 @@ crates/
   rusty-modbus-core/        Framing, RTU timing, client and server cores without I/O (no_std)
   rusty-modbus-frame/       Tokio codecs, owned Bytes types
   rusty-modbus-tcp/         Transport traits + TCP implementation
-  rusty-modbus-rtu/         Serial + RTU-over-TCP transport
+  rusty-modbus-rtu/         Settings of an RTU line, and serial ports
   rusty-modbus-tls/         TLS 1.3 transport (rustls + ring)
   rusty-modbus-pool/        Two-pool connection pooling
-  rusty-modbus-client/      Pipelined async client
+  rusty-modbus-client/      Async client for TCP, TLS, serial lines and RTU over TCP
   rusty-modbus-server/      Server on TCP and TLS, with your own data behind it
   rusty-modbus-gateway/     TCP <-> RTU-over-TCP bridge
   rusty-modbus-sim/         Simulated device with units that misbehave, library and program
@@ -258,7 +258,8 @@ The `rusty-modbus` facade crate re-exports subcrates behind feature flags:
 | Feature   | Default | Pulls In |
 |-----------|---------|----------|
 | `tcp`     | yes     | `rusty-modbus-tcp`, `rusty-modbus-client` |
-| `rtu`     | no      | `rusty-modbus-rtu` |
+| `rtu`     | no      | `rusty-modbus-rtu`, `rusty-modbus-client` |
+| `rtu-serial` | no   | `rtu` + serial ports |
 | `rtu-tcp` | no      | alias for `rtu` |
 | `tls`     | no      | `rusty-modbus-tls` (rustls + ring) |
 | `server`  | no      | `rusty-modbus-server` |
