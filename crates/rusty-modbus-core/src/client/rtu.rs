@@ -384,9 +384,6 @@ impl RtuClient {
     /// The time of the last byte is that of the first call that has it.
     pub fn on_bytes<'a>(&mut self, now: Instant, input: &'a [u8]) -> Received<'a> {
         self.now = self.now.max(now);
-        if !self.is_open() {
-            return Received::nothing(input.len());
-        }
         if !input.is_empty() && input.len() != self.held {
             self.last_byte = Some(self.now);
         }
@@ -647,7 +644,7 @@ impl RtuClient {
         self.fault(Some(deadline), CloseReason::SendingStopped);
     }
 
-    /// Drops something that no request has asked for.
+    /// Drops something that no request has asked for. A closed client just uses it up.
     fn drop_unasked(&mut self) {
         if self.is_open() {
             count(&mut self.counters.unasked);

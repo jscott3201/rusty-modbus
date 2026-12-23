@@ -334,6 +334,12 @@ fn a_time_that_goes_back_counts_as_the_last_one() {
         panic!();
     };
     assert_eq!((end.sent, end.ended), (Some(ms(100)), ms(100)));
+    host.events();
+
+    // A deadline call has a time too, also if nothing is due.
+    host.0.on_deadline(ms(500));
+    host.send(ms(400), READ);
+    assert_eq!(host.0.next_deadline(), Some(ms(1_500)));
 }
 
 #[test]
@@ -836,6 +842,8 @@ fn a_frame_whose_caller_gives_up_is_sent_to_its_end() {
             Event::Done(request, failed(Reason::Cancelled, 1)),
         ]
     );
+    host.0.cancel(ms(1), request);
+    assert_eq!(host.events(), []);
     let full = host.0.submit(ms(1), &Request::new(1, READ));
     assert_eq!(full, Err(SubmitError::Full));
     assert_eq!(host.0.next_deadline(), Some(ms(300)));

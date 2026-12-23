@@ -1121,10 +1121,50 @@ fn a_call_that_does_not_fit_changes_nothing() {
     host.0.on_send_failed(ms(900));
     host.0.on_deadline(ms(900));
     assert_eq!(host.0.next_deadline(), Some(ms(1_002)));
-    // A time that goes back counts as the last one.
-    assert_eq!(host.receive(ms(3), &adu(1, &value(1))), Some(request));
+    assert_eq!(host.receive(ms(901), &adu(1, &value(1))), Some(request));
     host.assert_done(&[(request, Ok(()))]);
-    assert_eq!(host.time_to_send(ms(4)), ms(900 + SILENCE));
+}
+
+#[test]
+fn a_time_that_goes_back_counts_as_the_last_one() {
+    let mut host = Host::new(serial());
+    let request = host.submit(ms(100), READ);
+    host.take_send(request);
+    host.0.on_sent(ms(50));
+    assert_eq!(host.0.next_deadline(), Some(ms(1_100)));
+    host.0.on_deadline(ms(20));
+    host.receive(ms(30), &adu(1, &value(1)));
+    host.assert_done(&[(request, Ok(()))]);
+    assert_eq!(host.time_to_send(ms(40)), ms(100 + SILENCE));
+
+    // A deadline call has a time too, also if nothing is due.
+    let mut host = Host::new(serial());
+    host.0.on_deadline(ms(500));
+    host.send(ms(400), READ);
+    assert_eq!(host.0.next_deadline(), Some(ms(1_500)));
+}
+
+#[test]
+fn a_closed_client_does_nothing_more() {
+    for config in [serial(), over_tcp()] {
+        let mut host = Host::new(config);
+        let request = host.send(ms(0), READ);
+        host.0.on_closed(ms(1));
+        assert_eq!(host.events().len(), 2);
+        host.0.on_closed(ms(1));
+        host.0.on_sent(ms(1));
+        host.0.on_send_failed(ms(1));
+        host.0.on_activity(ms(1));
+        host.0.on_deadline(ms(9_000));
+        host.0.cancel(ms(9_000), request);
+        assert_eq!(host.receive(ms(1), &adu(1, &value(1))), None);
+        assert_eq!(host.receive(ms(1), &[1, 3]), None);
+        let result = host.0.submit(ms(1), &Request::new(1, READ));
+        assert_eq!(result, Err(SubmitError::Closed));
+        assert_eq!((host.events(), host.0.next_deadline()), (vec![], None));
+        assert!(!host.0.is_open());
+        assert_eq!(host.0.take_counters().unasked, 0);
+    }
 }
 
 // With the timed assembler.
