@@ -324,6 +324,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A write without an answer no longer leaves this machine after its connection was closed. The
   operating system used to go on sending what it had taken over. A client on TCP, TLS or RTU over
   TCP now resets a connection on which a write has no answer. All others end in order.
+- `TlsClientConfig::connect_timeout` also limits the TLS handshake. A connect to a peer that
+  accepted the connection and then said nothing used to wait for ever.
 - `SyncModbusClient.connect_tls` in Python works. It always ended with a panic.
 - `modbus shell` no longer sends a write again after a lost connection if its sending had
   begun, because the device may have carried it out. The shell says so, reconnects, and leaves
