@@ -39,6 +39,7 @@ impl ServerConfig {
         listen_addr=String::from("127.0.0.1:0"),
         unit_id=1,
         max_connections=64,
+        *,
         shutdown_timeout_secs=10.0,
     ))]
     fn new(

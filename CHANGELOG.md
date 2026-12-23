@@ -225,8 +225,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Breaking:** `max_transactions` is gone from the `ServerConfig` of Rust and Python, with
   `ServerConfigError::ZeroMaxTransactions`, and so is `--max-transactions` of
-  `modbus server`. It never had an effect: a connection runs one request at a time. Python
-  code that passes `shutdown_timeout_secs` by position has to change.
+  `modbus server`. It never had an effect: a connection runs one request at a time. In
+  Python, `shutdown_timeout_secs` is now keyword-only, so code that passes four arguments
+  by position gets a `TypeError` and not another timeout.
 - `rusty-modbus-tls` no longer depends on `webpki-roots`, which it never used. It
   still trusts only the CA certificates that it is given.
 - **Breaking:** the `std` features of `rusty-modbus-types`, `rusty-modbus-codec` and

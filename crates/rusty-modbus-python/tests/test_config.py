@@ -71,3 +71,10 @@ class TestServerConfig:
     def test_invalid_shutdown_timeout(self, value):
         with pytest.raises(ValueError, match="shutdown_timeout_secs"):
             ServerConfig(shutdown_timeout_secs=value)
+
+    def test_shutdown_timeout_is_keyword_only(self):
+        # The fourth argument was `max_transactions` up to 0.2.
+        with pytest.raises(TypeError):
+            ServerConfig("127.0.0.1:0", 1, 64, 16)
+        config = ServerConfig("127.0.0.1:0", 1, 64, shutdown_timeout_secs=2.5)
+        assert config.shutdown_timeout_secs == 2.5

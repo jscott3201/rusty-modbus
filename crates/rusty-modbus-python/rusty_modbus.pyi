@@ -181,6 +181,7 @@ class ServerConfig:
         listen_addr: str = "127.0.0.1:0",
         unit_id: int = 1,
         max_connections: int = 64,
+        *,
         shutdown_timeout_secs: float = 10.0,
     ) -> None: ...
     def __repr__(self) -> str: ...
