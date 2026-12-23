@@ -37,7 +37,7 @@ cd crates/rusty-modbus-python
 python3 -m venv .venv && source .venv/bin/activate
 pip install maturin pytest pytest-asyncio
 maturin develop                      # Build + install into venv
-pytest tests/ -v                     # Run Python tests (91 tests)
+pytest tests/ -v                     # Run Python tests (93 tests)
 ```
 
 MSRV: **Rust 1.100**, Edition 2024, Resolver 3. The toolchain is pinned in `rust-toolchain.toml`.
@@ -55,7 +55,7 @@ Layer 4: CLI / Conformance / Sim / Facade
            ↓
 Layer 3: client / server / gateway / pool
            ↓
-Layer 2: tcp / rtu / tls (transport implementations)
+Layer 2: tcp / tls (connections and transports) / rtu (serial port and its settings)
            ↓
 Layer 1: frame (Tokio codecs, owned Bytes types)
            ↓
@@ -66,13 +66,13 @@ Layer 0: core (framing, RTU timing, client and server cores, no_std) / codec (sa
 
 ### Key Design Patterns
 
-- **Sans-IO codec**: `rusty-modbus-codec` has no I/O or async dependencies. Encode/decode is pure data transformation. Transport-specific framing lives in `rusty-modbus-core`, and the Tokio codecs that wrap it in `rusty-modbus-frame`. `core` follows the rules in `docs/adr/0012-protocol-cores-and-rtu-frame-end.md`: time is an argument, input cannot fail, and there is no clock, lock or log call. Its module `server` takes a request to its answer (`docs/adr/0013-server-core.md`), and `client` matches answers to requests with time limits and repeats (`docs/adr/0014-client-core.md`). The Tokio server runs on `server`; the Tokio client does not use `client` yet.
+- **Sans-IO codec**: `rusty-modbus-codec` has no I/O or async dependencies. Encode/decode is pure data transformation. Transport-specific framing lives in `rusty-modbus-core`, and the Tokio codecs that wrap it in `rusty-modbus-frame`. `core` follows the rules in `docs/adr/0012-protocol-cores-and-rtu-frame-end.md`: time is an argument, input cannot fail, and there is no clock, lock or log call. Its module `server` takes a request to its answer (`docs/adr/0013-server-core.md`), and `client` matches answers to requests with time limits and repeats (`docs/adr/0014-client-core.md`). The Tokio server runs on `server`, and the Tokio client on `client`.
 - **Transport traits use RPITIT** (native `impl Future` in traits, no `async_trait` crate): `TransportSink::send()` and `TransportStream::recv()` in `rusty-modbus-tcp`. These traits are **not object-safe** due to RPITIT — use generics, not `Box<dyn>`.
-- **Generic client**: `ModbusClient<S: TransportSink + Send + 'static = TcpSink>` supports any transport via the type parameter. `from_transport(sink, stream, config)` constructs from pre-connected halves (used for TLS). Default `TcpSink` keeps existing code backward-compatible.
-- **Pipelined client**: 16-slot transaction ring in `TransactionManager`, background reader task, and nearest-deadline timeout scheduling. Semaphore controls max in-flight logical requests.
-- **Client lifecycle**: one admission authority seals the semaphore before drain, accounts for each admitted logical operation, and coordinates sticky cancellation plus reader/deadline task joins. `abort()` and final-owner `Drop` use the non-waiting cancellation path.
+- **One client type**: `ModbusClient` has no type parameter and is `Clone`. It serves TCP, TLS, serial lines and RTU over TCP: `connect`, `from_stream`, `connect_rtu_over_tcp`, `from_rtu_stream`, `from_serial_port`. The connection is a boxed `AsyncRead + AsyncWrite` inside. `with(RequestOptions)` gives a second handle with other settings for its requests, and `request` sends any PDU.
+- **Client host** (`crates/rusty-modbus-client/src/host.rs`): what the client does around its core. All state is behind one short lock that is never held over an `await`. A caller writes its own frame if nothing else is being sent; one task finishes frames, reads, and keeps the time. The connection always gets the waker of the task, so a caller can be dropped at any time. Wakers and connections are dropped or run after the lock.
+- **Client lifecycle**: `shutdown` lets the requests on their way finish up to a limit and joins the task, `abort` and the last drop end everything at once. `shutdown_and_take` returns the connection if it can be used again, which is how the pool gets it back.
 - **Two-pool architecture** (per Modbus/TCP Guide §4.2.1): priority pool (configured devices, never evicted) + non-priority pool (LRU eviction).
-- **`OwnedResponsePdu`**: wraps `Bytes` for zero-copy response sharing through the transaction manager pipeline.
+- **Zero copy**: an answer is a slice of the receive buffer (`Bytes`).
 - **`#![forbid(unsafe_code)]`** on all Rust crates (not the Python crate — PyO3 macros generate unsafe internally).
 
 ### Python Bindings (`crates/rusty-modbus-python/`)
@@ -81,13 +81,12 @@ PyO3 0.30 + maturin crate providing `rusty_modbus` Python package. Excluded from
 
 - **`ModbusClient`** — async client, methods return awaitables via `pyo3_async_runtimes::tokio::future_into_py`
 - **`SyncModbusClient`** — blocking wrapper owning its own `tokio::runtime::Runtime`
-- **`InnerClient` enum** — dispatches to `ModbusClient<TcpSink>` or `ModbusClient<TlsSink>` (duplicated in both client modules for isolation)
 - **Error mapping** — `client_error_to_pyerr()` free function (not `From` impl — orphan rule). All exceptions subclass `ModbusError`.
 - **Type stubs** — `rusty_modbus.pyi` + `py.typed` at crate root, shipped by maturin automatically
 
 ### Conformance Test Suite
 
-`rusty-modbus-conformance/tests/` contains 58 test files organized by spec section. Tests are named `spec_fc01_*`, `spec_fc02_*`, etc. for function codes, plus `spec_header`, `spec_exceptions`, `spec_broadcast`, `spec_rtu_framing`, `spec_tls_handshake` for protocol-level validation. Tests use localhost loopback with per-test mock servers.
+`rusty-modbus-conformance/tests/` contains 59 test files organized by spec section. Tests are named `spec_fc01_*`, `spec_fc02_*`, etc. for function codes, plus `spec_header`, `spec_exceptions`, `spec_broadcast`, `spec_rtu_framing`, `spec_tls_handshake` for protocol-level validation. Tests use localhost loopback with per-test mock servers.
 
 ### Facade Crate Feature Flags
 
@@ -112,6 +111,6 @@ Crate publish order matters due to inter-crate dependencies: types → codec →
 - PRs that change the framing, client or server path report `scripts/read-cost.py` counts before and after (see `benchmarks.md`)
 - Zero clippy warnings enforced (`RUSTFLAGS: -Dwarnings` in CI)
 - Async tests use `#[tokio::test]`, not a custom runtime
-- Transport implementations must impl both `TransportSink` and `TransportStream` traits
+- Transports for the server, and for the raw halves that the pool gives out, impl both the `TransportSink` and the `TransportStream` trait. The client needs only an `AsyncRead + AsyncWrite` stream
 - Server backends impl the `AsyncStore` trait: four required async methods for the data tables, optional ones for the other functions (they answer 01), and `respond`, which runs a whole request and can delay, drop or refuse it. `Locked` makes one of a synchronous `rusty_modbus_core::server::Store`
 - No advisory is ignored, in `deny.toml` or in the `cargo audit` calls in CI. A full `cargo deny check` passes too
