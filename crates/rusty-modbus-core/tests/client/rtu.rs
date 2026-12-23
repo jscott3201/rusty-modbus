@@ -1168,7 +1168,7 @@ fn a_request_does_not_go_out_while_a_frame_arrives() {
     let request = host.submit(ms(1), READ);
     assert_eq!(host.events(), []);
     host.0.on_activity(ms(150));
-    host.0.on_deadline(ms(200));
+    host.0.on_deadline(ms(180));
     assert_eq!(host.events(), []);
     assert_eq!(
         host.0.on_frame(

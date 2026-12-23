@@ -452,13 +452,9 @@ impl RtuClient {
     /// Ends what has reached its time limit at `now`.
     ///
     /// First pass in the bytes that you hold. An answer that is there counts, also if its
-    /// time is over. If [`next_deadline`](Self::next_deadline) is after `now`, nothing
-    /// changes.
+    /// time is over. If [`next_deadline`](Self::next_deadline) is after `now`, nothing ends.
     pub fn on_deadline(&mut self, now: Instant) {
         let now = self.now.max(now);
-        if self.next_deadline().is_none_or(|deadline| now < deadline) {
-            return;
-        }
         self.now = now;
 
         match self.phase {
@@ -653,8 +649,10 @@ impl RtuClient {
 
     /// Drops something that no request has asked for.
     fn drop_unasked(&mut self) {
-        count(&mut self.counters.unasked);
-        self.fault(None, CloseReason::UnaskedBytes);
+        if self.is_open() {
+            count(&mut self.counters.unasked);
+            self.fault(None, CloseReason::UnaskedBytes);
+        }
     }
 
     /// Frees the line after a fault. An answer that can come until `deadline` must not be

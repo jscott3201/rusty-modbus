@@ -375,13 +375,9 @@ impl<const N: usize> TcpClient<N> {
     /// Ends what has reached its time limit at `now`.
     ///
     /// First pass in the bytes that you hold. An answer that is there counts, also if its
-    /// time is over. If [`next_deadline`](Self::next_deadline) is after `now`, nothing
-    /// changes.
+    /// time is over. If [`next_deadline`](Self::next_deadline) is after `now`, nothing ends.
     pub fn on_deadline(&mut self, now: Instant) {
         let now = self.now.max(now);
-        if self.next_deadline().is_none_or(|deadline| now < deadline) {
-            return;
-        }
         self.now = now;
 
         if self.sending.is_some_and(|sending| sending.deadline <= now) {
