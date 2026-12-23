@@ -30,6 +30,14 @@ impl RtuOverTcpTransport {
     /// ends, the connection closes. `config.write_timeout` limits the writing of one
     /// request.
     ///
+    /// For `ModbusClient`, set `config.read_timeout` below `ClientConfig::timeout`. If the
+    /// timeout of the client ends first, the connection stays open until the next request
+    /// or retry, and `is_connected()` stays true.
+    ///
+    /// After a fault, wait at least as long as the slowest device takes to answer before
+    /// you connect again. A bridge can pass a late answer from its serial side to the new
+    /// connection, and the first request there can take it for its own.
+    ///
     /// # Errors
     ///
     /// Returns [`RtuError::Timeout`] if the connection cannot be established

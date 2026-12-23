@@ -32,6 +32,10 @@ pub struct SerialTransport;
 impl SerialTransport {
     /// Open a serial port and return split transport halves.
     ///
+    /// After a fault, wait at least as long as the slowest device takes to answer before
+    /// you open the port again. The new halves know nothing of the request that failed, and
+    /// their first request can take its answer for its own.
+    ///
     /// # Errors
     ///
     /// Returns [`RtuError::SerialPort`] if the port cannot be opened or does not take

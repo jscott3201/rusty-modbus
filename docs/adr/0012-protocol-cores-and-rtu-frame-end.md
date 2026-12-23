@@ -109,9 +109,10 @@ fails as "line busy" without being sent, and that failure does not restart the c
 connected", and the caller opens a new client. If a retry fails like this after a
 timeout, the caller gets the timeout.
 
-Two limits remain, and the documentation says so. RTU has no request number, so an
-answer that comes after the quiet time can still be taken for the next one. And a
-port that returns the client's own bytes makes some writes look answered.
+Three limits remain, and the documentation says so. RTU has no request number, so an
+answer that comes after the quiet time can still be taken for the next one. So can an
+answer that reaches a new connection, or a port that was opened again. And a port that
+returns the client's own bytes makes some writes look answered.
 
 ## What this changes
 

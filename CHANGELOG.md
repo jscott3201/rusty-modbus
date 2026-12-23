@@ -106,6 +106,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   transport: another function, count, sub-function or type, or other fields in the echo of
   a write. The error is `FrameError::AnswerMismatch` in a `TransportError`. It used to be
   `ClientError::UnexpectedResponseEcho` or another error of the typed method, or a timeout.
+  The two halves of a transport and the gateway used to pass such an answer on, and now
+  refuse it too. An example is a read that is answered with more registers than it asked
+  for, as some devices with 32-bit registers do. `ModbusClient` refused that already.
 - **Breaking:** `TransportError` has three new variants, which name what happened to one
   request. `FrameDropped`: its answer was bad, but the transport still works. `NoAnswer`:
   no answer came in time. `LineBusy`: the line did not become free, and nothing was sent.
@@ -141,6 +144,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   timeout, a bad frame or another fault, a serial client sends nothing until the line has
   been silent for the quiet time, and RTU-over-TCP closes the connection. RTU has no request
   number, so an answer that comes after the quiet time can still be taken for the next one.
+  So can one that reaches a new connection, or a serial port that was opened again.
 - After a broadcast, a serial client gives the devices the turnaround time before the next
   request.
 - A request that was admitted, but not yet sent, when `abort()` ran or the time limit of

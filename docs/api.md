@@ -183,7 +183,13 @@ right request.
 custom function or an FC 0x2B type other than 0x0E. `ModbusClient` has no call for these.
 
 A connection that closes does so at once, also while both halves still exist. It stays
-closed: `ModbusClient` then returns `ClientError::NotConnected`.
+closed: `ModbusClient` then returns `ClientError::NotConnected`. If it closed because no
+answer came in time, a retry cannot go out, and the caller gets the timeout.
+
+After a fault, wait at least as long as the slowest device takes to answer before you open a
+new client. A bridge can pass a late answer from its serial side to the new connection, and
+the first request there can take it for its own. The same can happen when a serial port is
+opened again.
 
 On serial a request goes out after t3.5 of silence since the last byte sent or received. To
 wait for quiet means to wait until the line has been silent for the quiet time. That counts

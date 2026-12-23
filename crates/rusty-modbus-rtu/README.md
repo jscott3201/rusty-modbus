@@ -90,12 +90,15 @@ together, or than the turnaround time if that is longer. Then it fails with
 `TransportError::LineBusy`, and nothing was sent.
 
 A connection that closed stays closed. Later requests fail as not connected, and you open a
-new client.
+new client. After a fault, wait at least as long as your slowest device takes to answer
+before you do. A bridge can pass a late answer from its serial side to the new connection,
+and the first request there can take it for its own. The same can happen when you open a
+serial port again.
 
 A USB adapter may hold bytes longer than the baud rate says. The silence before the next
 request is then shorter on the line by that time.
 
-Two limits remain:
+Two other limits remain:
 
 - RTU has no request number. An answer that comes after the quiet time can still be taken
   for the answer to the next request.
