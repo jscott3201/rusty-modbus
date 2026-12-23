@@ -3,16 +3,20 @@
 //! FIFO Queue (0x18), and the serial-line diagnostics family (0x07, 0x08, 0x0B,
 //! 0x0C, 0x11).
 //!
-//! These drive `handler::process_request` end-to-end against a real store, so
+//! These drive the server's request handling end-to-end against a real store, so
 //! the bytes a caller actually observes are verified — request decode, store
 //! access, and response encode. Worked examples come from Modbus V1.1b3 §6.14,
 //! §6.15, and §6.18.
 
-use rusty_modbus_server::handler::process_request;
+mod support;
+
+use rusty_modbus_core::server::CommEventLog;
 use rusty_modbus_server::{
-    CommEventLog, CommEventLogMeta, DataStore, DeviceIdentification, InMemoryStore, StoreConfig,
+    AsyncStore, BitTable, Bits, BitsMut, CommEventCounter, DeviceIdentification, InMemoryStore,
+    RegisterTable, Registers, RegistersMut, StoreConfig,
 };
 use rusty_modbus_types::{DiagnosticSubFunction, ExceptionCode, MAX_PDU_SIZE, UnitId};
+use support::process_request;
 
 const UNIT: UnitId = UnitId(1);
 
@@ -28,14 +32,14 @@ fn store() -> InMemoryStore {
 }
 
 /// Drive the real server path for a unit-addressed (non-broadcast) request.
-async fn respond<S: DataStore>(store: &S, pdu: &[u8]) -> Vec<u8> {
+async fn respond<S: AsyncStore>(store: &S, pdu: &[u8]) -> Vec<u8> {
     process_request(pdu, UNIT, store, &DeviceIdentification::default())
         .await
         .expect("a non-broadcast request must produce a response")
 }
 
 /// Drive the server path for an arbitrary unit (used for broadcast = unit 0).
-async fn respond_opt<S: DataStore>(store: &S, pdu: &[u8], unit: UnitId) -> Option<Vec<u8>> {
+async fn respond_opt<S: AsyncStore>(store: &S, pdu: &[u8], unit: UnitId) -> Option<Vec<u8>> {
     process_request(pdu, unit, store, &DeviceIdentification::default()).await
 }
 
@@ -397,50 +401,33 @@ async fn diagnostics_family_broadcast_produces_no_response() {
 //
 // A store that implements only the four mandatory data tables and overrides
 // none of the new capability methods MUST still return spec-correct codes via
-// the DataStore trait defaults. This is the safety net for the public-trait
+// the AsyncStore trait defaults. This is the safety net for the public-trait
 // default-method design.
 
-/// Emit trivial implementations of the eight mandatory data-table methods so a
+/// Emit trivial implementations of the four mandatory data-table methods so a
 /// test store can focus on the optional-capability methods under test.
 macro_rules! stub_core_tables {
     () => {
-        async fn read_coils(&self, _: u16, _: u16, _: &mut [bool]) -> Result<usize, ExceptionCode> {
-            Err(ExceptionCode::IllegalDataAddress)
-        }
-        async fn write_coil(&self, _: u16, _: bool) -> Result<(), ExceptionCode> {
-            Err(ExceptionCode::IllegalDataAddress)
-        }
-        async fn write_coils(&self, _: u16, _: &[bool]) -> Result<(), ExceptionCode> {
-            Err(ExceptionCode::IllegalDataAddress)
-        }
-        async fn read_discrete_inputs(
+        async fn read_bits(
             &self,
+            _: BitTable,
             _: u16,
-            _: u16,
-            _: &mut [bool],
-        ) -> Result<usize, ExceptionCode> {
+            _: BitsMut<'_>,
+        ) -> Result<(), ExceptionCode> {
             Err(ExceptionCode::IllegalDataAddress)
         }
-        async fn read_holding_registers(
+        async fn read_registers(
             &self,
+            _: RegisterTable,
             _: u16,
-            _: u16,
-            _: &mut [u16],
-        ) -> Result<usize, ExceptionCode> {
+            _: RegistersMut<'_>,
+        ) -> Result<(), ExceptionCode> {
             Err(ExceptionCode::IllegalDataAddress)
         }
-        async fn write_register(&self, _: u16, _: u16) -> Result<(), ExceptionCode> {
+        async fn write_bits(&self, _: u16, _: Bits<'_>) -> Result<(), ExceptionCode> {
             Err(ExceptionCode::IllegalDataAddress)
         }
-        async fn write_registers(&self, _: u16, _: &[u16]) -> Result<(), ExceptionCode> {
-            Err(ExceptionCode::IllegalDataAddress)
-        }
-        async fn read_input_registers(
-            &self,
-            _: u16,
-            _: u16,
-            _: &mut [u16],
-        ) -> Result<usize, ExceptionCode> {
+        async fn write_registers(&self, _: u16, _: Registers<'_>) -> Result<(), ExceptionCode> {
             Err(ExceptionCode::IllegalDataAddress)
         }
     };
@@ -448,35 +435,43 @@ macro_rules! stub_core_tables {
 
 /// Overrides nothing beyond the mandatory tables — exercises the trait defaults.
 struct NoCapabilityStore;
-impl DataStore for NoCapabilityStore {
+impl AsyncStore for NoCapabilityStore {
     stub_core_tables!();
 }
 
 /// Serves the comm-event family and a no-reply (Force Listen Only) diagnostic.
 struct DiagCapableStore;
-impl DataStore for DiagCapableStore {
+impl AsyncStore for DiagCapableStore {
     stub_core_tables!();
 
-    async fn get_comm_event_counter(&self) -> Result<(u16, u16), ExceptionCode> {
-        Ok((0x0000, 0x0108))
+    async fn comm_event_counter(&self) -> Result<CommEventCounter, ExceptionCode> {
+        Ok(CommEventCounter {
+            status: 0x0000,
+            event_count: 0x0108,
+        })
     }
-    async fn get_comm_event_log(&self) -> Result<CommEventLog, ExceptionCode> {
+    async fn comm_event_log(&self, events: &mut [u8]) -> Result<CommEventLog, ExceptionCode> {
         // Spec §6.10 example values.
+        events[..2].copy_from_slice(&[0x20, 0x00]);
         Ok(CommEventLog {
             status: 0x0000,
             event_count: 0x0108,
             message_count: 0x0121,
-            events: vec![0x20, 0x00],
+            len: 2,
         })
     }
-    async fn diagnostic(
+    async fn diagnostics(
         &self,
         sub_function: DiagnosticSubFunction,
         data: &[u8],
-    ) -> Result<Option<Vec<u8>>, ExceptionCode> {
+        answer: &mut [u8],
+    ) -> Result<Option<usize>, ExceptionCode> {
         match sub_function {
             DiagnosticSubFunction::ForceListenOnlyMode => Ok(None), // no reply
-            DiagnosticSubFunction::ReturnQueryData => Ok(Some(data.to_vec())),
+            DiagnosticSubFunction::ReturnQueryData => {
+                answer[..data.len()].copy_from_slice(data);
+                Ok(Some(data.len()))
+            }
             _ => Err(ExceptionCode::IllegalFunction),
         }
     }
@@ -486,35 +481,16 @@ impl DataStore for DiagCapableStore {
 struct SizedEventLogStore {
     len: usize,
 }
-impl DataStore for SizedEventLogStore {
+impl AsyncStore for SizedEventLogStore {
     stub_core_tables!();
 
-    async fn get_comm_event_log(&self) -> Result<CommEventLog, ExceptionCode> {
+    async fn comm_event_log(&self, events: &mut [u8]) -> Result<CommEventLog, ExceptionCode> {
+        events.fill(0x5A);
         Ok(CommEventLog {
             status: 0x0000,
             event_count: 0x0001,
             message_count: 0x0002,
-            events: vec![0x5A; self.len],
-        })
-    }
-}
-
-/// Appends event-log bytes directly into the response buffer.
-struct AppendEventLogStore {
-    len: usize,
-}
-impl DataStore for AppendEventLogStore {
-    stub_core_tables!();
-
-    async fn append_comm_event_log(
-        &self,
-        out: &mut Vec<u8>,
-    ) -> Result<CommEventLogMeta, ExceptionCode> {
-        out.extend(std::iter::repeat_n(0x5A, self.len));
-        Ok(CommEventLogMeta {
-            status: 0x0000,
-            event_count: 0x0108,
-            message_count: 0x0121,
+            len: self.len,
         })
     }
 }
@@ -523,32 +499,32 @@ impl DataStore for AppendEventLogStore {
 struct SizedDiagnosticStore {
     len: usize,
 }
-impl DataStore for SizedDiagnosticStore {
+impl AsyncStore for SizedDiagnosticStore {
     stub_core_tables!();
 
-    async fn diagnostic(
+    async fn diagnostics(
         &self,
         _: DiagnosticSubFunction,
         _: &[u8],
-    ) -> Result<Option<Vec<u8>>, ExceptionCode> {
-        Ok(Some(vec![0x5A; self.len]))
+        answer: &mut [u8],
+    ) -> Result<Option<usize>, ExceptionCode> {
+        answer.fill(0x5A);
+        Ok(Some(self.len))
     }
 }
 
-/// A misbehaving store that claims to have written more registers than the
-/// caller's buffer holds — the handler must not panic.
-struct LyingFileStore;
-impl DataStore for LyingFileStore {
+/// A store that says it has read a file record, and fills in nothing.
+struct EmptyFileStore;
+impl AsyncStore for EmptyFileStore {
     stub_core_tables!();
 
     async fn read_file_record(
         &self,
         _: u16,
         _: u16,
-        _: u16,
-        _: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
-        Ok(999)
+        _: RegistersMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        Ok(())
     }
 }
 
@@ -556,10 +532,8 @@ impl DataStore for LyingFileStore {
 async fn trait_defaults_report_spec_correct_codes() {
     let s = NoCapabilityStore;
 
-    // FIFO has a meaningful address → IllegalDataAddress (0x02).
-    assert_eq!(respond(&s, &[0x18, 0x00, 0x01]).await, vec![0x98, 0x02]);
-
-    // Everything else is an unimplemented capability → IllegalFunction (0x01).
+    // Each is an unimplemented capability → IllegalFunction (0x01).
+    assert_eq!(respond(&s, &[0x18, 0x00, 0x01]).await, vec![0x98, 0x01]);
     let file_read = [0x14, 0x07, 0x06, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01];
     assert_eq!(respond(&s, &file_read).await, vec![0x94, 0x01]);
     let file_write = [
@@ -612,20 +586,21 @@ async fn file_read_accumulated_over_pdu_cap_is_illegal_data_value() {
 }
 
 #[tokio::test]
-async fn file_read_length_over_scratch_is_illegal_data_address() {
+async fn file_read_length_over_answer_is_illegal_data_value() {
     let s = store();
     s.set_file_record(1, 199, 0x2222).unwrap(); // file 1 spans records 0..=199
-    // length 200 (0xC8) exceeds the handler's 122-register scratch buffer
+    // length 200 (0xC8) exceeds the 124 registers that fit in an answer
     let req = [0x14, 0x07, 0x06, 0x00, 0x01, 0x00, 0x00, 0x00, 0xC8];
-    assert_eq!(respond(&s, &req).await, vec![0x94, 0x02]);
+    assert_eq!(respond(&s, &req).await, vec![0x94, 0x03]);
 }
 
 #[tokio::test]
-async fn file_read_lying_store_count_is_server_device_failure() {
-    // A store reporting more written registers than the buffer holds must not
-    // panic the handler — it returns ServerDeviceFailure (0x04).
+async fn file_read_sends_zeros_for_registers_that_the_store_leaves_out() {
     let req = [0x14, 0x07, 0x06, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02];
-    assert_eq!(respond(&LyingFileStore, &req).await, vec![0x94, 0x04]);
+    assert_eq!(
+        respond(&EmptyFileStore, &req).await,
+        vec![0x14, 0x06, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00]
+    );
 }
 
 #[tokio::test]
@@ -733,27 +708,9 @@ async fn fc0c_event_log_boundary_64_events_ok() {
 }
 
 #[tokio::test]
-async fn fc0c_direct_event_log_append_matches_spec_example() {
-    let resp = respond(&AppendEventLogStore { len: 2 }, &[0x0C]).await;
-
-    assert_eq!(
-        resp,
-        vec![0x0C, 0x08, 0x00, 0x00, 0x01, 0x08, 0x01, 0x21, 0x5A, 0x5A]
-    );
-}
-
-#[tokio::test]
 async fn fc0c_event_log_over_64_events_is_server_device_failure() {
     assert_eq!(
         respond(&SizedEventLogStore { len: 65 }, &[0x0C]).await,
-        vec![0x8C, 0x04]
-    );
-}
-
-#[tokio::test]
-async fn fc0c_direct_event_log_append_over_64_events_is_server_device_failure() {
-    assert_eq!(
-        respond(&AppendEventLogStore { len: 65 }, &[0x0C]).await,
         vec![0x8C, 0x04]
     );
 }

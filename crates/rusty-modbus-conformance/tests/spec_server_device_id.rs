@@ -1,9 +1,11 @@
 //! Server-path conformance for FC 0x2B / MEI 0x0E Read Device Identification.
 
+mod support;
+
 use rusty_modbus_codec::response::device_id::ReadDeviceIdentificationResponse;
-use rusty_modbus_server::handler::process_request;
 use rusty_modbus_server::{DeviceIdentification, InMemoryStore, StoreConfig};
 use rusty_modbus_types::{DeviceIdCode, UnitId};
+use support::process_request;
 
 const UNIT: UnitId = UnitId(1);
 

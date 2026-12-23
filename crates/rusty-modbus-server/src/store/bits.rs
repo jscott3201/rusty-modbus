@@ -1,5 +1,6 @@
 //! Packed bit-table storage for in-memory coils and discrete inputs.
 
+use rusty_modbus_core::server::{Bits, BitsMut};
 use rusty_modbus_types::ExceptionCode;
 
 pub(super) struct BitTable {
@@ -15,8 +16,20 @@ impl BitTable {
         }
     }
 
+    pub(super) fn view(&self) -> Bits<'_> {
+        Bits::new(&self.bytes, self.len)
+    }
+
+    pub(super) fn view_mut(&mut self) -> BitsMut<'_> {
+        BitsMut::new(&mut self.bytes, self.len)
+    }
+
     pub(super) fn len(&self) -> usize {
         self.len
+    }
+
+    pub(super) fn get(&self, index: usize) -> bool {
+        self.view().get(index).unwrap_or(false)
     }
 
     pub(super) fn set(&mut self, index: usize, value: bool) {

@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use rusty_modbus_core::server;
 use rusty_modbus_tcp::config::TcpServerConfig;
 use rusty_modbus_types::UnitId;
 
@@ -95,6 +96,21 @@ impl Default for DeviceIdentification {
             model_name: None,
             user_application_name: None,
         }
+    }
+}
+
+impl<'a> From<&'a DeviceIdentification> for server::DeviceIdentification<'a> {
+    fn from(texts: &'a DeviceIdentification) -> Self {
+        let mut identification = Self::new(
+            &texts.vendor_name,
+            &texts.product_code,
+            &texts.major_minor_revision,
+        );
+        identification.vendor_url = texts.vendor_url.as_deref();
+        identification.product_name = texts.product_name.as_deref();
+        identification.model_name = texts.model_name.as_deref();
+        identification.user_application_name = texts.user_application_name.as_deref();
+        identification
     }
 }
 

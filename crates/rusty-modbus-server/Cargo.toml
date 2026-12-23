@@ -13,6 +13,7 @@ readme = "README.md"
 
 [dependencies]
 rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0" }
+rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.2.0" }
 rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.2.0" }
 rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.2.0" }
 rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.2.0" }

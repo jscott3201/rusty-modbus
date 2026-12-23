@@ -2,8 +2,13 @@
 //! compound-register, file-record, FIFO-queue, serial-line-diagnostic, and
 //! custom-function capabilities.
 
+mod access;
 mod bits;
+mod locked;
 pub mod memory;
+
+pub use access::AsyncStore;
+pub use locked::Locked;
 
 use std::future::Future;
 

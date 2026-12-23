@@ -7,6 +7,8 @@
 //! (bad quantity, bad byte count, truncated), the exception code must be
 //! IllegalDataValue (0x03), NOT IllegalFunction (0x01).
 
+mod support;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -14,62 +16,41 @@ use std::time::Duration;
 use rusty_modbus_client::{ClientConfig, ModbusClient};
 use rusty_modbus_server::config::ServerConfig;
 use rusty_modbus_server::store::memory::{InMemoryStore, StoreConfig};
-use rusty_modbus_server::{DataStore, DeviceIdentification, ModbusServer, handler};
+use rusty_modbus_server::{
+    AsyncStore, BitTable, Bits, BitsMut, DeviceIdentification, ModbusServer, RegisterTable,
+    Registers, RegistersMut,
+};
 use rusty_modbus_types::{ExceptionCode, UnitId};
+use support::process_request;
 
 macro_rules! required_store_methods {
     () => {
-        async fn read_coils(&self, _: u16, _: u16, _: &mut [bool]) -> Result<usize, ExceptionCode> {
-            self.ordinary_calls.fetch_add(1, Ordering::SeqCst);
-            Err(ExceptionCode::IllegalDataAddress)
-        }
-
-        async fn write_coil(&self, _: u16, _: bool) -> Result<(), ExceptionCode> {
-            self.ordinary_calls.fetch_add(1, Ordering::SeqCst);
-            Err(ExceptionCode::IllegalDataAddress)
-        }
-
-        async fn write_coils(&self, _: u16, _: &[bool]) -> Result<(), ExceptionCode> {
-            self.ordinary_calls.fetch_add(1, Ordering::SeqCst);
-            Err(ExceptionCode::IllegalDataAddress)
-        }
-
-        async fn read_discrete_inputs(
+        async fn read_bits(
             &self,
+            _: BitTable,
             _: u16,
-            _: u16,
-            _: &mut [bool],
-        ) -> Result<usize, ExceptionCode> {
+            _: BitsMut<'_>,
+        ) -> Result<(), ExceptionCode> {
             self.ordinary_calls.fetch_add(1, Ordering::SeqCst);
             Err(ExceptionCode::IllegalDataAddress)
         }
 
-        async fn read_holding_registers(
+        async fn read_registers(
             &self,
+            _: RegisterTable,
             _: u16,
-            _: u16,
-            _: &mut [u16],
-        ) -> Result<usize, ExceptionCode> {
+            _: RegistersMut<'_>,
+        ) -> Result<(), ExceptionCode> {
             self.ordinary_calls.fetch_add(1, Ordering::SeqCst);
             Err(ExceptionCode::IllegalDataAddress)
         }
 
-        async fn write_register(&self, _: u16, _: u16) -> Result<(), ExceptionCode> {
+        async fn write_bits(&self, _: u16, _: Bits<'_>) -> Result<(), ExceptionCode> {
             self.ordinary_calls.fetch_add(1, Ordering::SeqCst);
             Err(ExceptionCode::IllegalDataAddress)
         }
 
-        async fn write_registers(&self, _: u16, _: &[u16]) -> Result<(), ExceptionCode> {
-            self.ordinary_calls.fetch_add(1, Ordering::SeqCst);
-            Err(ExceptionCode::IllegalDataAddress)
-        }
-
-        async fn read_input_registers(
-            &self,
-            _: u16,
-            _: u16,
-            _: &mut [u16],
-        ) -> Result<usize, ExceptionCode> {
+        async fn write_registers(&self, _: u16, _: Registers<'_>) -> Result<(), ExceptionCode> {
             self.ordinary_calls.fetch_add(1, Ordering::SeqCst);
             Err(ExceptionCode::IllegalDataAddress)
         }
@@ -81,7 +62,7 @@ struct LegacyStore {
     ordinary_calls: AtomicUsize,
 }
 
-impl DataStore for LegacyStore {
+impl AsyncStore for LegacyStore {
     required_store_methods!();
 }
 
@@ -89,24 +70,24 @@ struct AtomicStore {
     ordinary_calls: AtomicUsize,
     mask_calls: AtomicUsize,
     read_write_calls: AtomicUsize,
-    read_write_count: usize,
+    fills_answer: bool,
 }
 
 impl AtomicStore {
-    fn new(read_write_count: usize) -> Self {
+    fn new(fills_answer: bool) -> Self {
         Self {
             ordinary_calls: AtomicUsize::new(0),
             mask_calls: AtomicUsize::new(0),
             read_write_calls: AtomicUsize::new(0),
-            read_write_count,
+            fills_answer,
         }
     }
 }
 
-impl DataStore for AtomicStore {
+impl AsyncStore for AtomicStore {
     required_store_methods!();
 
-    async fn atomic_mask_write_register(
+    async fn mask_write_register(
         &self,
         address: u16,
         and_mask: u16,
@@ -117,21 +98,21 @@ impl DataStore for AtomicStore {
         Ok(())
     }
 
-    async fn atomic_read_write_registers_be(
+    async fn read_write_registers(
         &self,
         read_address: u16,
-        read_quantity: u16,
+        mut read: RegistersMut<'_>,
         write_address: u16,
-        write_quantity: u16,
-        write_values: &[u8],
-        out: &mut [u8],
-    ) -> Result<usize, ExceptionCode> {
+        write: Registers<'_>,
+    ) -> Result<(), ExceptionCode> {
         self.read_write_calls.fetch_add(1, Ordering::SeqCst);
-        assert_eq!((read_address, read_quantity), (0, 1));
-        assert_eq!((write_address, write_quantity), (1, 1));
-        assert_eq!(write_values, [0x12, 0x34]);
-        out.copy_from_slice(&[0xCA, 0xFE]);
-        Ok(self.read_write_count)
+        assert_eq!((read_address, read.len()), (0, 1));
+        assert_eq!((write_address, write.len()), (1, 1));
+        assert_eq!(write.as_be_bytes(), [0x12, 0x34]);
+        if self.fills_answer {
+            read.set(0, 0xCAFE);
+        }
+        Ok(())
     }
 }
 
@@ -276,10 +257,10 @@ async fn compound_operations_fail_closed_for_legacy_stores() {
     let store = LegacyStore::default();
     let device_id = DeviceIdentification::default();
 
-    let fc16 = handler::process_request(FC16_REQUEST, UnitId(1), &store, &device_id)
+    let fc16 = process_request(FC16_REQUEST, UnitId(1), &store, &device_id)
         .await
         .unwrap();
-    let fc17 = handler::process_request(FC17_REQUEST, UnitId(1), &store, &device_id)
+    let fc17 = process_request(FC17_REQUEST, UnitId(1), &store, &device_id)
         .await
         .unwrap();
 
@@ -290,13 +271,13 @@ async fn compound_operations_fail_closed_for_legacy_stores() {
 
 #[tokio::test]
 async fn capable_compound_hooks_are_called_once() {
-    let store = AtomicStore::new(1);
+    let store = AtomicStore::new(true);
     let device_id = DeviceIdentification::default();
 
-    let fc16 = handler::process_request(FC16_REQUEST, UnitId(1), &store, &device_id)
+    let fc16 = process_request(FC16_REQUEST, UnitId(1), &store, &device_id)
         .await
         .unwrap();
-    let fc17 = handler::process_request(FC17_REQUEST, UnitId(1), &store, &device_id)
+    let fc17 = process_request(FC17_REQUEST, UnitId(1), &store, &device_id)
         .await
         .unwrap();
 
@@ -308,9 +289,9 @@ async fn capable_compound_hooks_are_called_once() {
 }
 
 #[tokio::test]
-async fn fc17_bad_atomic_result_count_returns_server_device_failure() {
-    let store = AtomicStore::new(0);
-    let response = handler::process_request(
+async fn fc17_sends_zeros_for_registers_that_the_store_leaves_out() {
+    let store = AtomicStore::new(false);
+    let response = process_request(
         FC17_REQUEST,
         UnitId(1),
         &store,
@@ -319,20 +300,20 @@ async fn fc17_bad_atomic_result_count_returns_server_device_failure() {
     .await
     .unwrap();
 
-    assert_eq!(response, [0x97, 0x04]);
+    assert_eq!(response, [0x17, 0x02, 0x00, 0x00]);
     assert_eq!(store.read_write_calls.load(Ordering::SeqCst), 1);
     assert_eq!(store.ordinary_calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
 async fn malformed_compound_requests_do_not_invoke_atomic_hooks() {
-    let store = AtomicStore::new(1);
+    let store = AtomicStore::new(true);
     let device_id = DeviceIdentification::default();
 
-    let fc16 = handler::process_request(&FC16_REQUEST[..6], UnitId(1), &store, &device_id)
+    let fc16 = process_request(&FC16_REQUEST[..6], UnitId(1), &store, &device_id)
         .await
         .unwrap();
-    let fc17 = handler::process_request(&FC17_REQUEST[..11], UnitId(1), &store, &device_id)
+    let fc17 = process_request(&FC17_REQUEST[..11], UnitId(1), &store, &device_id)
         .await
         .unwrap();
 

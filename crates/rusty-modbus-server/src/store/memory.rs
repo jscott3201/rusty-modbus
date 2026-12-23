@@ -3,6 +3,9 @@
 use std::collections::HashMap;
 
 use parking_lot::RwLock;
+use rusty_modbus_core::server::{
+    BitTable as BitTableKind, Bits, BitsMut, RegisterTable, Registers, RegistersMut,
+};
 use rusty_modbus_types::{
     DiagnosticSubFunction, ExceptionCode, MAX_RW_READ_REGISTERS, MAX_RW_WRITE_REGISTERS,
 };
@@ -10,8 +13,9 @@ use rusty_modbus_types::{
 use crate::file_record::{self, MAX_RECORD_NUMBER, MIN_FILE_NUMBER, RECORD_COUNT};
 
 use super::{
-    DataStore, MAX_DIAGNOSTIC_RESPONSE_DATA_LEN, MAX_FILE_RECORD_REGISTERS, MAX_SERVER_ID_BYTES,
-    bits::BitTable, pack_registers_be, validate_packed_coils, validate_register_values_be,
+    AsyncStore, DataStore, MAX_DIAGNOSTIC_RESPONSE_DATA_LEN, MAX_FILE_RECORD_REGISTERS,
+    MAX_SERVER_ID_BYTES, bits::BitTable, pack_registers_be, validate_packed_coils,
+    validate_register_values_be,
 };
 
 /// Maximum number of entries in any Modbus data table.
@@ -196,6 +200,30 @@ impl InMemoryStore {
         let index = check_setup_address("coils", address, coils.len())?;
         coils.set(index, value);
         Ok(())
+    }
+
+    /// Reads a holding register, for example to see what a client wrote.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::AddressOutOfRange`] if `address` is outside the
+    /// configured holding-register table.
+    pub fn holding_register(&self, address: u16) -> Result<u16, StoreError> {
+        let regs = self.holding_registers.read();
+        let index = check_setup_address("holding_registers", address, regs.len())?;
+        Ok(regs[index])
+    }
+
+    /// Reads a coil, for example to see what a client wrote.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::AddressOutOfRange`] if `address` is outside the
+    /// configured coil table.
+    pub fn coil(&self, address: u16) -> Result<bool, StoreError> {
+        let coils = self.coils.read();
+        let index = check_setup_address("coils", address, coils.len())?;
+        Ok(coils.get(index))
     }
 
     /// Seed a single file-record register (for test/app setup). The file and
@@ -681,5 +709,134 @@ impl DataStore for InMemoryStore {
             }
             _ => Err(ExceptionCode::IllegalFunction),
         }
+    }
+}
+
+/// Each method takes one lock once, so a request sees no half of another one.
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "each call must run when its future is awaited, not when the future is made"
+)]
+impl AsyncStore for InMemoryStore {
+    async fn read_bits(
+        &self,
+        table: BitTableKind,
+        address: u16,
+        mut values: BitsMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        let table = match table {
+            BitTableKind::Coil => &self.coils,
+            BitTableKind::DiscreteInput => &self.discrete_inputs,
+        };
+        values.copy_from_table(table.read().view(), address)
+    }
+
+    async fn read_registers(
+        &self,
+        table: RegisterTable,
+        address: u16,
+        mut values: RegistersMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        let table = match table {
+            RegisterTable::Holding => &self.holding_registers,
+            RegisterTable::Input => &self.input_registers,
+        };
+        values.copy_from_table(&table.read(), address)
+    }
+
+    async fn write_bits(&self, address: u16, values: Bits<'_>) -> Result<(), ExceptionCode> {
+        values.copy_to_table(&mut self.coils.write().view_mut(), address)
+    }
+
+    async fn write_registers(
+        &self,
+        address: u16,
+        values: Registers<'_>,
+    ) -> Result<(), ExceptionCode> {
+        values.copy_to_table(&mut self.holding_registers.write(), address)
+    }
+
+    async fn mask_write_register(
+        &self,
+        address: u16,
+        and_mask: u16,
+        or_mask: u16,
+    ) -> Result<(), ExceptionCode> {
+        let mut table = self.holding_registers.write();
+        let register = table
+            .get_mut(usize::from(address))
+            .ok_or(ExceptionCode::IllegalDataAddress)?;
+        *register = (*register & and_mask) | (or_mask & !and_mask);
+        Ok(())
+    }
+
+    async fn read_write_registers(
+        &self,
+        read_address: u16,
+        mut read: RegistersMut<'_>,
+        write_address: u16,
+        write: Registers<'_>,
+    ) -> Result<(), ExceptionCode> {
+        let mut table = self.holding_registers.write();
+        // The read comes after the write, but its range has to be right before it.
+        check_range(read_address, read.len(), table.len())?;
+        write.copy_to_table(&mut table, write_address)?;
+        read.copy_from_table(&table, read_address)
+    }
+
+    async fn read_exception_status(&self) -> Result<u8, ExceptionCode> {
+        Ok(*self.exception_status.read())
+    }
+
+    async fn server_id(&self, answer: &mut [u8]) -> Result<usize, ExceptionCode> {
+        let server_id = self.server_id.read();
+        answer
+            .get_mut(..server_id.len())
+            .ok_or(ExceptionCode::ServerDeviceFailure)?
+            .copy_from_slice(&server_id);
+        Ok(server_id.len())
+    }
+
+    async fn read_file_record(
+        &self,
+        file: u16,
+        record: u16,
+        mut values: RegistersMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        let files = self.files.read();
+        let file = files.get(&file).ok_or(ExceptionCode::IllegalDataAddress)?;
+        values.copy_from_table(file, record)
+    }
+
+    /// A file is made, or made longer, by the write that needs it.
+    async fn write_file_record(
+        &self,
+        file: u16,
+        record: u16,
+        values: Registers<'_>,
+    ) -> Result<(), ExceptionCode> {
+        file_record::validate_range(file, record, values.len())?;
+        let mut files = self.files.write();
+        let file = files.entry(file).or_default();
+        let end = usize::from(record) + values.len();
+        if end > file.len() {
+            file.resize(end, 0);
+        }
+        values.copy_to_table(file, record)
+    }
+
+    async fn read_fifo_queue(
+        &self,
+        address: u16,
+        mut values: RegistersMut<'_>,
+    ) -> Result<usize, ExceptionCode> {
+        let queues = self.fifo_queues.read();
+        let queue = queues
+            .get(&address)
+            .ok_or(ExceptionCode::IllegalDataAddress)?;
+        for (index, &value) in queue.iter().enumerate().take(values.len()) {
+            values.set(index, value);
+        }
+        Ok(queue.len())
     }
 }

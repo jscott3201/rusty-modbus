@@ -15,6 +15,7 @@ mod file_record;
 pub mod handler;
 mod lifecycle;
 mod response_encode;
+mod serve;
 pub mod server;
 pub mod store;
 #[cfg(feature = "tls")]
@@ -23,9 +24,14 @@ pub mod tls;
 pub use config::{DeviceIdentification, ServerConfig};
 pub use error::{ServerConfigError, ServerError};
 pub use lifecycle::{ServerMetrics, ShutdownOutcome};
+pub use rusty_modbus_core::server::{
+    Access, BitTable, Bits, BitsMut, CommEventCounter, Destination, Done, RegisterTable, Registers,
+    RegistersMut, Reply, Store,
+};
+pub use serve::serve;
 pub use server::ModbusServer;
 pub use store::memory::{InMemoryStore, StoreConfig, StoreError};
-pub use store::{CommEventLog, CommEventLogMeta, DataStore};
+pub use store::{AsyncStore, CommEventLog, CommEventLogMeta, DataStore, Locked};
 #[cfg(feature = "tls")]
 pub use tls::{
     IdentityTlsConfigError, TlsModbusServer, TlsModbusServerConfig, TlsServerMetrics,
