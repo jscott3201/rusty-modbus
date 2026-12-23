@@ -27,6 +27,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   takes the pending request for the responses that have no length of their own: FC
   0x08 sub-function 0x0000, custom functions, and FC 0x2B types other than 0x0E.
   `PendingRequest::check_answer_length` tells before sending whether it will.
+- `rusty_modbus_core::rtu::PendingRequest::check_answer` tells whether an answer fits its
+  request, and returns an `AnswerError` if not.
+- `RtuConfig::with_quiet_time` sets how long a serial line must be silent after a fault
+  before the next request, 200 ms by default. `RtuConfig::with_turnaround_time` sets how
+  long the next request waits after a request that gets no answer, 100 ms by default.
 - `rusty_modbus_core::rtu::Timing` also computes t1.5 and t3.5 for characters of 10
   bits, such as 8N1.
 - `SerialSink::send_with_answer_length` and `RtuTcpSink::send_with_answer_length` send a
@@ -82,11 +87,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking:** the timers for 8N1 follow its 10 bits per character. The old `RtuConfig`
   counted 11.
 - **Breaking:** the RTU halves, serial and RTU-over-TCP, work on one request at a time.
-  Sending a request gives up the one before it, and the read half returns only answers
-  to the pending request, with the header that the request was sent with. A fault that
-  ends the connection closes it at once, also while both halves still exist.
-- **Breaking:** `TransportError` has a new variant, `FrameDropped`: the frame was bad,
-  but the transport still works. It names the request that failed.
+  A request is pending until its answer has come or the time for it has ended, also when
+  its caller has given up. The next one waits for that on serial, and closes the
+  connection on RTU-over-TCP. The read half returns only answers to the pending request,
+  with the header that the request was sent with. A fault that ends the connection closes
+  it at once, also while both halves still exist.
+- **Breaking:** `RtuConfig::response_timeout`, and `TcpConfig::read_timeout` for
+  RTU-over-TCP, now limit the time for an answer, from the end of sending. They used to
+  limit one call to `recv`, and `ModbusClient` ignored them. With no request pending,
+  `recv` waits without a limit.
+- **Breaking:** an RTU-over-TCP connection closes when no answer comes in time, or when an
+  answer does not fit its request. Later requests, and retries, fail as not connected.
+- **Breaking:** an RTU client refuses an answer that does not fit its request in the
+  transport: another function, count, sub-function or type, or other fields in the echo of
+  a write. The error is `FrameError::AnswerMismatch` in a `TransportError`. It used to be
+  `ClientError::UnexpectedResponseEcho` or another error of the typed method, or a timeout.
+- **Breaking:** `TransportError` has three new variants, which name what happened to one
+  request. `FrameDropped`: its answer was bad, but the transport still works. `NoAnswer`:
+  no answer came in time. `LineBusy`: the line did not become free, and nothing was sent.
 - **Breaking:** `TransportError`, `FrameError`, `RtuConfigError` and `RtuSerialFormat` are
   `#[non_exhaustive]`, so a match on them needs a wildcard arm.
 - **Breaking:** `RtuUnitIdRole::ResponderSource` is gone. A client takes answers only from
@@ -112,11 +130,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   request, with `TransportError::FrameDropped`. It used to end the client.
 - A serial client passes over answers from units 0 and 248 to 255, as from any other unit
   that it did not ask. They used to end the client.
-- A serial client drops bytes that arrive when no request is pending, and waits until the
-  line has been silent for t3.5 since the last byte sent or received. It used to count
-  only from the last byte sent.
-- An RTU client no longer returns an answer that came before a timeout, but was not yet
-  handled, as the result of the next request.
+- A serial client drops bytes that arrive when no request is pending. Before a request it
+  waits until the line has been silent for t3.5 since the last byte sent or received. It
+  used to count only from the last byte sent.
+- An RTU client no longer returns a late answer as the result of the next request. After a
+  timeout, a bad frame or another fault, a serial client sends nothing until the line has
+  been silent for the quiet time, and RTU-over-TCP closes the connection. RTU has no request
+  number, so an answer that comes after the quiet time can still be taken for the next one.
+- After a broadcast, a serial client gives the devices the turnaround time before the next
+  request.
 - A request that was admitted, but not yet sent, when `abort()` ran or the time limit of
   `shutdown()` ended could wait for ever. It now ends with `ClientError::ShuttingDown`.
 

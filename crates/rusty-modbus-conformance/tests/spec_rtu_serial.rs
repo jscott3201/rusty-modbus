@@ -533,6 +533,35 @@ async fn a_request_on_a_busy_line_fails_unsent_and_the_next_one_goes_out() {
     tokio::join!(device, caller);
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_devices_have_the_turnaround_time_after_a_broadcast() {
+    let (mut line, port) = duplex(1024);
+    let client = client(
+        SerialTransport::from_stream(port, &config()),
+        CLIENT_TIMEOUT,
+    );
+    let device = async {
+        let mut request = [0; 8];
+        line.read_exact(&mut request).await.unwrap();
+        assert_eq!(request[..], frame(0, &[0x06, 0, 7, 0, 1]));
+        let broadcast = Instant::now();
+        line.read_exact(&mut request).await.unwrap();
+        let waited = broadcast.elapsed();
+        line.write_all(&answer(1, 2)).await.unwrap();
+        waited
+    };
+    let caller = async {
+        client.write_single_register(UnitId(0), 7, 1).await.unwrap();
+        assert_eq!(read(&client).await.unwrap(), [2]);
+    };
+
+    let (waited, ()) = tokio::join!(device, caller);
+    // The time to send the broadcast comes on top.
+    let sending = 8 * config().resolve().character_time();
+    let late = waited.checked_sub(config().turnaround_time() + sending);
+    assert!(late.unwrap() < Duration::from_millis(3), "{late:?}");
+}
+
 /// The wait for silence alone takes longer than the response timeout here, and so does the
 /// time that a request takes to leave.
 #[tokio::test(start_paused = true)]

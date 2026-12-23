@@ -10,15 +10,17 @@ and a diagnostic CLI.
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 > [!WARNING]
-> **The RTU client and the gateway are not ready for live equipment.** Use them
-> on a test bench only.
->
-> - After a timeout, an RTU client can return the late answer as the result of
->   the next request. This affects serial and RTU-over-TCP.
-> - The gateway opens a connection for each request, so requests can overlap on
->   one RTU line.
->
-> Modbus TCP matches each response to its request and does not have these faults.
+> **The gateway is not ready for live equipment.** Use it on a test bench only. It
+> opens a connection for each request, so requests can overlap on one RTU line.
+
+Two limits remain for an RTU client:
+
+- RTU has no request number. After a timeout, the client sends nothing on a serial line
+  until it has been quiet for a set time, 200 ms by default. An answer that comes even
+  later can still be taken for the answer to the next request. The response timeout and the
+  quiet time together have to cover your slowest device.
+- Some serial adapters return the bytes that the client sends. The answer to many writes
+  is a copy of the request, so such a write looks answered even if no device is there.
 
 ## Conformance scope
 

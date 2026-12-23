@@ -134,13 +134,19 @@ authorization policy. See [ADR 0010](adr/0010-identity-only-tls-server.md).
 
 `SerialTransport::open` takes a path and an `RtuConfig`, and returns the two halves of a
 transport for `ModbusClient::from_rtu_transport`. `RtuConfig::new` needs a baud rate, a
-character format and a response timeout, and refuses a baud rate of zero. Nothing has a
-default. The formats are 8E1, 8O1, 8N2 and 8N1. 8N1 is not in the serial guide, but many
+character format and a response timeout, and refuses a baud rate of zero. None of these has
+a default. The formats are 8E1, 8O1, 8N2 and 8N1. 8N1 is not in the serial guide, but many
 devices use it. `SerialTransport::from_stream` takes a byte stream that is already open
 instead of a path. It never flushes the stream.
 
+`RtuConfig::with_quiet_time` sets how long the line must be silent after a fault. The
+default is 200 ms, or t3.5 if that is longer, and a time below t3.5 is refused. It must be
+longer than the port takes to deliver bytes. A longer one protects against slower devices,
+and makes each request to a dead device cost more. `RtuConfig::with_turnaround_time` sets
+how long the next request waits after a request that gets no answer. The default is 100 ms.
+
 `RtuConfig::resolve` returns a `ResolvedRtuConfig` with the parity and stop bits, the
-response timeout, the character time, t1.5, t3.5 and the timing mode. Through 19,200
+three times above, the character time, t1.5, t3.5 and the timing mode. Through 19,200
 bit/s the timers are computed from the real character length, 10 bits for 8N1 and 11 for
 the others, and each is rounded up to whole nanoseconds. Above that they are fixed at 750
 microseconds and 1.75 milliseconds. Both halves return the snapshot that the port was
@@ -153,37 +159,56 @@ asked is dropped, and that includes 0 and 248 to 255. There is no physical RTU r
 ## RTU requests and answers
 
 The serial and RTU-over-TCP clients work alike, on one request at a time. The request is
-pending from the moment its sending starts. The end of its answer comes from the function
-code, the counts and the request, and the CRC is checked once at that length, so an answer
-can arrive in any number of pieces. The answer has the header that its request was sent
-with, and `TransportError::FrameDropped` names that header too. `ModbusClient` uses the
-transaction number in it, so what arrived before a request was sent is never its answer.
+pending from the moment its sending starts until its answer has come or the time for it has
+ended. That time is `RtuConfig::response_timeout` or `TcpConfig::read_timeout`, and it
+counts from the end of sending. With no request pending, `recv` waits without a limit. The
+end of an answer comes from its function code, its counts and the request, and the CRC is
+checked once at that length, so an answer can arrive in any number of pieces. The answer has
+the header that its request was sent with, and `TransportError::FrameDropped` and `NoAnswer`
+name that header too. `ModbusClient` uses the transaction number in it to fail or answer the
+right request.
 
 | Event | Serial | RTU-over-TCP |
 |---|---|---|
 | A request whose answer has no known length | `TransportError::Frame`; nothing is sent | The same |
 | An answer from another unit | Dropped; the wait goes on | The same |
-| A wrong CRC, or no valid length | `TransportError::FrameDropped`; the client goes on | `TransportError::Frame`; the connection closes |
-| Bytes with no request pending | Dropped | The connection closes |
+| No answer in time | `TransportError::NoAnswer`; wait for quiet | `TransportError::NoAnswer`; the connection closes |
+| A wrong CRC, no valid length, or an answer that does not fit the request | `TransportError::FrameDropped`; wait for quiet | `TransportError::Frame`; the connection closes |
+| Sending stops partway | The error of the request; wait for quiet | The error of the request; the connection closes |
+| Bytes with no request pending | Dropped; wait for quiet | The connection closes |
+| A new request while another one is pending | It waits | `TransportError::Disconnected`; the connection closes |
+| A request that gets no answer | The next one waits for the turnaround time | The next one can go out at once |
 
 `send_with_answer_length` on `SerialSink` and `RtuTcpSink` takes a `LengthRule` for a
 custom function or an FC 0x2B type other than 0x0E. `ModbusClient` has no call for these.
 
-A connection that closes does so at once, also while both halves still exist.
+A connection that closes does so at once, also while both halves still exist. It stays
+closed: `ModbusClient` then returns `ClientError::NotConnected`.
 
-On serial a request goes out after t3.5 of silence since the last byte sent or received.
-Waiting for silence and writing the request can take the response timeout and t3.5
-together, and then give `TransportError::Timeout`. Sending returns when the last byte has
-left. That is worked out as the time of writing plus one character time for each byte,
-because asking the driver would block the thread. A USB adapter may hold the bytes longer
-than that.
+On serial a request goes out after t3.5 of silence since the last byte sent or received. To
+wait for quiet means to wait until the line has been silent for the quiet time. That counts
+from the last byte, or from the end of the failed request's response timeout if that is
+later, because the real answer can still come until then. The client drops what arrives.
 
-The response timeout of `RtuConfig` also limits one call to `recv`. In `ModbusClient`,
-`ClientConfig::timeout` limits the wait for an answer. It counts from the start of the
-request, so it has to cover the silence and the sending too.
+A request waits for the line no longer than the response timeout and the quiet time
+together. Then it fails with `TransportError::LineBusy`. Nothing was sent, so this does not
+make the next request wait longer, does not retire the session, and is not retried. Writing
+may take the response timeout and the time that the bytes need to leave. After that it gives
+`TransportError::Timeout`, and the request counts as sent in part.
 
-The client does not yet wait for a quiet line after a timeout or a bad frame. A late
-answer that starts after the next request was sent is taken for the answer to it.
+Sending returns when the last byte has left. That is worked out as the time of writing plus
+one character time for each byte, because asking the driver would block the thread. A USB
+adapter may hold the bytes longer than that.
+
+`ModbusClient` reports `NoAnswer` as `ClientError::Timeout`. Its own `ClientConfig::timeout`
+limits a whole attempt: the wait for the line, the sending and the answer. If it ends first,
+the caller gets its timeout, but the request stays pending in the transport. Set it above
+two response timeouts and the quiet time, or a request that follows a fault can time out
+before it is sent.
+
+RTU has no request number. An answer that comes after the quiet time can still be taken for
+the answer to the next request. And if a port returns the client's own bytes, a write whose
+answer repeats the request looks answered.
 
 ## Protocol core
 
@@ -206,6 +231,12 @@ type other than 0x0E, the caller states a `LengthRule`: a fixed size, or the pos
 of an 8-bit or 16-bit count. Without the request these answers have no length.
 `PendingRequest::check_answer_length` tells before sending whether the answer will have
 one, and `expects_answer` whether one is due.
+
+`PendingRequest::check_answer` tells whether an answer from the right unit fits the request,
+and returns an `AnswerError` if not. It checks the function with or without the exception
+bit, the count of a read, the fields that a write repeats, the FC 0x08 sub-function and the
+FC 0x2B type, and that the codec can decode the rest. When the caller has stated the length
+of the answer, it checks only the function and the FC 0x2B type.
 
 `Assembler` takes each byte with its arrival time. A silence of more than t1.5 and
 less than t3.5, or a 257th byte, discards the frame and ignores input until the line

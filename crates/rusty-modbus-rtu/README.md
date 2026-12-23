@@ -2,11 +2,6 @@
 
 Modbus RTU transport — serial and RTU-over-TCP
 
-> [!WARNING]
-> **Not ready for live equipment.** After a timeout, a client can return the late
-> answer as the result of the next request. See the
-> [project README](https://github.com/jscott3201/rusty-modbus#readme).
-
 ## Serial port
 
 ```rust
@@ -22,8 +17,26 @@ character length and are rounded up to whole nanoseconds. Both halves return the
 `SerialTransport::from_stream` takes a byte stream that is already open instead of a path.
 It never flushes the stream.
 
-The response timeout limits one wait for an answer when you use the two halves yourself. In
-`ModbusClient`, `ClientConfig::timeout` does that.
+Three times belong to the line:
+
+| `RtuConfig` | Default | What it is |
+|---|---|---|
+| `response_timeout` | none | The time for an answer to arrive in full, from the end of sending |
+| `with_quiet_time` | 200 ms, or t3.5 if that is longer | How long the line must be silent after a fault before the next request |
+| `with_turnaround_time` | 100 ms | How long the next request waits after a request that gets no answer |
+
+The quiet time keeps a late answer away from the next request. It must be longer than the
+port takes to deliver bytes. A longer one protects against slower devices. It is also the
+price of a fault: each request to a dead device takes the response timeout and the quiet
+time from the others on the line.
+
+`ClientConfig::timeout` in `ModbusClient` limits a whole attempt, with the wait for the line,
+the sending and the answer. After a fault, a request can wait for the line for the response
+timeout and the quiet time together. Set `ClientConfig::timeout` above that and one more
+response timeout. If it is shorter, a request that follows a fault can time out before it is
+sent.
+
+For RTU-over-TCP, `TcpConfig::read_timeout` is the time for an answer.
 
 Enable the crate's `serial` feature for physical ports. Through the `rusty-modbus`
 facade, use `rtu-serial`; the smaller `rtu` feature does not pull in `tokio-serial`.
@@ -32,14 +45,19 @@ facade, use `rtu-serial`; the smaller `rtu` feature does not pull in `tokio-seri
 
 Serial and RTU-over-TCP clients share these rules:
 
-- One request is pending at a time. Sending a request gives up the one before it.
+- One request is pending at a time, until its answer has come or the time for it has
+  ended. A caller that gives up earlier does not change that.
 - The end of an answer comes from its function code, its counts and the pending request.
   The CRC is checked once, at that length. It does not matter how many pieces the answer
   arrives in.
 - An answer from another unit is dropped, and the wait goes on.
-- An answer has the header that its request was sent with, and so has
-  `TransportError::FrameDropped`. If another request has started by then, the header tells
-  the two apart.
+- An answer has to fit its request: the function, the count of a read, the fields that a
+  write repeats, the FC 0x08 sub-function and the FC 0x2B type. The error for one that does
+  not fit is `FrameError::AnswerMismatch`. When you state the length of an answer, only its
+  function and the FC 0x2B type are checked.
+- An answer has the header that its request was sent with. `TransportError::FrameDropped`
+  and `NoAnswer` name that header too. If another request has started by then, the header
+  tells the two apart.
 - A request whose answer has no known length is not sent. The error is
   `FrameError::IndeterminateRtuFrameLength`. These are custom, reserved and unknown
   functions, such as 0x09, FC 0x2B types other than 0x0E, and FC 0x08 sub-functions other
@@ -50,17 +68,36 @@ They differ in the rest:
 
 | | Serial | RTU-over-TCP |
 |---|---|---|
-| Wrong CRC, or no valid length | The request fails with `TransportError::FrameDropped`, and the next one works | The connection closes |
-| Bytes with no request pending | Dropped | The connection closes |
-| Before a request | t3.5 of silence since the last byte sent or received | No wait |
+| No answer in time | `TransportError::NoAnswer`, then wait for quiet | `TransportError::NoAnswer`, and the connection closes |
+| Wrong CRC, no valid length, or an answer that does not fit | `TransportError::FrameDropped`, then wait for quiet | `TransportError::Frame`, and the connection closes |
+| A request that was sent only in part | Its own error, then wait for quiet | Its own error, and the connection closes |
+| Bytes with no request pending | Dropped, then wait for quiet | The connection closes |
+| A new request while another one is pending | It waits | The connection closes |
+| Before any other request | t3.5 of silence since the last byte sent or received | No wait |
+| After a broadcast, or FC 0x08 sub-function 0x0004 | The turnaround time, from the end of sending | No wait |
 | Sending returns | When the last byte has left, by the baud rate | When the bytes are written |
 | Units | 0 to 247 | 0 to 255 |
+
+**Wait for quiet** means that no request goes out until the line has been silent for the
+quiet time. The silence counts from the last byte, or from the end of the failed request's
+response timeout if that is later, because the real answer can still come until then. What
+arrives is dropped.
+
+A request waits for the line no longer than the response timeout and the quiet time
+together. Then it fails with `TransportError::LineBusy`, and nothing was sent.
+
+A connection that closed stays closed. Later requests fail as not connected, and you open a
+new client.
 
 A USB adapter may hold bytes longer than the baud rate says. The silence before the next
 request is then shorter on the line by that time.
 
-A serial line is not yet given time to become quiet after a timeout or a bad frame. The
-rest of a late answer can then still reach the next request.
+Two limits remain:
+
+- RTU has no request number. An answer that comes after the quiet time can still be taken
+  for the answer to the next request.
+- Some adapters return the bytes that the client sends. The answer to many writes is a copy
+  of the request, so such a write looks answered even if no device is there.
 
 ## Timed frame assembly
 

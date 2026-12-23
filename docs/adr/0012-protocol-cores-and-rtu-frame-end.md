@@ -85,6 +85,11 @@ once sent. The next request then waits for a turnaround time, set per line.
 **A request is pending** from the moment its sending starts. The host passes in the
 bytes it already holds before that. A request given up earlier is just removed.
 
+The hosted transports do not see a caller give up. There a request stays pending until
+its answer has come or its timeout has ended. If the whole answer still comes in that
+time, the line is free. A new request before that waits on serial, and closes the
+connection on RTU-over-TCP.
+
 **The timeout** starts when sending ends. It must allow for the longest answer at the
 line's speed. Sending has a time limit of its own; past it, sending counts as stopped
 partway. A failed write may still have reached the device, so it is never sent again.

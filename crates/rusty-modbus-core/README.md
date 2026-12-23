@@ -3,8 +3,9 @@
 Modbus framing and RTU timing without I/O (no_std)
 
 - `mbap`: find a frame in a byte slice, check its header, and encode one.
-- `rtu`: check and encode a frame, find its length from the function code, compute
-  t1.5 and t3.5, and collect bytes into frames by their arrival times.
+- `rtu`: check and encode a frame, find its length from the function code, check that an
+  answer fits its request, compute t1.5 and t3.5, and collect bytes into frames by their
+  arrival times.
 - `crc` and `time`: CRC-16/Modbus, and nanosecond instants and durations.
 
 The crate has no allocator, clock, lock or log call. The host passes in the bytes
