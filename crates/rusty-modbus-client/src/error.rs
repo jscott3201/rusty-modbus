@@ -116,9 +116,10 @@ pub enum ClientError {
 impl ClientError {
     /// Whether sending the request had begun, in any attempt.
     ///
-    /// If it had, the result of a write is unknown. It may have been carried out, and it can
-    /// still arrive after the connection has closed. If not, nothing was sent, and it is safe to
-    /// make the request again.
+    /// If it had, the result of a write is unknown: it may have been carried out, or still be on
+    /// its way. To be sure that no more of it is sent, close the connection with
+    /// [`abort`](crate::ModbusClient::abort). If sending had not begun, nothing was sent, and it
+    /// is safe to make the request again.
     #[must_use]
     pub const fn sending_began(&self) -> bool {
         match self {

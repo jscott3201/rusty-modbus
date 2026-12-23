@@ -161,7 +161,7 @@ impl PooledConnection {
             .take()
             .expect("connection already returned or invalidated");
         match self.leased_stream(lease) {
-            Some(stream) => ModbusClient::from_stream(stream, config),
+            Some(stream) => stream.into_client(config),
             None => ModbusClient::from_stream(tokio::io::empty(), config),
         }
     }

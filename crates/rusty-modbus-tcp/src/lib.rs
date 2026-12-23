@@ -19,4 +19,4 @@ pub use error::{TcpError, TransportError};
 pub use listener::{
     ConnectionGuard, TcpServerListener, TcpServerMetrics, TcpServerMetricsSnapshot,
 };
-pub use transport::{TransportConnect, TransportSink, TransportStream};
+pub use transport::{OverTcp, TransportConnect, TransportSink, TransportStream};

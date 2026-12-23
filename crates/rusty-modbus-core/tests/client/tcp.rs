@@ -489,6 +489,7 @@ fn only_what_the_table_allows_is_sent_again() {
                 host.0.on_deadline(host.0.next_deadline().unwrap());
             });
             assert_eq!(count, after_loss, "{pdu:X?} {choice:?}");
+            assert_eq!(request.is_read(), after_loss > 1, "{pdu:X?} {choice:?}");
 
             let others: [fn(&mut Host<2>, u16, &[u8]); 7] = [
                 |host, id, answer| {

@@ -1664,3 +1664,36 @@ async fn raw_halves_that_are_out_of_step_give_a_client_without_connection() {
         .unwrap_err();
     assert!(!client.is_connected());
 }
+
+/// The operating system would otherwise go on sending the write that has failed.
+#[tokio::test]
+async fn a_leased_connection_is_reset_if_a_write_has_no_answer() {
+    for is_reusable in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let device = tokio::spawn(async move {
+            let mut stream = listener.accept().await.unwrap().0;
+            stream.read_exact(&mut [0; 12]).await.unwrap();
+            stream.read(&mut [0; 1]).await
+        });
+        let pool = ConnectionPool::new(pool_config());
+        let lease = pool.get(addr).await.unwrap();
+        let config = client_config(Duration::from_millis(20));
+        let write = async |client: &rusty_modbus_client::ModbusClient| {
+            let result = client.write_single_register(UnitId(1), 0, 5).await;
+            assert!(matches!(result, Err(ClientError::Timeout)), "{result:?}");
+        };
+        if is_reusable {
+            let session = lease.into_reusable_client(config).unwrap();
+            write(session.client()).await;
+            session.shutdown_and_return().await;
+        } else {
+            let client = lease.into_retiring_client(config);
+            write(&client).await;
+            client.shutdown().await;
+        }
+        let end = device.await.unwrap().map_err(|error| error.kind());
+        let reset = Err(std::io::ErrorKind::ConnectionReset);
+        assert_eq!(end, reset, "reusable: {is_reusable}");
+    }
+}

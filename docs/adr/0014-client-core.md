@@ -103,6 +103,13 @@ with 0 attempts.
 with the next request, after the caller was told that this one failed. The host drops the
 stream and does not shut it down in order, which could still send what TLS holds.
 
+**A write without an answer** must not leave after the close either. An operating system goes on
+sending what it has taken, also after an ordinary close and after the end of the process. So a host
+on TCP tells the socket to drop its unsent bytes on close (`SO_LINGER` with 0) before it hands a
+write over, and takes that back once an answer to this or a later request has come. A reset can get
+lost, and the device then keeps a dead connection, so all other closes stay in order.
+`Request::is_read` tells which requests need it.
+
 **Strict mode** closes on every row except the first.
 
 **Transaction numbers** run from 1 to 65,535, and one that is still in use is skipped,

@@ -9,14 +9,15 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use rusty_modbus_client::{ClientConfig, ModbusClient};
-use rusty_modbus_frame::Frame;
 use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
+use rusty_modbus_frame::{Frame, FrameError, FrameHeader};
 use rusty_modbus_rtu::{RtuConfig, RtuSerialFormat};
 use rusty_modbus_server::{
     InMemoryStore, ModbusServer, ServerConfig, StoreConfig, TlsModbusServer,
 };
-use rusty_modbus_tls::TlsTransport;
-use rusty_modbus_types::UnitId;
+use rusty_modbus_tcp::{TransportError, TransportSink, TransportStream};
+use rusty_modbus_tls::{TlsServerListener, TlsTransport};
+use rusty_modbus_types::{MbapHeader, UnitId};
 use tokio::io::{AsyncRead, AsyncWrite, duplex};
 use tokio::net::TcpListener;
 use tokio_util::codec::Framed;
@@ -86,5 +87,43 @@ async fn clients_of_four_kinds_of_connection_fit_into_one_list() {
     for client in &clients {
         client.shutdown().await;
         assert!(!client.is_connected());
+    }
+}
+
+/// The operating system would otherwise go on sending a write that has failed.
+#[tokio::test]
+async fn a_tls_connection_is_reset_only_while_a_write_has_no_answer() {
+    let (_files, config, tls_client) = tls::fixture();
+    let listener = TlsServerListener::bind(config.listen_addr, &config.tls)
+        .await
+        .unwrap();
+    for has_write in [false, true] {
+        let stream = TlsTransport::connect_stream(listener.local_addr().unwrap(), &tls_client);
+        let (stream, device) = tokio::join!(stream, listener.accept());
+        let (mut sink, mut device, ..) = device.unwrap();
+        let client = ModbusClient::from_stream(stream.unwrap(), ClientConfig::default());
+
+        // With this answer, the client has also read what TLS sends after the handshake. An
+        // operating system resets a connection that is closed with unread bytes.
+        let answer = async {
+            assert_eq!(device.recv().await.unwrap().pdu[..], [0x03, 0, 0, 0, 1]);
+            let pdu = Bytes::from_static(&[0x03, 2, 0, 9]);
+            // The first request of a client has number 1.
+            let header = FrameHeader::Mbap(MbapHeader::new(1, 1, 4));
+            sink.send(Frame { header, pdu }).await.unwrap();
+        };
+        let (values, ()) = tokio::join!(client.read_holding_registers(UnitId(1), 0, 1), answer);
+        assert_eq!(values.unwrap(), [9]);
+        if has_write {
+            let client = client.clone();
+            tokio::spawn(async move { client.write_single_register(UnitId(1), 0, 5).await });
+            assert_eq!(device.recv().await.unwrap().pdu[..], [0x06, 0, 0, 0, 5]);
+        }
+
+        client.abort();
+        let end = device.recv().await.unwrap_err();
+        let was_reset = matches!(&end, TransportError::Frame(FrameError::Io(error))
+            if error.kind() == std::io::ErrorKind::ConnectionReset);
+        assert_eq!(was_reset, has_write, "{end:?}");
     }
 }

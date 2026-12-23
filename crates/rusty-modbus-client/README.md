@@ -91,10 +91,30 @@ one that empties a queue, and `Repeat::AsRead` for a custom function that has no
 ## Errors
 
 `ClientError::sending_began` tells after every failure whether sending had begun. If it returns
-`false`, nothing was sent. If it returns `true`, the result of a write is unknown. It may have been
-carried out, and it can still arrive after the connection has closed, because the operating system
-goes on sending what it has taken over. So check before you repeat it, and do not take one look at
-the device as proof that the write will not come.
+`false`, nothing was sent. If it returns `true`, the result of a write is unknown, so check before
+you repeat it.
+
+### A write that failed can still be on its way
+
+A write that timed out can arrive much later, for example when a broken network comes back. While
+the connection is open, the operating system goes on sending it. Close the connection with
+`abort()`, or use `ClientConfig::strict`, which closes it after each lost answer. Then nothing more
+of the write leaves this machine:
+
+- While a write has no answer, the client has told the socket to drop what it has not sent when it
+  closes. This also counts if the process dies. The device sees a reset. All other connections end
+  in order.
+- An answer in time, to the write or to a later request, shows that the write is not on this
+  machine any more. From then on, the connection ends in order again.
+- The reset also drops a broadcast that was sent after such a write and is still on this machine.
+- This works on a `TcpStream`, on `TlsTransport::connect_stream`, and on connections from the
+  pool. For another stream on top of TCP, implement `rusty_modbus_tcp::OverTcp`, and pass a
+  `Box<dyn OverTcp>` to `from_stream`. The client uses `SO_LINGER` for this, so do not set that
+  yourself.
+
+What had left before the close can still be carried out. It can be on the network, or in a gateway
+that waits for its serial line. So one look at the device right after a failure does not prove that
+the write will not come.
 
 `RetriesExhausted` has the number of attempts and the last error. It comes only if retries are
 on and the error is one after which the request may be sent again. All other errors are plain.

@@ -73,6 +73,11 @@ impl ModbusClient {
 
     /// Makes a client for Modbus/TCP on a connection that is open, such as one with TLS.
     ///
+    /// The client resets the connection if it closes while a write has no answer, so that the
+    /// operating system does not send the write later. It can do that on a
+    /// [`TcpStream`](tokio::net::TcpStream) and on a boxed
+    /// [`OverTcp`](rusty_modbus_tcp::OverTcp), and not on any other stream.
+    ///
     /// # Panics
     ///
     /// Panics if there is no Tokio runtime, because the client has a task.

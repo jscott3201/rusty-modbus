@@ -4,11 +4,25 @@
 //! other one receives. Uses native async fn in
 //! traits (RPITIT, Rust 1.85+) — no `async_trait` crate.
 
+use std::any::Any;
 use std::future::Future;
 
 use rusty_modbus_frame::Frame;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
 
 use crate::error::TransportError;
+
+/// A stream on top of a TCP connection, such as one with TLS.
+///
+/// The client of `rusty-modbus-client` finds the socket below a `Box<dyn OverTcp>`. It needs that
+/// so that a write which failed does not leave after the connection was closed.
+///
+/// A `Box<dyn OverTcp>` is also a `Box<dyn Any>`, which gives the stream back in its own type.
+pub trait OverTcp: AsyncRead + AsyncWrite + Any + Send + Unpin {
+    /// The connection below.
+    fn socket(&self) -> &TcpStream;
+}
 
 /// Write half of a transport — sends framed PDUs.
 pub trait TransportSink: Send {

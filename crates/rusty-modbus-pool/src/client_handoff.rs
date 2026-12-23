@@ -1,5 +1,6 @@
 //! Handing the TCP connection of a lease to a client, and taking it back.
 
+use std::any::Any;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -10,6 +11,7 @@ use parking_lot::Mutex;
 use rusty_modbus_client::{
     ClientConfig, ModbusClient, SessionRetirementReason, SessionReuseVerdict,
 };
+use rusty_modbus_tcp::OverTcp;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
@@ -67,6 +69,19 @@ impl LeasedStream {
         Self { stream, charge }
     }
 
+    /// The client has to find the socket. So it gets the stream in a box that has a method
+    /// for that.
+    pub(crate) fn into_client(self, config: ClientConfig) -> ModbusClient {
+        let stream: Box<dyn OverTcp> = Box::new(self);
+        ModbusClient::from_stream(stream, config)
+    }
+
+    /// Takes the stream back from a client that [`into_client`](Self::into_client) made.
+    async fn take_from(client: &ModbusClient) -> Option<Self> {
+        let stream: Box<dyn Any> = client.shutdown_and_take::<Box<dyn OverTcp>>().await?;
+        stream.downcast().ok().map(|stream| *stream)
+    }
+
     /// Makes the connection idle, unless the pool shuts down.
     fn return_to_pool(self) -> PooledClientReturnOutcome {
         let Self { stream, mut charge } = self;
@@ -87,6 +102,12 @@ impl LeasedStream {
             is_priority: charge.is_priority,
         });
         PooledClientReturnOutcome::ReturnedToIdle
+    }
+}
+
+impl OverTcp for LeasedStream {
+    fn socket(&self) -> &TcpStream {
+        &self.stream
     }
 }
 
@@ -276,7 +297,7 @@ impl PooledClientSession {
     pub(crate) fn new(stream: LeasedStream, config: ClientConfig) -> Self {
         let is_priority = stream.charge.is_priority;
         Self {
-            client: ModbusClient::from_stream(stream, config),
+            client: stream.into_client(config),
             is_priority,
             completion_recorded: false,
         }
@@ -296,7 +317,7 @@ impl PooledClientSession {
     /// with active-capacity release and idle insertion. Every other path retires
     /// the connection and releases its capacity charge exactly once.
     pub async fn shutdown_and_return(mut self) -> PooledClientReturnOutcome {
-        let stream = self.client.shutdown_and_take::<LeasedStream>().await;
+        let stream = LeasedStream::take_from(&self.client).await;
         let verdict = self.client.session_reuse_verdict();
         let outcome = match stream {
             // The client gives back only a connection that can be used again.
