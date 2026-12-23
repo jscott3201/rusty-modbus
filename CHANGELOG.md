@@ -85,6 +85,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `rusty_modbus_tcp::OverTcp` is for streams on top of TCP. `TlsTransport::connect_stream`
   returns a `Box<dyn OverTcp>`, and the client finds the socket below it.
 - `rusty_modbus_core::client::Request::is_read` tells whether a request counts as a read.
+- `ReadOnlyClient` is a client that has only the reads, for programs that must not change a
+  device. A write through it does not compile.
 - `TlsTransport::connect_stream` and `TcpTransport::connect_stream` return a plain stream, and
   `TcpTransport::split` and `unsplit` turn one into two halves and back.
 - `ModbusClient::from_serial_port` runs a serial client on any byte stream, such as a pipe in a

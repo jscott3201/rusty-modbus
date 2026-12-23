@@ -286,6 +286,10 @@ The client supports typed methods for the public client function-code surface:
 
 `request` sends a request PDU of your own and returns the PDU of the answer.
 
+`ReadOnlyClient::new` takes a `ModbusClient` and leaves only its reads: FC 0x01 to 0x04, 0x14,
+0x18 and 0x2B / MEI 0x0E. A write through it does not compile. A `ModbusClient` on the same
+connection, such as a clone that you kept, can still write.
+
 `ClientConfig` has the settings of a client: the time limits, the number of requests at a time
 (up to 16 on Modbus/TCP, 1 on RTU), the retries, the strict mode and the meaning of unit 0.
 `with` takes `RequestOptions` and returns a handle to the same connection whose requests have

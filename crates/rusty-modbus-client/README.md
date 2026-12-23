@@ -39,6 +39,25 @@ to which request, and what is sent again is decided by the client in
 [`rusty-modbus-core`](../rusty-modbus-core/README.md). The rules are in
 [ADR 0014](../../docs/adr/0014-client-core.md).
 
+## Only reading
+
+`ReadOnlyClient` has only the reads, for a program that must not change a device. A write through
+it does not compile. It is made from a client for any kind of connection:
+
+```rust,no_run
+# use rusty_modbus_client::{ClientError, ModbusClient, ReadOnlyClient};
+# use rusty_modbus_types::UnitId;
+# async fn example(client: ModbusClient) -> Result<(), ClientError> {
+let client = ReadOnlyClient::new(client);
+let values = client.read_holding_registers(UnitId(1), 0, 10).await?;
+# Ok(())
+# }
+```
+
+It has no `request`, because that sends any PDU. Clones that were made of the `ModbusClient`
+before can still write. Some devices also change something when they are read, for example a
+register that is cleared by reading it.
+
 ## Settings
 
 `ClientConfig` has the settings of a client, and `RequestOptions` those of single requests.
