@@ -1,6 +1,7 @@
 # ADR 0012: Protocol cores, and finding the end of an RTU frame
 
-Status: accepted. Replaces ADR 0001. Amends ADR 0002 and ADR 0004.
+Status: accepted. Replaces ADR 0001. Amends ADR 0002 and ADR 0004. Amended by
+[ADR 0014](0014-client-core.md) for requests that the caller gives up.
 
 `rusty-modbus-core` will hold the framing, client and server logic as state
 machines that do no I/O. The Tokio crates and firmware both drive the same code.
