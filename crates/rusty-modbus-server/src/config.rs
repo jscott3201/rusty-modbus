@@ -9,14 +9,15 @@ use rusty_modbus_tcp::config::TcpServerConfig;
 use crate::error::ServerConfigError;
 
 /// Server configuration. What the server serves is in [`Units`](crate::Units).
+///
+/// A connection runs one request at a time, in the order in which they arrive. Requests
+/// of different connections run at the same time.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     /// Address to listen on.
     pub listen_addr: SocketAddr,
     /// Maximum concurrent connections. Default: 64.
     pub max_connections: usize,
-    /// Maximum concurrent transactions per connection. Default: 16.
-    pub max_transactions: u16,
     /// Shutdown timeout. Default: 10s.
     pub shutdown_timeout: Duration,
     /// Underlying TCP server config.
@@ -28,7 +29,6 @@ impl Default for ServerConfig {
         Self {
             listen_addr: "0.0.0.0:502".parse().unwrap(),
             max_connections: 64,
-            max_transactions: 16,
             shutdown_timeout: Duration::from_secs(10),
             tcp_config: TcpServerConfig::default(),
         }
@@ -38,19 +38,12 @@ impl Default for ServerConfig {
 impl ServerConfig {
     /// Validate limits that must be usable before the listen socket is bound.
     ///
-    /// `max_transactions` is validated as configuration only. The current
-    /// server processes one request at a time per connection and does not
-    /// enforce this value at runtime.
-    ///
     /// # Errors
     ///
-    /// Returns the first zero connection, transaction, or shutdown limit.
+    /// Returns the first zero connection or shutdown limit.
     pub fn validate(&self) -> Result<(), ServerConfigError> {
         if self.max_connections == 0 {
             return Err(ServerConfigError::ZeroMaxConnections);
-        }
-        if self.max_transactions == 0 {
-            return Err(ServerConfigError::ZeroMaxTransactions);
         }
         if self.shutdown_timeout.is_zero() {
             return Err(ServerConfigError::ZeroShutdownTimeout);
@@ -141,15 +134,6 @@ mod tests {
         );
 
         let config = ServerConfig {
-            max_transactions: 0,
-            ..ServerConfig::default()
-        };
-        assert_eq!(
-            config.validate(),
-            Err(ServerConfigError::ZeroMaxTransactions)
-        );
-
-        let config = ServerConfig {
             shutdown_timeout: Duration::ZERO,
             ..ServerConfig::default()
         };
@@ -157,14 +141,5 @@ mod tests {
             config.validate(),
             Err(ServerConfigError::ZeroShutdownTimeout)
         );
-    }
-
-    #[test]
-    fn transaction_limit_above_client_ring_size_is_valid_configuration() {
-        let config = ServerConfig {
-            max_transactions: 17,
-            ..ServerConfig::default()
-        };
-        assert_eq!(config.validate(), Ok(()));
     }
 }

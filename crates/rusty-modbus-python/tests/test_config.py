@@ -71,6 +71,3 @@ class TestServerConfig:
     def test_invalid_shutdown_timeout(self, value):
         with pytest.raises(ValueError, match="shutdown_timeout_secs"):
             ServerConfig(shutdown_timeout_secs=value)
-
-    def test_transaction_limit_above_client_ring_size_is_accepted(self):
-        assert ServerConfig(max_transactions=17).max_transactions == 17

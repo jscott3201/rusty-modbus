@@ -9,9 +9,6 @@ pub enum ServerConfigError {
     /// A zero connection limit cannot admit any connection.
     #[error("max_connections must be greater than zero")]
     ZeroMaxConnections,
-    /// A zero transaction limit cannot describe valid request capacity.
-    #[error("max_transactions must be greater than zero")]
-    ZeroMaxTransactions,
     /// A zero timeout cannot provide a drain interval.
     #[error("shutdown_timeout must be nonzero")]
     ZeroShutdownTimeout,

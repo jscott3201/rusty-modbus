@@ -21,10 +21,6 @@ pub struct ServerArgs {
     #[arg(long, default_value_t = 64)]
     pub max_connections: usize,
 
-    /// Maximum concurrent transactions per connection.
-    #[arg(long, default_value_t = 16)]
-    pub max_transactions: u16,
-
     /// Seconds allowed for admitted requests to drain during shutdown.
     #[arg(
         long,
@@ -60,7 +56,6 @@ pub struct ServerCommandConfig {
     listen: SocketAddr,
     unit_id: UnitId,
     max_connections: usize,
-    max_transactions: u16,
     shutdown_timeout: Duration,
     table_size: usize,
     holding: Vec<String>,
@@ -76,7 +71,6 @@ impl ServerCommandConfig {
             listen: args.listen,
             unit_id,
             max_connections: args.max_connections,
-            max_transactions: args.max_transactions,
             shutdown_timeout: Duration::from_secs_f64(args.shutdown_timeout_secs),
             table_size: args.table_size,
             holding: args.holding,
@@ -122,7 +116,6 @@ pub async fn run(config: ServerCommandConfig) -> Result<(), String> {
         ServerConfig {
             listen_addr: config.listen,
             max_connections: config.max_connections,
-            max_transactions: config.max_transactions,
             shutdown_timeout: config.shutdown_timeout,
             ..ServerConfig::default()
         },

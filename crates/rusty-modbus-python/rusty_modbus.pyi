@@ -170,8 +170,6 @@ class ServerConfig:
     @property
     def max_connections(self) -> int: ...
     @property
-    def max_transactions(self) -> int: ...
-    @property
     def shutdown_timeout_secs(self) -> float: ...
 
     def __init__(
@@ -179,7 +177,6 @@ class ServerConfig:
         listen_addr: str = "127.0.0.1:0",
         unit_id: int = 1,
         max_connections: int = 64,
-        max_transactions: int = 16,
         shutdown_timeout_secs: float = 10.0,
     ) -> None: ...
     def __repr__(self) -> str: ...

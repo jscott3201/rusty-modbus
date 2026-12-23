@@ -112,7 +112,7 @@ async fn connect(
 }
 
 #[tokio::test]
-async fn invalid_limits_fail_before_bind_without_imposing_client_ring_maximum() {
+async fn invalid_limits_fail_before_bind() {
     let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = occupied.local_addr().unwrap();
     let store = Arc::new(InMemoryStore::new(StoreConfig::default()));
@@ -130,15 +130,9 @@ async fn invalid_limits_fail_before_bind_without_imposing_client_ring_maximum() 
     ));
     drop(occupied);
 
-    let server = ModbusServer::start(
-        ServerConfig {
-            max_transactions: 17,
-            ..config(Duration::from_secs(1))
-        },
-        store,
-    )
-    .await
-    .unwrap();
+    let server = ModbusServer::start(config(Duration::from_secs(1)), store)
+        .await
+        .unwrap();
     assert_eq!(server.stop().await, ShutdownOutcome::Drained);
 }
 

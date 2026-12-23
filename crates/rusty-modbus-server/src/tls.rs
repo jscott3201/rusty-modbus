@@ -64,8 +64,8 @@ pub enum TlsServerStartError {
 
 /// Configuration containing only controls enforced by identity-only TLS serving.
 ///
-/// No pipelining/transaction limit, outbound connect timeout, alternate port or
-/// keepalive knob is accepted and ignored. Each connection is sequential.
+/// No outbound connect timeout, alternate port or keepalive knob is accepted and ignored.
+/// Each connection is sequential.
 #[derive(Debug, Clone)]
 pub struct TlsModbusServerConfig {
     /// Explicit certificate configuration. mTLS is mandatory; callbacks are rejected.

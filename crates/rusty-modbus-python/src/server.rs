@@ -29,8 +29,6 @@ pub struct ServerConfig {
     #[pyo3(get)]
     pub max_connections: usize,
     #[pyo3(get)]
-    pub max_transactions: u16,
-    #[pyo3(get)]
     pub shutdown_timeout_secs: f64,
 }
 
@@ -41,14 +39,12 @@ impl ServerConfig {
         listen_addr=String::from("127.0.0.1:0"),
         unit_id=1,
         max_connections=64,
-        max_transactions=16,
         shutdown_timeout_secs=10.0,
     ))]
     fn new(
         listen_addr: String,
         unit_id: u8,
         max_connections: usize,
-        max_transactions: u16,
         shutdown_timeout_secs: f64,
     ) -> PyResult<Self> {
         if listen_addr.parse::<SocketAddr>().is_err() {
@@ -56,9 +52,6 @@ impl ServerConfig {
         }
         if max_connections == 0 {
             return Err(PyValueError::new_err("max_connections must be >= 1"));
-        }
-        if max_transactions == 0 {
-            return Err(PyValueError::new_err("max_transactions must be >= 1"));
         }
         if !shutdown_timeout_secs.is_finite() || shutdown_timeout_secs <= 0.0 {
             return Err(PyValueError::new_err(
@@ -72,7 +65,6 @@ impl ServerConfig {
             listen_addr,
             unit_id,
             max_connections,
-            max_transactions,
             shutdown_timeout_secs,
         })
     }
@@ -80,12 +72,8 @@ impl ServerConfig {
     fn __repr__(&self) -> String {
         format!(
             "ServerConfig(listen_addr='{}', unit_id={}, max_connections={}, \
-             max_transactions={}, shutdown_timeout_secs={})",
-            self.listen_addr,
-            self.unit_id,
-            self.max_connections,
-            self.max_transactions,
-            self.shutdown_timeout_secs,
+             shutdown_timeout_secs={})",
+            self.listen_addr, self.unit_id, self.max_connections, self.shutdown_timeout_secs,
         )
     }
 }
@@ -103,7 +91,6 @@ impl ServerConfig {
         Ok(RustServerConfig {
             listen_addr,
             max_connections: self.max_connections,
-            max_transactions: self.max_transactions,
             shutdown_timeout,
             ..RustServerConfig::default()
         })
@@ -674,7 +661,6 @@ fn default_server_config() -> ServerConfig {
         listen_addr: String::from("127.0.0.1:0"),
         unit_id: 1,
         max_connections: 64,
-        max_transactions: 16,
         shutdown_timeout_secs: 10.0,
     }
 }

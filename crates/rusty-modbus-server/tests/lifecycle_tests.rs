@@ -158,7 +158,7 @@ async fn assert_exact_rebind(addr: SocketAddr) {
 }
 
 #[tokio::test]
-async fn invalid_config_is_rejected_before_bind_and_large_transaction_limit_is_accepted() {
+async fn invalid_config_is_rejected_before_bind() {
     let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let occupied_addr = occupied.local_addr().unwrap();
     let store = Arc::new(InMemoryStore::new(StoreConfig::default()));
@@ -176,15 +176,6 @@ async fn invalid_config_is_rejected_before_bind_and_large_transaction_limit_is_a
     ));
 
     config.max_connections = 1;
-    config.max_transactions = 0;
-    assert!(matches!(
-        ModbusServer::start(config.clone(), Arc::clone(&store)).await,
-        Err(ServerError::InvalidConfig(
-            ServerConfigError::ZeroMaxTransactions
-        ))
-    ));
-
-    config.max_transactions = 1;
     config.shutdown_timeout = Duration::ZERO;
     assert!(matches!(
         ModbusServer::start(config, Arc::clone(&store)).await,
@@ -194,15 +185,9 @@ async fn invalid_config_is_rejected_before_bind_and_large_transaction_limit_is_a
     ));
     drop(occupied);
 
-    let server = ModbusServer::start(
-        ServerConfig {
-            max_transactions: 17,
-            ..server_config(Duration::from_secs(1))
-        },
-        store,
-    )
-    .await
-    .unwrap();
+    let server = ModbusServer::start(server_config(Duration::from_secs(1)), store)
+        .await
+        .unwrap();
     assert_eq!(server.stop().await, ShutdownOutcome::Drained);
 }
 
