@@ -288,6 +288,45 @@ async fn shell_reconnects_if_the_connection_closes_after_a_timeout() {
         let _ = second.read(&mut request).await;
     });
 
+    let (stdout, stderr) = run_shell(addr, "read holding-registers 0 1\nexit\n").await;
+    server.abort();
+
+    assert!(stdout.contains("Reconnected."), "{stdout}\n{stderr}");
+    assert!(stdout.contains("4660"), "{stdout}\n{stderr}");
+}
+
+/// The first connection takes a write and closes without an answer. The device may have
+/// done the write, so the shell must not send it again by itself.
+#[tokio::test]
+async fn shell_does_not_repeat_a_write_after_a_lost_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut write = [0; 12];
+        let (mut first, _) = listener.accept().await.unwrap();
+        first.read_exact(&mut write).await.unwrap();
+        drop(first);
+
+        let (mut second, _) = listener.accept().await.unwrap();
+        let mut rest = Vec::new();
+        second.read_to_end(&mut rest).await.unwrap();
+        (write, rest)
+    });
+
+    let (stdout, stderr) = run_shell(addr, "write register 7 5\nexit\n").await;
+    let (write, rest) = time::timeout(Duration::from_secs(30), server)
+        .await
+        .expect("the shell did not reconnect")
+        .unwrap();
+
+    assert_eq!(write[7..], [6, 0, 7, 0, 5]);
+    assert_eq!(rest, b"", "{stdout}\n{stderr}");
+    assert!(stdout.contains("Reconnected."), "{stdout}\n{stderr}");
+    assert!(stderr.contains("may have been carried out"), "{stderr}");
+}
+
+/// Runs the shell with these lines as its input. Returns what it wrote to both outputs.
+async fn run_shell(addr: SocketAddr, input: &str) -> (String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_modbus"))
         .args(["--host", &addr.to_string(), "--unit-id", "1"])
         .args(["--timeout", "1", "--format", "json", "shell"])
@@ -300,20 +339,15 @@ async fn shell_reconnects_if_the_connection_closes_after_a_timeout() {
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    let commands = b"read holding-registers 0 1\nexit\n";
-    stdin.write_all(commands).await.unwrap();
+    stdin.write_all(input.as_bytes()).await.unwrap();
     drop(stdin);
 
     let output = time::timeout(Duration::from_secs(30), child.wait_with_output())
         .await
         .expect("the shell did not end")
         .unwrap();
-    server.abort();
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stdout.contains("Reconnected."), "{stdout}\n{stderr}");
-    assert!(stdout.contains("4660"), "{stdout}\n{stderr}");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (text(&output.stdout), text(&output.stderr))
 }
 
 fn parse_server_listen_addr(line: &str) -> SocketAddr {
