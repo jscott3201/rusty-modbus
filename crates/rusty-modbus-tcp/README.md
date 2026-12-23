@@ -24,6 +24,13 @@ The result is only an instantaneous passive observation. In particular,
 `NoAdverseSignal` does not prove peer liveness, Modbus protocol synchronization,
 or future silence, and input can race with the observation.
 
+## The end of a connection
+
+`TransportSink::close` tells the peer that nothing more comes, and the peer can still send.
+`TcpSink` ends the stream for that. A sink that does not have the method does nothing, and the
+peer sees the end when the sink and its stream are dropped. `close` can wait for a peer that
+does not read, so set a limit. The write timeout of `TcpConfig` is one.
+
 ## License
 
 Licensed under either the [MIT license](LICENSE-MIT) or the

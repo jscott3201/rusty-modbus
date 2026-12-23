@@ -21,6 +21,10 @@ impl TransportSink for MemorySink {
     async fn send(&mut self, frame: Frame) -> Result<(), TransportError> {
         Ok(self.0.send(frame).await?)
     }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        Ok(self.0.close().await?)
+    }
 }
 
 impl TransportStream for MemoryStream {

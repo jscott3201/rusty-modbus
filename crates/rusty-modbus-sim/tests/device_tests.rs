@@ -15,6 +15,7 @@ use rusty_modbus_sim::{
     AfterRestart, ConfigProblem, Fault, ModbusSimulator, SimConfig, SimError, generic_io,
 };
 use rusty_modbus_types::{ExceptionCode, UnitId};
+use tokio::io::AsyncReadExt;
 use tokio::time::{Instant, sleep};
 
 const READ: &[u8] = &[0x03, 0, 0, 0, 1];
@@ -51,6 +52,24 @@ fn is_refused(simulator: &ModbusSimulator) -> bool {
         Err(SimError::Refused(ConnectionRefused::NotAccepting)) => true,
         Err(other) => panic!("another error: {other}"),
     }
+}
+
+/// The client keeps its side open, so the simulator waits for more requests until its limit.
+/// The client does not have to wait that long.
+#[tokio::test(start_paused = true)]
+async fn a_client_in_memory_sees_the_end_before_the_simulator_has_stopped() {
+    let mut simulator = start(two_units()).await;
+    let mut client = simulator.connect_in_memory().unwrap();
+    sleep(ms(1)).await;
+
+    let begin = Instant::now();
+    let ((), seen) = tokio::join!(simulator.stop(), async {
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        begin.elapsed()
+    });
+
+    assert_eq!(seen, Duration::ZERO);
+    assert!(begin.elapsed() >= ms(10));
 }
 
 #[tokio::test(start_paused = true)]

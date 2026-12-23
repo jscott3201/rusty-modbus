@@ -111,8 +111,9 @@ that I/O timer, not connection bounds or stop cancellation.
 Requests are sequential per connection. Units, checks and stores are those of the
 [TCP server](#rust-server). The config omits ineffective outbound TCP settings. `stop()` uses the existing one-deadline, caller-
 cancellation-safe coordinator: pending handshakes cancel, admitted requests
-drain, and unfinished yielding tasks are aborted/joined. Drop is a nonwaiting
-abort request; a non-yielding store can delay cleanup and immediate rebinding
+drain, and unfinished yielding tasks are aborted/joined. A session that is not
+aborted ends with `close_notify`, as [Limits and shutdown](#limits-and-shutdown) says. Drop
+is a nonwaiting abort request; a non-yielding store can delay cleanup and immediate rebinding
 is not promised.
 
 `TlsServerMetrics` embeds unchanged `ServerMetrics`. Its TCP accepted/active
@@ -361,7 +362,7 @@ Dropping the final client owner follows the abort path; dropping a non-final
 `Arc` handle does not stop shared work.
 
 These lifecycle operations do not guarantee a flush or physical close while the
-generic sink remains owned. `TransportSink` has no close method, and cancellation
+generic sink remains owned. The client does not call `TransportSink::close`, and cancellation
 may happen after some or all request bytes were written. Device Identification
 admits one page at a time, so a shutdown between pages rejects the next page.
 
@@ -515,6 +516,22 @@ before waiting, returns `ShutdownOutcome::Drained` when all connection tasks
 finish, or aborts and joins the remainder before returning
 `ShutdownOutcome::Forced`. Concurrent and repeated calls receive the same result
 even if an earlier stop future was cancelled.
+
+A connection ends in order when the server stops, when the client has ended its side, and
+after the read timeout. The client gets the last answer and then the end of the stream. On TLS
+it gets the alert `close_notify` before that (RFC 8446, §6.1).
+
+- On a stop, the server then drops the requests that still arrive, so that they do not reset
+  the connection. This and the end together take at most 10 milliseconds, and never more than
+  half of the time that is left.
+- Otherwise the end takes at most one second, and only if the client does not read. The
+  connection counts against `max_connections` until then.
+- `disconnect_for`, a stop at its deadline and dropping the server close a connection without
+  all this, and so does the server after an answer that it could not send. A TLS client sees
+  that as an error.
+
+A sink that you give to `serve_connection` does this in `TransportSink::close`. Without a
+`close` of its own, it is only dropped.
 
 `ModbusServer::metrics()` returns an immutable `ServerMetrics` snapshot with
 active connections and requests, accepted connections, access-control denials,

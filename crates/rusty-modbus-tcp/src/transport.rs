@@ -18,6 +18,22 @@ pub trait TransportSink: Send {
     /// written. Callers must not infer zero transmitted bytes from the result. The one
     /// exception is [`TransportError::LineBusy`], which means that nothing was sent.
     fn send(&mut self, frame: Frame) -> impl Future<Output = Result<(), TransportError>> + Send;
+
+    /// Tell the peer that nothing more comes. The other direction stays open.
+    ///
+    /// An implementation first sends what an interrupted [`send`](Self::send) has left. Then
+    /// it ends its side in the way of its transport: TCP ends the stream, and TLS sends the
+    /// alert `close_notify` before that (RFC 8446, §6.1). It does not wait for an answer.
+    ///
+    /// This can wait for a peer that does not read, so set a limit. A call that was dropped
+    /// can be made again. After the first call, do not call [`send`](Self::send) any more.
+    ///
+    /// Unless an implementation has its own, this does nothing. That is right for a transport
+    /// without an end, such as a serial line. Otherwise the peer sees the end only when the
+    /// transport is dropped, and may take it for a fault.
+    fn close(&mut self) -> impl Future<Output = Result<(), TransportError>> + Send {
+        std::future::ready(Ok(()))
+    }
 }
 
 /// Read half of a transport — receives framed PDUs.

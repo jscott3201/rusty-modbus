@@ -82,6 +82,12 @@ returns `ShutdownOutcome::Drained` when all connection tasks finish or
 callers share one deadline and outcome. `ModbusServer::metrics` returns active
 connection/request counts plus cumulative listener rejection and error counts.
 
+A connection ends in order when the server stops, when the client has ended its side, and
+after the read timeout: the client gets the last answer and then the end of the stream. A
+client that does not read can hold this up for 10 milliseconds on a stop, and otherwise for
+one second. `disconnect_for`, a stop at its deadline and dropping the server close it without
+that.
+
 Tokio task abort is cooperative. A store future that does not yield can
 delay forced shutdown beyond the deadline. Dropping `ModbusServer` is a
 synchronous abort request; it does not wait for graceful completion or guarantee
@@ -123,7 +129,8 @@ secondary-port knobs that would be accepted but ignored.
 TCP server's ownership model. Stop seals admission, cancels pending handshakes,
 drains admitted requests against the single shared absolute shutdown deadline,
 then aborts/joins unfinished yielding tasks. Cancelling a stop caller does not
-cancel that coordinator. Drop is nonwaiting cancellation, not graceful shutdown
+cancel that coordinator. A session that ends in order ends with the TLS alert
+`close_notify`. Drop is nonwaiting cancellation, not graceful shutdown
 or guaranteed immediate rebind. Non-yielding store futures retain Tokio's abort
 limitations.
 

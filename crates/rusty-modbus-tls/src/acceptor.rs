@@ -94,5 +94,7 @@ mod tests {
             sink.send(frame).await,
             Err(TransportError::Timeout)
         ));
+        // The rest of that frame has to go out before the end.
+        assert!(matches!(sink.close().await, Err(TransportError::Timeout)));
     }
 }

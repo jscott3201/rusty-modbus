@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 use std::net::SocketAddr;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -27,8 +27,15 @@ use crate::units::Units;
 
 const ACCEPT_BACKOFF_INITIAL: Duration = Duration::from_millis(10);
 const ACCEPT_BACKOFF_MAXIMUM: Duration = Duration::from_secs(1);
-/// The longest time that a connection reads and drops requests when the server stops.
-const DISCARD_LIMIT: Duration = Duration::from_millis(10);
+/// The longest time that the end of a connection takes when the server stops.
+const END_LIMIT_ON_STOP: Duration = Duration::from_millis(10);
+/// The longest time that it takes otherwise.
+///
+/// The end has to wait only if the client has left so many answers unread that the buffers are
+/// full. Nobody waits for it then, but the connection still counts against the limit on
+/// connections. A second is enough for a client that is only slow, or whose link has to
+/// repeat a packet, and is short next to the time that a client may be idle.
+const END_LIMIT: Duration = Duration::from_secs(1);
 /// What the log has in place of an address for a connection without one.
 const NO_ADDRESS: &str = "none";
 
@@ -126,7 +133,8 @@ impl<S: AsyncStore + 'static> ModbusServer<S> {
     /// [`ServerConfig::max_connections`] and in [`ServerMetrics::active_connections`], and
     /// [`Self::stop`], [`Self::disconnect_for`] and dropping the server end it as they end
     /// the others. IP access control does not apply to it, and it has only the time limits
-    /// of its own `sink` and `stream`.
+    /// of its own `sink` and `stream`. The server calls [`TransportSink::close`] before it
+    /// drops them, unless it aborts the connection or an answer could not be sent.
     ///
     /// The frames have to be those of Modbus/TCP. An answer has the transaction identifier
     /// of its request.
@@ -398,9 +406,9 @@ pub(crate) async fn handle_connection<
 ) {
     let mut shutdown_rx = lifecycle.shutdown_receiver();
     let mut answer = BytesMut::new();
-    loop {
+    let can_send = loop {
         if lifecycle.shutdown_deadline().is_some() {
-            break;
+            break true;
         }
 
         let frame = tokio::select! {
@@ -415,12 +423,12 @@ pub(crate) async fn handle_connection<
             },
         };
         let Some(frame) = frame else {
-            break;
+            break true;
         };
 
         // Rechecking under the lifecycle lock closes the recv/watch race.
         let Some(_request_guard) = lifecycle.admit_request() else {
-            break;
+            break true;
         };
 
         let unit_id = UnitId(frame.unit_id());
@@ -449,20 +457,52 @@ pub(crate) async fn handle_connection<
         let response = response_frame(txn_id, unit_id, answer.split().freeze());
         if let Err(error) = sink.send(response).await {
             debug!(peer_addr = %peer_addr, txn_id, error = %error, "failed to send Modbus response");
-            break;
+            break false;
         }
         trace!(peer_addr = %peer_addr, txn_id, "sent Modbus server response");
-    }
+    };
 
-    // Drop the requests that have arrived but will not run. A socket that closes with
-    // unread bytes resets the connection, and that can overtake the last answer. The limit
-    // is for all of them together, because a client may never stop sending.
+    let sink = can_send.then_some(&mut sink);
+    end_connection(sink, &mut stream, &peer_addr, &lifecycle, &mut shutdown_rx).await;
+    debug!(peer_addr = %peer_addr, "Modbus server connection closed");
+}
+
+/// Tells the client that no more answers come, if there is a `sink` that still works.
+///
+/// When the server stops, this then drops the requests that have arrived but will not run. A
+/// socket that closes with unread bytes resets the connection, and that can overtake the last
+/// answer. One limit is for all of this together, because a client may never read, or never
+/// stop sending.
+async fn end_connection(
+    sink: Option<&mut impl TransportSink>,
+    stream: &mut impl TransportStream,
+    peer_addr: &(impl Display + Sync),
+    lifecycle: &ServerLifecycle,
+    shutdown_rx: &mut watch::Receiver<Option<Instant>>,
+) {
+    let mut close = pin!(async {
+        if let Some(sink) = sink
+            && let Err(error) = sink.close().await
+        {
+            debug!(peer_addr = %peer_addr, error = %error, "failed to end the connection in order");
+        }
+    });
+    if lifecycle.shutdown_deadline().is_none() {
+        tokio::select! {
+            biased;
+            // The stop goes on with `close`, but gives it less time.
+            _ = shutdown_rx.changed() => {}
+            _ = tokio::time::timeout(END_LIMIT, &mut close) => return,
+        }
+    }
     if let Some(deadline) = lifecycle.shutdown_deadline() {
         let left = deadline.saturating_duration_since(Instant::now());
-        let limit = DISCARD_LIMIT.min(left / 2);
-        let _ = tokio::time::timeout(limit, async { while stream.recv().await.is_ok() {} }).await;
+        let _ = tokio::time::timeout(END_LIMIT_ON_STOP.min(left / 2), async {
+            close.await;
+            while stream.recv().await.is_ok() {}
+        })
+        .await;
     }
-    debug!(peer_addr = %peer_addr, "Modbus server connection closed");
 }
 
 /// The pause before the next accept, which gets longer with each error in a row.
@@ -547,8 +587,10 @@ mod tests {
     use super::*;
     use crate::store::memory::{InMemoryStore, StoreConfig};
 
-    /// A connection on which a request arrives every millisecond, without an end.
-    struct Endless;
+    /// A connection on which a request arrives every millisecond, without an end. To end its
+    /// own side takes this long.
+    #[derive(Clone, Copy)]
+    struct Endless(Duration);
 
     impl TransportStream for Endless {
         async fn recv(&mut self) -> Result<Frame, TransportError> {
@@ -561,14 +603,27 @@ mod tests {
         fn send(&mut self, _: Frame) -> impl Future<Output = Result<(), TransportError>> {
             std::future::ready(Ok(()))
         }
+
+        async fn close(&mut self) -> Result<(), TransportError> {
+            tokio::time::sleep(self.0).await;
+            Ok(())
+        }
     }
 
     /// The clock of this test stands still until all tasks wait, so the times are exact.
     #[tokio::test(start_paused = true)]
-    async fn a_stop_drops_requests_for_10_ms_or_half_of_the_time_that_is_left() {
-        for (timeout, limit) in [(60_000, 10), (10, 5)].map(|(timeout, limit)| {
+    async fn a_stop_gives_an_end_10_ms_or_half_of_the_time_that_is_left() {
+        for (timeout, limit, close) in [
+            (60_000, 10, 0),
+            (60_000, 10, 4),
+            (60_000, 10, 60_000),
+            (10, 5, 0),
+            (10, 5, 4),
+            (10, 5, 60_000),
+        ]
+        .map(|(timeout, limit, close)| {
             let ms = Duration::from_millis;
-            (ms(timeout), ms(limit))
+            (ms(timeout), ms(limit), ms(close))
         }) {
             let listener =
                 TcpServerListener::bind("127.0.0.1:0".parse().unwrap(), TcpServerConfig::default())
@@ -581,14 +636,15 @@ mod tests {
             let units = Arc::new(Arc::new(InMemoryStore::new(StoreConfig::default())).into());
             let peer = listener.local_addr().unwrap();
             let start = Instant::now();
-            handle_connection(Endless, Endless, peer, units, lifecycle).await;
+            let connection = Endless(close);
+            handle_connection(connection, connection, peer, units, lifecycle).await;
 
             // The timer works in whole milliseconds and may round up.
             let took = start.elapsed();
-            assert!(took >= limit, "{took:?} for {timeout:?}");
+            assert!(took >= limit, "{took:?} for {timeout:?}, {close:?}");
             assert!(
                 took <= limit + Duration::from_millis(1),
-                "{took:?} for {timeout:?}"
+                "{took:?} for {timeout:?}, {close:?}"
             );
         }
     }

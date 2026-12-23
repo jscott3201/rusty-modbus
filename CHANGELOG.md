@@ -77,6 +77,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   open, such as a pipe in a test.
 - `rusty_modbus_frame::rtu::decode_response` takes one response off a buffer, with the
   pending request.
+- `TransportSink::close` tells the peer that nothing more comes. `TcpSink` ends the stream,
+  and `TlsSink` sends the alert `close_notify` before that. A sink of your own goes on to work
+  without it, and then does nothing.
 
 ### Changed
 
@@ -254,9 +257,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   carried it out already. The shell says so, reconnects, and leaves the write to the user.
   It still repeats a read, and a write that the device cannot have carried out.
 - A server that stops no longer resets a connection because of requests that have arrived
-  but will not run. It drops them for up to 10 ms and then closes the connection, so the
-  client gets the last answer and then the end of the connection. A request that arrives
-  after that can still cause a reset.
+  but will not run. It ends its own side, drops them for up to 10 ms, and then closes the
+  connection, so the client gets the last answer and then the end of the connection. A
+  request that arrives after that can still cause a reset.
+- `TlsModbusServer` sends `close_notify` when it stops, when the client has ended its side,
+  and after the read timeout. The client used to get an error in place of a normal end, and
+  could not tell it from a connection that somebody had cut off.
 - `rusty-modbus-frame` compiles without its default features. The examples of the facade
   name the features that they need, so `cargo test -p rusty-modbus` works.
 

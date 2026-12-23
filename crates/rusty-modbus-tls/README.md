@@ -17,6 +17,10 @@ the upgrade future closes its socket. Returned frame read/write timeouts are
 explicit; role parsing alone does not authorize requests or prove strict role
 extension validation.
 
+`TlsSink::close` sends the alert `close_notify` (RFC 8446, §6.1) and ends the stream. Call it
+before you drop the two halves. Without it the peer gets an error, because it cannot tell this
+from a connection that somebody cut off. The write timeout applies.
+
 `TlsServerListener` retains its previous API/default behavior: nodelay true,
 unbounded handshake wait, no frame I/O timeouts, and no built-in enforcement of
 `TlsServerConfig.max_connections` or `authz_callback`. The configuration's
