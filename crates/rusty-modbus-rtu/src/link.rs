@@ -489,6 +489,8 @@ mod tests {
     use crate::rtu_tcp::link_config;
 
     const TIMEOUT: Duration = Duration::from_secs(1);
+    /// The write timeout of [`tcp`].
+    const WRITE_TIMEOUT: Duration = ms(400);
     const QUIET: Duration = ms(200);
     const TURNAROUND: Duration = ms(100);
     const SERIAL: LinkConfig = LinkConfig {
@@ -518,7 +520,7 @@ mod tests {
     fn tcp() -> LinkConfig {
         link_config(&TcpConfig {
             read_timeout: Some(TIMEOUT),
-            write_timeout: Some(TIMEOUT),
+            write_timeout: Some(WRITE_TIMEOUT),
             ..TcpConfig::default()
         })
     }
@@ -1120,6 +1122,18 @@ mod tests {
         line.assert_answer(&value(5)).await;
     }
 
+    /// The second one is still held when the first is dropped.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_on_tcp_closes_the_connection_if_two_answers_are_there() {
+        let mut line = Line::new(tcp());
+        line.send(READ).await;
+        line.arrive(&adu(1, &value(6)).repeat(2)).await;
+
+        let error = line.sink.send(frame(1, READ), None).await.unwrap_err();
+        assert!(error.to_string().contains("no RTU request pending"));
+        line.assert_closed().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_request_that_is_sent_in_part_on_tcp_closes_the_connection_at_once() {
         for give_up in [Some(ms(20)), None] {
@@ -1134,7 +1148,7 @@ mod tests {
             }
             let received = reader.await.unwrap();
             assert!(matches!(received, Err(TransportError::Disconnected)));
-            assert_eq!(start.elapsed(), give_up.unwrap_or(TIMEOUT));
+            assert_eq!(start.elapsed(), give_up.unwrap_or(WRITE_TIMEOUT));
 
             let mut part = Vec::new();
             line.peer.read_to_end(&mut part).await.unwrap();

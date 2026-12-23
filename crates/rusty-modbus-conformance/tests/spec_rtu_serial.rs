@@ -22,7 +22,7 @@ use rusty_modbus_tcp::{TransportError, TransportSink, TransportStream};
 use rusty_modbus_types::UnitId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 use tokio::sync::oneshot;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 
 /// The time for an answer.
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -598,6 +598,22 @@ async fn a_slow_line_has_time_to_send_and_to_become_silent() {
         line.write_all(&answer(1, 5)).await.unwrap();
         stream.recv().await.unwrap();
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_port_that_takes_no_bytes_does_not_hold_a_request_for_ever() {
+    let (_line, port) = duplex(1);
+    let (mut sink, _stream) = SerialTransport::from_stream(port, &config());
+    let request = Frame {
+        header: FrameHeader::Rtu { unit_id: 1 },
+        pdu: Bytes::from_static(&[0x03, 0, 0, 0, 1]),
+    };
+    let start = Instant::now();
+    let sent = timeout(CLIENT_TIMEOUT, sink.send(request)).await;
+    assert!(matches!(sent, Ok(Err(TransportError::Timeout))), "{sent:?}");
+    let sending = 8 * config().resolve().character_time();
+    let late = start.elapsed().checked_sub(TIMEOUT + sending);
+    assert!(late.unwrap() < Duration::from_millis(3), "{late:?}");
 }
 
 #[tokio::test(start_paused = true)]
