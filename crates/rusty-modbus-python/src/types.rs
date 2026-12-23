@@ -1,7 +1,6 @@
 //! Python-visible Modbus types.
 
 use pyo3::prelude::*;
-use rusty_modbus_frame::OwnedDeviceIdentification;
 
 /// Device identification returned by FC 0x2B (MEI 0x0E).
 #[pyclass(frozen, from_py_object, module = "rusty_modbus")]
@@ -25,8 +24,8 @@ impl DeviceIdentification {
     }
 }
 
-impl From<OwnedDeviceIdentification> for DeviceIdentification {
-    fn from(d: OwnedDeviceIdentification) -> Self {
+impl From<rusty_modbus_client::DeviceIdentification> for DeviceIdentification {
+    fn from(d: rusty_modbus_client::DeviceIdentification) -> Self {
         Self {
             vendor_name: d.vendor_name,
             product_code: d.product_code,

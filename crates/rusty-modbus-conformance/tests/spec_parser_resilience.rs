@@ -766,3 +766,18 @@ fn maximum_valid_mbap_and_rtu_adus_round_trip() {
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].pdu, maximum_pdu);
 }
+
+/// The codes that the specification leaves to the user. Only their first byte has a meaning.
+#[test]
+fn a_response_of_a_user_defined_function_keeps_its_data() {
+    for code in [0x41, 0x48, 0x50, 0x64, 0x6E] {
+        for data in [&[][..], &[0], &[1, 2, 3]] {
+            let pdu = [&[code], data].concat();
+            let response = decode_response(&pdu);
+            assert!(
+                matches!(&response, Ok(ResponsePdu::Custom(c, d)) if (*c, *d) == (code, data)),
+                "{pdu:X?}: {response:?}"
+            );
+        }
+    }
+}

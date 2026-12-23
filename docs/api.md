@@ -32,7 +32,7 @@ smaller API when they only need codec, transport, server, or simulator pieces.
 | `rusty-modbus-codec` | Sans-IO PDU request/response encode and decode. |
 | `rusty-modbus-registers` | `no_std` typed values from registers and bits, and back. |
 | `rusty-modbus-core` | `no_std` MBAP and RTU framing, CRC-16, RTU timing, the timed RTU assembler, the handling of server requests and the client core, without I/O. |
-| `rusty-modbus-frame` | Tokio codecs for MBAP, RTU and RTU-over-TCP, and owned `Bytes` response types. |
+| `rusty-modbus-frame` | Tokio codecs for MBAP, RTU and RTU-over-TCP. |
 | `rusty-modbus-tcp` | TCP transport traits and Modbus/TCP transport implementation. |
 | `rusty-modbus-rtu` | Settings of an RTU line, and serial ports for them. |
 | `rusty-modbus-tls` | Modbus/TCP Security TLS transport and role primitives using rustls; not a composed secured server. |
@@ -517,8 +517,9 @@ fails.
 
 The codec is written as a Sans-IO layer over caller-owned byte slices. Decode
 paths validate function-specific envelopes and borrow variable-length payloads
-from the input buffer. Owned frame responses use `bytes::Bytes` slicing to keep
-payload ownership cheap without copying full response bodies.
+from the input buffer. The client returns raw data as `Bytes`, which are slices of
+its receive buffer and not copies. To keep a payload of `decode_response` for longer
+than its input, cut it out of your own `Bytes` with `Bytes::slice_ref`.
 
 The current capability and evidence inventory includes validation for:
 

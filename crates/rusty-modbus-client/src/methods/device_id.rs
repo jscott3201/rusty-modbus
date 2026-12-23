@@ -4,7 +4,6 @@ use rusty_modbus_codec::request::ReadDeviceIdentificationRequest;
 use rusty_modbus_codec::response::device_id::ReadDeviceIdentificationResponse;
 use rusty_modbus_core::client::Reason;
 use rusty_modbus_core::rtu::AnswerError;
-use rusty_modbus_frame::OwnedDeviceIdentification;
 use rusty_modbus_types::{DeviceIdCode, UnitId};
 
 use crate::client::ModbusClient;
@@ -14,6 +13,20 @@ use crate::session::SessionRetirementReason;
 
 /// There are three basic objects, so more pages than that cannot be right.
 const MAX_BASIC_DEVICE_ID_RESPONSE_PAGES: u8 = 3;
+
+/// What a device says about itself, see [`ModbusClient::read_device_identification`].
+///
+/// These are the three objects that each device has to have. One that did not send all of them
+/// has a `None` here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceIdentification {
+    /// The name of the vendor (object 0x00).
+    pub vendor_name: Option<String>,
+    /// The code of the product (object 0x01).
+    pub product_code: Option<String>,
+    /// The revision, major and minor (object 0x02).
+    pub major_minor_revision: Option<String>,
+}
 
 impl ModbusClient {
     /// Read the basic device identification (FC 0x2B, MEI type 0x0E).
@@ -28,8 +41,8 @@ impl ModbusClient {
     pub async fn read_device_identification(
         &self,
         unit_id: UnitId,
-    ) -> Result<OwnedDeviceIdentification, ClientError> {
-        let mut identification = OwnedDeviceIdentification::default();
+    ) -> Result<DeviceIdentification, ClientError> {
+        let mut identification = DeviceIdentification::default();
         let mut object_id = 0;
 
         for page_number in 1.. {

@@ -235,7 +235,7 @@ crates/
   rusty-modbus-codec/       Sans-IO encode/decode (no_std)
   rusty-modbus-registers/   Typed values from registers and bits, and back (no_std)
   rusty-modbus-core/        Framing, RTU timing, client and server cores without I/O (no_std)
-  rusty-modbus-frame/       Tokio codecs, owned Bytes types
+  rusty-modbus-frame/       Tokio codecs
   rusty-modbus-tcp/         Transport traits + TCP implementation
   rusty-modbus-rtu/         Settings of an RTU line, and serial ports
   rusty-modbus-tls/         TLS 1.3 transport (rustls + ring)

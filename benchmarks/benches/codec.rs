@@ -2,7 +2,7 @@
 
 use std::hint::black_box;
 
-use bytes::{Bytes, BytesMut};
+use bytes::BytesMut;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use rusty_modbus_codec::request::{
     Encode, ReadHoldingRegistersRequest, WriteMultipleCoilsRequest, WriteMultipleRegistersRequest,
@@ -13,7 +13,6 @@ use rusty_modbus_core::crc::crc16;
 use rusty_modbus_core::rtu::check_frame;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_frame::mbap::MbapCodec;
-use rusty_modbus_frame::owned::OwnedResponsePdu;
 use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
 use rusty_modbus_types::{Address, MAX_PDU_SIZE, MAX_RTU_ADU_SIZE, MbapHeader, Quantity};
 use tokio_util::codec::{Decoder, Encoder};
@@ -205,25 +204,6 @@ fn bench_decode_response_dispatch(c: &mut Criterion) {
             }
         });
     });
-}
-
-fn bench_decode_owned_response_dispatch(c: &mut Criterion) {
-    let pdu = Bytes::from(read_holding_registers_response_pdu(125));
-
-    c.bench_function(
-        "decode_owned_response_dispatch_read_holding_registers_max",
-        |b| {
-            b.iter(|| {
-                let decoded = OwnedResponsePdu::from_pdu(black_box(pdu.clone())).unwrap();
-                match decoded {
-                    OwnedResponsePdu::ReadHoldingRegisters(response) => {
-                        black_box((response.byte_count, response.count()));
-                    }
-                    _ => unreachable!("unexpected response variant"),
-                }
-            });
-        },
-    );
 }
 
 fn bench_unpack_write_payloads(c: &mut Criterion) {
@@ -453,7 +433,6 @@ criterion_group!(
     bench_decode_read_holding_registers_response_max,
     bench_decode_read_holding_registers_response_max_iterate,
     bench_decode_response_dispatch,
-    bench_decode_owned_response_dispatch,
     bench_unpack_write_payloads,
 );
 criterion_group!(crc, bench_crc16, bench_check_rtu_frame);

@@ -346,6 +346,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- **Breaking:** the owned response types of `rusty-modbus-frame` (`OwnedResponsePdu` and the
+  module `owned`) are gone. `rusty_modbus_codec::decode_response` reads a response out of a
+  `Bytes` without a copy, and `Bytes::slice_ref` keeps a part of it for longer. The function
+  code is the first byte of the PDU, and the field `input_status` of discrete inputs is
+  `coil_status` there. `ModbusClient::read_file_record` and `write_file_record` now return
+  the data of the answer as `Bytes`, which was the field `data`; its length was `byte_count`.
+  `read_device_identification` returns `rusty_modbus_client::DeviceIdentification`, with the
+  same three fields as `OwnedDeviceIdentification`.
 - **Breaking:** `max_transactions` is gone from the `ServerConfig` of Rust and Python, with
   `ServerConfigError::ZeroMaxTransactions`, and so is `--max-transactions` of
   `modbus server`. It never had an effect: a connection runs one request at a time. In

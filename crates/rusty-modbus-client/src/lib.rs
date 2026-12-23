@@ -20,6 +20,7 @@ mod session;
 pub use client::ModbusClient;
 pub use config::{ClientConfig, RequestOptions, RetryConfig};
 pub use error::ClientError;
+pub use methods::DeviceIdentification;
 pub use read_only::ReadOnlyClient;
 pub use rusty_modbus_core::client::tcp::UnitZero;
 pub use rusty_modbus_core::client::{CloseReason, Reason, Repeat, SubmitError};

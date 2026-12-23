@@ -20,7 +20,6 @@ rusty-modbus-client = { path = "../rusty-modbus-client" }
 rusty-modbus-server = { path = "../rusty-modbus-server" }
 rusty-modbus-tls = { path = "../rusty-modbus-tls" }
 rusty-modbus-types = { path = "../rusty-modbus-types" }
-rusty-modbus-frame = { path = "../rusty-modbus-frame" }
 pyo3 = { version = "0.30", features = ["extension-module"] }
 pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }

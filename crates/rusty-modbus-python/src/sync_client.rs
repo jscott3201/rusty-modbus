@@ -347,7 +347,7 @@ impl SyncModbusClient {
             )
         });
         result
-            .map(|r| r.data.to_vec())
+            .map(|data| data.to_vec())
             .map_err(errors::client_error_to_pyerr)
     }
 
@@ -366,7 +366,7 @@ impl SyncModbusClient {
             )
         });
         result
-            .map(|r| r.data.to_vec())
+            .map(|data| data.to_vec())
             .map_err(errors::client_error_to_pyerr)
     }
 

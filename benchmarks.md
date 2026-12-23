@@ -1431,9 +1431,9 @@ These image sizes were collected with `docker inspect` after local arm64 builds.
 ## Codec and Zero-Copy Direction
 
 The current codec already uses the most important zero-copy pattern for Modbus:
-decode operates over caller-owned `&[u8]`, variable-length response payloads
-borrow from that buffer, and owned response types slice `bytes::Bytes` instead of
-copying payloads.
+decode operates over caller-owned `&[u8]`, and variable-length response payloads
+borrow from that buffer. The client returns raw answers as slices of its receive
+buffer, as `bytes::Bytes`, without a copy.
 
 On the server side, a store gets views of the wire bytes. A read writes its values straight
 into the buffer that is sent, and a write reads them from the request. That buffer is used
@@ -1500,7 +1500,7 @@ Treat these as hotspot-shape indicators, not release-grade Criterion baselines:
 | Max FC 0x10 request decode | 1.58 ns | Decode validates the envelope and borrows payload bytes. |
 | Max FC 0x03 response decode | 1.48 ns | Response decode borrows register payload bytes. |
 | Max FC 0x03 response decode + register iteration | 44.2 ns | Register value access, not decode, is the first payload-sized cost. |
-| Owned `Bytes` FC 0x03 dispatch | 12.3 ns | Owned slicing/refcount path is still small. |
+| Owned `Bytes` FC 0x03 dispatch | 12.3 ns | Owned slicing/refcount path is still small. These types were removed after 0.2.0. |
 | MBAP decode, fresh buffer per iteration | 29.8 ns | Includes receive-buffer allocation/copy shape. |
 | MBAP decode, reused buffer | 13.9 ns | Isolates framing/parser work more closely. |
 | Max register write unpack to `Vec<u16>` | 62.5 ns | Server write materialization is larger than decode. |
@@ -1589,7 +1589,7 @@ The most likely next performance wins are adjacent to, not inside, raw PDU
 parsing:
 
 - Keep Criterion baselines around maximum-size request decode, response
-  dispatch, owned `Bytes` dispatch, register iteration, packed write paths, and
+  dispatch, register iteration, packed write paths, and
   server handler dispatch before changing parser internals.
 - Continue evaluating diagnostics and device-identification paths where
   temporary vectors or store cloning still dominate more than borrowed decode.

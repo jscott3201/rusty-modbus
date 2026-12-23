@@ -2,7 +2,6 @@
 
 use bytes::Bytes;
 use rusty_modbus_codec::request::{ReadFileRecordRequest, WriteFileRecordRequest};
-use rusty_modbus_frame::owned::{OwnedReadFileRecordResponse, OwnedWriteFileRecordResponse};
 use rusty_modbus_types::UnitId;
 
 use crate::client::ModbusClient;
@@ -12,16 +11,16 @@ use crate::methods::{checked_byte_count, data};
 const MIN_BYTE_COUNT: u8 = 0x07;
 const MAX_BYTE_COUNT: u8 = 0xF5;
 
-/// The number of bytes in the data of a checked answer, which has at most 253 in all.
-fn byte_count(data: &Bytes) -> u8 {
-    u8::try_from(data.len()).unwrap_or(u8::MAX)
-}
-
 impl ModbusClient {
     /// Read file records (FC 0x14).
     ///
     /// `sub_request_data` has 7 bytes for each record: the reference type `0x06`, the file
     /// number (2), the record number (2) and the record length (2).
+    ///
+    /// The result has for each record a length, the reference type `0x06` and the registers. The
+    /// length counts the bytes after it. Like
+    /// [`read_holding_registers_raw`](Self::read_holding_registers_raw), it is a part of the
+    /// receive buffer.
     ///
     /// # Errors
     ///
@@ -32,16 +31,12 @@ impl ModbusClient {
         &self,
         unit_id: UnitId,
         sub_request_data: &[u8],
-    ) -> Result<OwnedReadFileRecordResponse, ClientError> {
+    ) -> Result<Bytes, ClientError> {
         let request = ReadFileRecordRequest {
             byte_count: checked_byte_count(sub_request_data.len(), MIN_BYTE_COUNT, MAX_BYTE_COUNT)?,
             sub_requests: sub_request_data,
         };
-        let data = data(self.call(unit_id, &request).await?, 2);
-        Ok(OwnedReadFileRecordResponse {
-            byte_count: byte_count(&data),
-            data,
-        })
+        Ok(data(self.call(unit_id, &request).await?, 2))
     }
 
     /// Write file records (FC 0x15).
@@ -60,20 +55,16 @@ impl ModbusClient {
         &self,
         unit_id: UnitId,
         sub_request_data: &[u8],
-    ) -> Result<OwnedWriteFileRecordResponse, ClientError> {
+    ) -> Result<Bytes, ClientError> {
         let request = WriteFileRecordRequest {
             byte_count: checked_byte_count(sub_request_data.len(), MIN_BYTE_COUNT, MAX_BYTE_COUNT)?,
             sub_requests: sub_request_data,
         };
         let answer = self.call(unit_id, &request).await?;
-        let data = if self.is_broadcast(unit_id) {
+        Ok(if self.is_broadcast(unit_id) {
             Bytes::copy_from_slice(sub_request_data)
         } else {
             data(answer, 2)
-        };
-        Ok(OwnedWriteFileRecordResponse {
-            byte_count: byte_count(&data),
-            data,
         })
     }
 }

@@ -8,7 +8,7 @@ authors.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Modbus framing — MBAP/RTU codecs, owned Bytes types"
+description = "Tokio codecs for Modbus frames: MBAP, RTU and RTU over TCP"
 readme = "README.md"
 
 [dependencies]

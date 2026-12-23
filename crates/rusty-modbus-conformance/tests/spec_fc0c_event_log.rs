@@ -1,6 +1,6 @@
 //! Spec V1.1b3 §6.10 — FC 0C (12) Get Comm Event Log conformance tests.
 
-use rusty_modbus_codec::{decode_request, decode_response};
+use rusty_modbus_codec::{DecodeError, decode_request, decode_response};
 
 const SPEC_REQUEST: &[u8] = &[0x0C];
 // Spec example p.27: status=0x0000, event_count=0x0108(264),
@@ -27,4 +27,15 @@ fn spec_6_10_response_decode() {
         }
         other => panic!("expected GetCommEventLog response, got {other:?}"),
     }
+}
+
+#[test]
+fn response_byte_count_must_cover_the_fixed_fields() {
+    assert_eq!(
+        decode_response(&[0x0C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01]).unwrap_err(),
+        DecodeError::ByteCountMismatch {
+            declared: 0,
+            actual: 6,
+        }
+    );
 }

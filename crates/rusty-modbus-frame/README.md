@@ -1,6 +1,6 @@
 # rusty-modbus-frame
 
-Modbus framing — MBAP/RTU codecs, owned Bytes types
+Tokio codecs for Modbus frames: MBAP, RTU and RTU over TCP
 
 Framing evidence is tracked under the [TCP client](../../docs/conformance/ledger.md#profile-tcp-client),
 [TCP server](../../docs/conformance/ledger.md#profile-tcp-server),

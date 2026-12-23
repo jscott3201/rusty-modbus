@@ -1,13 +1,12 @@
 //! `ReadOnlyClient`, a client that cannot write.
 
 use bytes::Bytes;
-use rusty_modbus_frame::OwnedDeviceIdentification;
-use rusty_modbus_frame::owned::OwnedReadFileRecordResponse;
 use rusty_modbus_types::UnitId;
 
 use crate::client::ModbusClient;
 use crate::config::RequestOptions;
 use crate::error::ClientError;
+use crate::methods::DeviceIdentification;
 
 /// A [`ModbusClient`] that can only read, for programs that must not change a device.
 ///
@@ -168,7 +167,7 @@ impl ReadOnlyClient {
         &self,
         unit_id: UnitId,
         sub_request_data: &[u8],
-    ) -> Result<OwnedReadFileRecordResponse, ClientError> {
+    ) -> Result<Bytes, ClientError> {
         self.client
             .read_file_record(unit_id, sub_request_data)
             .await
@@ -198,7 +197,7 @@ impl ReadOnlyClient {
     pub async fn read_device_identification(
         &self,
         unit_id: UnitId,
-    ) -> Result<OwnedDeviceIdentification, ClientError> {
+    ) -> Result<DeviceIdentification, ClientError> {
         self.client.read_device_identification(unit_id).await
     }
 }
