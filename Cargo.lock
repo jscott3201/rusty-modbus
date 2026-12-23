@@ -2030,6 +2030,7 @@ dependencies = [
  "rusty-modbus-codec",
  "rusty-modbus-core",
  "rusty-modbus-frame",
+ "rusty-modbus-registers",
  "rusty-modbus-server",
  "rusty-modbus-tcp",
  "rusty-modbus-types",

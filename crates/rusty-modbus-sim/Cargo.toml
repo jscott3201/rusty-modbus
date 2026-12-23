@@ -29,6 +29,7 @@ thiserror = "2"
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
 rusty-modbus-client = { path = "../rusty-modbus-client" }
+rusty-modbus-registers = { path = "../rusty-modbus-registers" }
 
 [package.metadata.docs.rs]
 all-features = true
