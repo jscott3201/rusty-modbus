@@ -7,6 +7,7 @@
 //! - [`mbap`]: frames of Modbus over TCP and TLS.
 //! - [`rtu`]: serial frames, their expected length, the timers of a line, and the
 //!   timed [`assembler`](rtu::assembler).
+//! - [`server`]: from a request PDU to its answer, with a store of your own.
 //! - [`crc`] and [`time`]: what those two are built from.
 
 #![no_std]
@@ -19,4 +20,10 @@ extern crate alloc;
 pub mod crc;
 pub mod mbap;
 pub mod rtu;
+pub mod server;
 pub mod time;
+
+/// Compiles the example in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
