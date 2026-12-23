@@ -144,12 +144,12 @@ pub struct Counters {
     pub unknown_answers: u32,
 }
 
-/// The frame that is being sent. Its place is known only while the request still needs it:
-/// an answer can come before the host reports the end of sending.
+/// The frame that is being sent. Its request can be answered before the host reports the end
+/// of sending.
 #[derive(Debug, Clone, Copy)]
 struct Sending {
     deadline: Instant,
-    place: Option<usize>,
+    place: usize,
 }
 
 /// A Modbus/TCP client with places for `N` requests.
@@ -279,7 +279,7 @@ impl<const N: usize> TcpClient<N> {
     pub fn cancel(&mut self, now: Instant, request: RequestId) {
         self.now = self.now.max(now);
         let place = self.places.get_mut(request.place());
-        let Some(place) = place.filter(|place| place.holds(request.serial)) else {
+        let Some(place) = place.filter(|place| place.serial() == request.serial) else {
             return;
         };
         let was_sent = place.state() == State::Sent;
@@ -296,7 +296,7 @@ impl<const N: usize> TcpClient<N> {
             return;
         };
         self.not_before = self.not_before.max(self.now);
-        let place = sending.place.and_then(|place| self.places.get_mut(place));
+        let place = self.places.get_mut(sending.place);
         if let Some(place) = place {
             place.sending_ended(self.now);
             if place.state() == State::Sent {
@@ -444,7 +444,7 @@ impl<const N: usize> TcpClient<N> {
         self.last_transaction_id = transaction_id;
         self.sending = Some(Sending {
             deadline: self.now.saturating_add(self.config.send_timeout),
-            place: Some(index),
+            place: index,
         });
         place.start(self.now);
         place.transaction_id = transaction_id;
@@ -459,12 +459,13 @@ impl<const N: usize> TcpClient<N> {
     /// Gives a frame to its request. Returns the request if this is its answer.
     fn take_frame(&mut self, frame: &Frame<'_>) -> Option<RequestId> {
         let transaction_id = frame.header.transaction_id.get();
-        let places = (0..).zip(&mut self.places).enumerate();
-        let Some((index, (id, place))) = places
-            .filter(|(_, (_, place))| {
+        // An answer can come before the host reports the end of sending.
+        let Some((id, place)) = (0..)
+            .zip(&mut self.places)
+            .filter(|(_, place)| {
                 matches!(place.state(), State::Sending | State::Sent) && place.expects_answer()
             })
-            .find(|(_, (_, place))| place.transaction_id == transaction_id)
+            .find(|(_, place)| place.transaction_id == transaction_id)
         else {
             count(&mut self.counters.unknown_answers);
             return None;
@@ -476,12 +477,6 @@ impl<const N: usize> TcpClient<N> {
         } else {
             Err(Reason::WrongUnit { expected, actual })
         };
-        // The host may still be sending the last bytes, and reports their end later.
-        if let Some(sending) = &mut self.sending
-            && sending.place == Some(index)
-        {
-            sending.place = None;
-        }
 
         let does_not_fit = matches!(
             result,
@@ -549,7 +544,7 @@ impl<const N: usize> TcpClient<N> {
         let Some(sending) = self.sending.take() else {
             return;
         };
-        let place = sending.place.and_then(|place| self.places.get_mut(place));
+        let place = self.places.get_mut(sending.place);
         if let Some(place) = place.filter(|place| place.state() == State::Sending) {
             place.end_attempt(self.now, Err(reason));
         }

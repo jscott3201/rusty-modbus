@@ -336,7 +336,7 @@ impl RtuClient {
     /// request before that closes the connection.
     pub fn cancel(&mut self, now: Instant, request: RequestId) {
         self.now = self.now.max(now);
-        if request.place == 0 && self.place.holds(request.serial) {
+        if request.place == 0 && self.place.serial() == request.serial {
             self.place.give_up(self.now);
         }
     }

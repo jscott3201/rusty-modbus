@@ -543,6 +543,21 @@ fn requests_go_out_in_the_order_in_which_they_can() {
     }
 }
 
+#[test]
+fn two_requests_whose_turn_comes_together_leave_no_deadline_in_the_past() {
+    let mut host = Host::<2>::new(with(config(), |config| {
+        config.retries = retries(1, 50);
+    }));
+    let requests = [host.send(ms(0), READ), host.send(ms(0), READ)];
+    for (_, transaction_id) in requests {
+        host.receive(ms(10), transaction_id, 1, BUSY);
+    }
+    host.events();
+    // The second one waits for the end of sending the first, for 500 ms at most.
+    host.wait_until(ms(60));
+    assert_eq!(host.0.next_deadline(), Some(ms(560)));
+}
+
 // Answers.
 
 #[test]
@@ -1001,6 +1016,9 @@ fn the_pause_is_kept_after_each_request_if_there_is_one_at_a_time() {
     let mut host = Host::<2>::new(with(paused, |config| {
         config.limit = 2;
     }));
+    host.send(ms(0), READ);
+    host.receive(ms(0), 1, 1, &value(1));
+    host.events();
     host.send(ms(0), READ);
     host.send(ms(0), READ);
 }

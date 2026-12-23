@@ -837,6 +837,13 @@ fn a_request_waits_for_the_longest_of_all_reasons_to_wait() {
         host.events();
         assert_eq!(host.time_to_send(ms(100)), ms(100 + pause.max(TURNAROUND)));
     }
+    // A fault does not shorten it.
+    let mut host = Host::new(with(serial(), |config| config.pause = time(5_000)));
+    host.send(ms(0), READ);
+    host.receive(ms(100), &damaged(adu(1, &value(1))));
+    host.events();
+    assert_eq!(host.time_to_send(ms(100)), ms(5_100));
+
     // It holds over TCP too, and a request waits for it as long as it is.
     let mut host = Host::new(with(over_tcp(), |config| config.pause = time(5_000)));
     host.send(ms(0), READ);
@@ -863,6 +870,35 @@ fn a_line_that_is_never_silent_ends_a_request_as_not_sent() {
         // This does not start the count again.
         assert_eq!(host.time_to_send(ms(1_250)), ms(1_400));
     }
+}
+
+#[test]
+fn a_line_that_is_free_too_late_ends_a_request_also_if_the_host_looks_later() {
+    let limit = TIMEOUT + QUIET;
+    let mut host = Host::new(serial());
+    let request = host.submit(ms(0), READ);
+    host.receive(ms(0), &[0xFF]);
+    // The line is free 10 ms after the limit.
+    host.receive(ms(limit - QUIET + 10), &[0xFF]);
+    assert_eq!(host.0.on_bytes(ms(limit + 50), &[]).used, 0);
+    assert_eq!(host.events(), []);
+    assert_eq!(host.0.next_deadline(), Some(ms(limit)));
+    host.0.on_deadline(ms(limit + 50));
+    host.assert_done(&[(request, failed(Reason::NotSent, 0))]);
+}
+
+#[test]
+fn bytes_that_the_host_passes_in_again_are_not_new() {
+    let mut host = Host::new(serial());
+    host.send(ms(0), READ);
+    let start = &adu(1, &value(1))[..3];
+    for now in [900, 1_100] {
+        assert_eq!(host.0.on_bytes(ms(now), start).used, 0);
+    }
+    // The host is late. The time for the answer ended at 1,000 ms.
+    host.0.on_deadline(ms(1_100));
+    host.events();
+    assert_eq!(host.time_to_send(ms(1_100)), ms(1_200));
 }
 
 #[test]

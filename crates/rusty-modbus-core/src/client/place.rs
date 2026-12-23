@@ -106,11 +106,6 @@ impl Place {
         self.state == State::Free && !self.attempt_ended && self.outcome == Outcome::Nothing
     }
 
-    /// Whether the request with this serial number is in here and not done.
-    pub(super) fn holds(&self, serial: u32) -> bool {
-        self.serial == serial && !matches!(self.state, State::Free | State::GivenUp)
-    }
-
     /// Takes a request that was checked. Its PDU has at most 253 bytes.
     pub(super) fn submit(
         &mut self,
@@ -249,7 +244,7 @@ impl Place {
         self.outcome = Outcome::AsAttempt;
     }
 
-    /// The caller gives up.
+    /// The caller gives up. A request that is done stays as it is.
     pub(super) fn give_up(&mut self, now: Instant) {
         match self.state {
             State::Free | State::GivenUp => return,
