@@ -1,62 +1,33 @@
-//! FIFO queue access method — FC 0x18.
+//! The FIFO queue: FC 0x18.
 
 use rusty_modbus_codec::request::ReadFifoQueueRequest;
-use rusty_modbus_frame::OwnedResponsePdu;
-use rusty_modbus_types::{Address, FunctionCode, UnitId};
+use rusty_modbus_types::{Address, UnitId};
 
-use rusty_modbus_tcp::transport::TransportSink;
-
-use crate::client::{ModbusClient, RequestKind};
+use crate::client::ModbusClient;
 use crate::error::ClientError;
-use crate::methods::encode_request;
+use crate::methods::{data, registers};
 
-impl<S: TransportSink + Send + 'static> ModbusClient<S> {
+impl ModbusClient {
     /// Read FIFO queue (FC 0x18).
     ///
-    /// Returns the register values from the FIFO queue at the given
-    /// pointer address. Maximum 31 values per Spec §6.18.
+    /// Returns the registers of the queue at this pointer address, of which there are at most
+    /// 31 (V1.1b3, §6.18). If reading empties the queue of a device, turn repeats off with
+    /// [`Repeat::Never`](crate::Repeat::Never).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] on timeout, transport failure, or Modbus exception.
+    /// Returns [`ClientError`] if the request cannot be sent, if no good answer comes, or if
+    /// the answer is an exception.
     pub async fn read_fifo_queue(
         &self,
         unit_id: UnitId,
         pointer_address: u16,
     ) -> Result<Vec<u16>, ClientError> {
-        if unit_id.is_broadcast() {
-            return Err(ClientError::BroadcastReadNotAllowed);
-        }
-
-        let req = ReadFifoQueueRequest {
+        let request = ReadFifoQueueRequest {
             fifo_pointer_address: Address(pointer_address),
         };
-
-        let mut buf = [0u8; 3];
-        let len = encode_request(&req, &mut buf)?;
-
-        let response = self
-            .send_with_retry(
-                unit_id,
-                FunctionCode::ReadFifoQueue,
-                &buf[..len],
-                RequestKind::ReplaySafe,
-            )
-            .await?;
-
-        let result = match response {
-            OwnedResponsePdu::ReadFifoQueue(fifo) => Ok(fifo
-                .fifo_values
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_be_bytes([c[0], c[1]]))
-                .collect()),
-            OwnedResponsePdu::Exception(exc) => Err(ClientError::Exception(exc)),
-            _ => Err(ClientError::Codec(
-                rusty_modbus_codec::DecodeError::UnknownFunctionCode(0),
-            )),
-        };
-        self.finish_typed_response(result)
+        let answer = self.call(unit_id, &request).await?;
+        // The byte count and the number of registers come first, two bytes each.
+        Ok(registers(&data(answer, 5)))
     }
 }

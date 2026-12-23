@@ -1,9 +1,9 @@
-//! High-level async Modbus client with transaction pipelining.
+//! An asynchronous Modbus client for Modbus/TCP, TLS, serial lines and RTU over TCP.
 //!
-//! Supports concurrent in-flight requests matched by Transaction ID,
-//! bounded retries for replay-safe requests and explicit Server Device Busy
-//! responses, typed methods for every supported client function code, and
-//! client-owned graceful shutdown or immediate abort.
+//! [`ModbusClient`] has a method for each function that Modbus defines, and
+//! [`ModbusClient::request`] for all others. What is sent, when, and what may be sent again is
+//! decided by the client of [`rusty_modbus_core`]. This crate gives it a connection, a clock
+//! and callers.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::all, clippy::pedantic)]
@@ -11,13 +11,16 @@
 pub mod client;
 pub mod config;
 pub mod error;
-mod lifecycle;
+mod host;
 mod methods;
-pub(crate) mod reader;
+mod protocol;
 mod session;
-pub(crate) mod transaction;
 
 pub use client::ModbusClient;
-pub use config::{ClientConfig, RetryConfig};
+pub use config::{ClientConfig, RequestOptions, RetryConfig};
 pub use error::ClientError;
+pub use rusty_modbus_core::client::tcp::UnitZero;
+pub use rusty_modbus_core::client::{CloseReason, Reason, Repeat, SubmitError};
+pub use rusty_modbus_core::rtu::{AnswerError, LengthError, LengthRule};
+pub use rusty_modbus_rtu::{RtuConfig, RtuSerialFormat};
 pub use session::{SessionRetirementReason, SessionReuseVerdict};

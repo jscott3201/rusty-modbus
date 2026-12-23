@@ -1,214 +1,88 @@
-//! Local session reuse-safety tracking.
+//! Whether a connection can be used again.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use rusty_modbus_core::client::{CloseReason, Reason};
+use rusty_modbus_core::rtu::AnswerError;
 
-const NOT_QUIESCENT: u8 = 0;
-const REUSE_ELIGIBLE: u8 = 1;
-const RETIRED_BASE: u8 = 2;
-
-/// A local verdict about whether this client's transport session could be reused safely.
+/// A local verdict about whether this client's connection could be used again safely.
 ///
-/// This verdict describes only ambiguity observed by the client. It is not a peer
-/// liveness or health check, and it does not recover, return, or reinsert a transport.
+/// It is about what this client has seen. It is not a check of the peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SessionReuseVerdict {
-    /// The client has not completed a clean, quiescent graceful shutdown.
+    /// The client has not been shut down.
     NotQuiescent,
-    /// Graceful shutdown drained all work and joined all client-owned tasks
-    /// without observing an ambiguity that requires retirement.
+    /// The client was shut down. Every request was done, and nothing was in doubt.
     ReuseEligible,
-    /// The session must be retired for the first locally observed reason.
+    /// The connection must not be used again. This is the first reason that was seen.
     Retire(SessionRetirementReason),
 }
 
-/// The first local condition that made a client session unsafe to reuse.
+/// The first thing that made a connection unsafe to use again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SessionRetirementReason {
-    /// Immediate client abort was requested.
+    /// The client was aborted.
     Aborted,
-    /// The final client owner was dropped without preserving the session.
+    /// The last handle to the client was dropped.
     FinalOwnerDropped,
-    /// Graceful shutdown exceeded its configured drain deadline.
+    /// Requests were still on their way when the time for the shutdown ended.
     ShutdownDeadlineExceeded,
-    /// Graceful shutdown could not establish a fully drained local state.
-    ShutdownIncomplete,
-    /// A client-owned background task failed while being joined.
+    /// The background task of the client failed.
     BackgroundTaskFailed,
-    /// A request future was cancelled or dropped after dispatch could have begun.
+    /// The caller of a request gave up after sending had begun. Its answer can still come.
     DispatchCancelled,
-    /// A dispatched request reached a local or transport timeout.
+    /// No answer came in time, or sending took too long.
     RequestTimedOut,
-    /// The transport reported a request send failure after dispatch could have begun.
+    /// Sending failed.
     SendFailed,
-    /// A response arrived only after its matching request had expired.
-    ResponseExpired,
-    /// A response carried an unexpected Unit Identifier.
+    /// An answer came from another unit.
     UnexpectedResponseUnit,
-    /// A response carried an unexpected normal or exception function code.
+    /// An answer had another function code.
     UnexpectedResponseFunction,
-    /// The transport dropped a bad response frame, or a matching response PDU was
-    /// malformed and could not be decoded.
+    /// An answer was damaged or could not be decoded.
     MalformedResponse,
-    /// A response had no active matching transaction or duplicated a completed response.
+    /// Something came that no request was waiting for. The answer to a broadcast of this
+    /// client on Modbus/TCP does not count.
     UnknownOrDuplicateResponse,
-    /// A response channel closed without delivering a terminal transaction result.
-    ResponseChannelClosed,
-    /// The background reader observed transport disconnection.
+    /// The peer closed the connection.
     ReaderDisconnected,
-    /// The background reader observed a non-idle transport error.
+    /// Reading failed, or a header could not be right.
     ReaderTransportFailed,
-    /// A correlated response contained invalid typed data, shape, or continuation state.
+    /// An answer did not have the size or the content that the request asks for.
     TypedResponseDataInvalid,
-    /// A correlated write response did not echo the required request fields.
+    /// The answer to a write did not repeat what was written.
     TypedResponseEchoMismatch,
 }
 
 impl SessionRetirementReason {
-    const fn state(self) -> u8 {
-        RETIRED_BASE
-            + match self {
-                Self::Aborted => 0,
-                Self::FinalOwnerDropped => 1,
-                Self::ShutdownDeadlineExceeded => 2,
-                Self::ShutdownIncomplete => 3,
-                Self::BackgroundTaskFailed => 4,
-                Self::DispatchCancelled => 5,
-                Self::RequestTimedOut => 6,
-                Self::SendFailed => 7,
-                Self::ResponseExpired => 8,
-                Self::UnexpectedResponseUnit => 9,
-                Self::UnexpectedResponseFunction => 10,
-                Self::MalformedResponse => 11,
-                Self::UnknownOrDuplicateResponse => 12,
-                Self::ResponseChannelClosed => 13,
-                Self::ReaderDisconnected => 14,
-                Self::ReaderTransportFailed => 15,
-                Self::TypedResponseDataInvalid => 16,
-                Self::TypedResponseEchoMismatch => 17,
-            }
+    /// What the end of an attempt says about the connection. After an exception, it is good.
+    ///
+    /// If the connection closed, the reason for that has the details.
+    pub(crate) fn of_attempt(reason: Reason) -> Option<Self> {
+        Some(match reason {
+            Reason::Exception(_) | Reason::NotSent | Reason::Closed(_) => return None,
+            Reason::SendFailed => Self::SendFailed,
+            Reason::SendTimeout | Reason::NoAnswer => Self::RequestTimedOut,
+            Reason::WrongUnit { .. } => Self::UnexpectedResponseUnit,
+            Reason::WrongAnswer(AnswerError::Function { .. }) => Self::UnexpectedResponseFunction,
+            Reason::WrongAnswer(AnswerError::Echo { .. }) => Self::TypedResponseEchoMismatch,
+            Reason::WrongAnswer(AnswerError::Count { .. } | AnswerError::SubFunction { .. })
+            | Reason::UnusedBits { .. } => Self::TypedResponseDataInvalid,
+            Reason::Cancelled => Self::DispatchCancelled,
+            _ => Self::MalformedResponse,
+        })
     }
 
-    fn from_state(state: u8) -> Self {
-        match state - RETIRED_BASE {
-            0 => Self::Aborted,
-            1 => Self::FinalOwnerDropped,
-            2 => Self::ShutdownDeadlineExceeded,
-            3 => Self::ShutdownIncomplete,
-            4 => Self::BackgroundTaskFailed,
-            5 => Self::DispatchCancelled,
-            6 => Self::RequestTimedOut,
-            7 => Self::SendFailed,
-            8 => Self::ResponseExpired,
-            9 => Self::UnexpectedResponseUnit,
-            10 => Self::UnexpectedResponseFunction,
-            11 => Self::MalformedResponse,
-            12 => Self::UnknownOrDuplicateResponse,
-            13 => Self::ResponseChannelClosed,
-            14 => Self::ReaderDisconnected,
-            15 => Self::ReaderTransportFailed,
-            16 => Self::TypedResponseDataInvalid,
-            17 => Self::TypedResponseEchoMismatch,
-            _ => unreachable!("reuse-safety authority stored an invalid state"),
+    /// Why the core closes a connection. This counts if no attempt has a reason of its own.
+    pub(crate) fn of_close(reason: CloseReason) -> Self {
+        match reason {
+            CloseReason::Ended => Self::ReaderDisconnected,
+            CloseReason::SendingStopped => Self::SendFailed,
+            CloseReason::Header(_) => Self::ReaderTransportFailed,
+            CloseReason::NoAnswer => Self::RequestTimedOut,
+            CloseReason::UnaskedBytes => Self::UnknownOrDuplicateResponse,
+            CloseReason::AnswerOutstanding => Self::DispatchCancelled,
+            _ => Self::MalformedResponse,
         }
-    }
-}
-
-/// One-way, first-reason-wins authority shared by all client-owned paths.
-pub(crate) struct SessionReuseSafety {
-    state: AtomicU8,
-}
-
-impl SessionReuseSafety {
-    pub(crate) const fn new() -> Self {
-        Self {
-            state: AtomicU8::new(NOT_QUIESCENT),
-        }
-    }
-
-    pub(crate) fn verdict(&self) -> SessionReuseVerdict {
-        match self.state.load(Ordering::Acquire) {
-            NOT_QUIESCENT => SessionReuseVerdict::NotQuiescent,
-            REUSE_ELIGIBLE => SessionReuseVerdict::ReuseEligible,
-            retired => SessionReuseVerdict::Retire(SessionRetirementReason::from_state(retired)),
-        }
-    }
-
-    pub(crate) fn retire(&self, reason: SessionRetirementReason) {
-        let retired = reason.state();
-        let mut current = self.state.load(Ordering::Acquire);
-        loop {
-            if current >= RETIRED_BASE {
-                return;
-            }
-            match self.state.compare_exchange_weak(
-                current,
-                retired,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return,
-                Err(observed) => current = observed,
-            }
-        }
-    }
-
-    pub(crate) fn mark_clean_shutdown(&self) {
-        let _ = self.state.compare_exchange(
-            NOT_QUIESCENT,
-            REUSE_ELIGIBLE,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-    }
-}
-
-/// Borrowed stack guard for the interval where dispatch may be ambiguous.
-pub(crate) struct DispatchGuard<'a> {
-    reuse_safety: &'a SessionReuseSafety,
-    armed: bool,
-}
-
-impl<'a> DispatchGuard<'a> {
-    pub(crate) const fn armed(reuse_safety: &'a SessionReuseSafety) -> Self {
-        Self {
-            reuse_safety,
-            armed: true,
-        }
-    }
-
-    pub(crate) fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for DispatchGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.reuse_safety
-                .retire(SessionRetirementReason::DispatchCancelled);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retirement_is_sticky_and_first_reason_wins() {
-        let safety = SessionReuseSafety::new();
-        safety.mark_clean_shutdown();
-        assert_eq!(safety.verdict(), SessionReuseVerdict::ReuseEligible);
-
-        safety.retire(SessionRetirementReason::Aborted);
-        safety.retire(SessionRetirementReason::ReaderDisconnected);
-        safety.mark_clean_shutdown();
-
-        assert_eq!(
-            safety.verdict(),
-            SessionReuseVerdict::Retire(SessionRetirementReason::Aborted)
-        );
     }
 }

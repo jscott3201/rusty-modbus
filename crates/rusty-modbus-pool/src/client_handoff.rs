@@ -1,33 +1,52 @@
-//! Pool-owned adapters for handing a raw TCP lease to the client engine.
+//! Handing the TCP connection of a lease to a client, and taking it back.
 
+use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use parking_lot::Mutex;
 use rusty_modbus_client::{
     ClientConfig, ModbusClient, SessionRetirementReason, SessionReuseVerdict,
 };
-use rusty_modbus_frame::Frame;
-use rusty_modbus_tcp::{
-    TcpRecvStream, TcpSink, TransportError,
-    transport::{TransportSink, TransportStream},
-};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::pool::{PoolEntry, PoolInner};
 
-/// Releases one active pool charge when both transport adapters are gone.
-struct RetirementGuard {
+/// One charge against the capacity of the pool. It is released when this is dropped.
+pub(crate) struct ActiveCharge {
     pool: Arc<Mutex<PoolInner>>,
     capacity_changed: Arc<Notify>,
     addr: SocketAddr,
     is_priority: bool,
+    /// The connection went back to idle, and the charge with it.
+    is_released: bool,
 }
 
-impl Drop for RetirementGuard {
+impl ActiveCharge {
+    pub(crate) fn new(
+        pool: Arc<Mutex<PoolInner>>,
+        capacity_changed: Arc<Notify>,
+        addr: SocketAddr,
+        is_priority: bool,
+    ) -> Self {
+        Self {
+            pool,
+            capacity_changed,
+            addr,
+            is_priority,
+            is_released: false,
+        }
+    }
+}
+
+impl Drop for ActiveCharge {
     fn drop(&mut self) {
-        {
+        if !self.is_released {
             let mut inner = self.pool.lock();
             inner.retire_active(self.is_priority, self.addr);
         }
@@ -35,57 +54,68 @@ impl Drop for RetirementGuard {
     }
 }
 
-/// Client-owned write half that keeps the pool charge until it is dropped.
-pub(crate) struct RetiringSink {
-    // Field order is significant: retire the transport before releasing the
-    // guard's final shared reference.
-    inner: TcpSink,
-    _retirement: Arc<RetirementGuard>,
+/// The connection of a lease, as a client has it. The pool counts it as active for as long as
+/// it exists.
+pub(crate) struct LeasedStream {
+    // The order counts: the connection closes before its charge is released.
+    stream: TcpStream,
+    charge: ActiveCharge,
 }
 
-impl TransportSink for RetiringSink {
-    async fn send(&mut self, frame: Frame) -> Result<(), TransportError> {
-        self.inner.send(frame).await
+impl LeasedStream {
+    pub(crate) fn new(stream: TcpStream, charge: ActiveCharge) -> Self {
+        Self { stream, charge }
+    }
+
+    /// Makes the connection idle, unless the pool shuts down.
+    fn return_to_pool(self) -> PooledClientReturnOutcome {
+        let Self { stream, mut charge } = self;
+        let pool = Arc::clone(&charge.pool);
+        let mut inner = pool.lock();
+        if inner.shutting_down {
+            drop(inner);
+            drop(stream);
+            return PooledClientReturnOutcome::PoolShuttingDown;
+        }
+        // Both happen under one lock, so nobody sees the connection twice or not at all.
+        inner.release_active(charge.is_priority, charge.addr);
+        charge.is_released = true;
+        inner.idle.push(PoolEntry {
+            addr: charge.addr,
+            stream,
+            last_used: Instant::now(),
+            is_priority: charge.is_priority,
+        });
+        PooledClientReturnOutcome::ReturnedToIdle
     }
 }
 
-/// Client-owned read half that keeps the pool charge until it is dropped.
-struct RetiringStream {
-    // See `RetiringSink`: the TCP half must be dropped before the shared guard.
-    inner: TcpRecvStream,
-    _retirement: Arc<RetirementGuard>,
-}
-
-impl TransportStream for RetiringStream {
-    async fn recv(&mut self) -> Result<Frame, TransportError> {
-        self.inner.recv().await
+impl AsyncRead for LeasedStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
     }
 }
 
-pub(crate) fn into_client(
-    entry: PoolEntry,
-    pool: Arc<Mutex<PoolInner>>,
-    capacity_changed: Arc<Notify>,
-    config: ClientConfig,
-) -> ModbusClient<RetiringSink> {
-    let retirement = Arc::new(RetirementGuard {
-        pool,
-        capacity_changed,
-        addr: entry.addr,
-        is_priority: entry.is_priority,
-    });
-    let PoolEntry { sink, stream, .. } = entry;
+impl AsyncWrite for LeasedStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
 
-    let sink = RetiringSink {
-        inner: sink,
-        _retirement: Arc::clone(&retirement),
-    };
-    let stream = RetiringStream {
-        inner: stream,
-        _retirement: retirement,
-    };
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
 
-    ModbusClient::from_transport(sink, stream, config)
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
 }
 
 /// Outcome of consuming a reusable pooled client session.
@@ -98,9 +128,10 @@ pub enum PooledClientReturnOutcome {
     Retired(SessionReuseVerdict),
     /// Pool shutdown won the return race, so the connection retired.
     PoolShuttingDown,
-    /// The private transport vault could not recover a complete lease.
+    /// The session was clean, but its connection is closed.
     ///
-    /// This indicates an internal handoff-state failure, not a client reuse verdict.
+    /// This is so if [`ModbusClient::shutdown`] was called on
+    /// [`PooledClientSession::client`] before.
     TransportRecoveryFailed,
 }
 
@@ -175,17 +206,14 @@ pub(crate) const fn retirement_reason_label(reason: SessionRetirementReason) -> 
         SessionRetirementReason::Aborted => "aborted",
         SessionRetirementReason::FinalOwnerDropped => "final_owner_dropped",
         SessionRetirementReason::ShutdownDeadlineExceeded => "shutdown_deadline_exceeded",
-        SessionRetirementReason::ShutdownIncomplete => "shutdown_incomplete",
         SessionRetirementReason::BackgroundTaskFailed => "background_task_failed",
         SessionRetirementReason::DispatchCancelled => "dispatch_cancelled",
         SessionRetirementReason::RequestTimedOut => "request_timed_out",
         SessionRetirementReason::SendFailed => "send_failed",
-        SessionRetirementReason::ResponseExpired => "response_expired",
         SessionRetirementReason::UnexpectedResponseUnit => "unexpected_response_unit",
         SessionRetirementReason::UnexpectedResponseFunction => "unexpected_response_function",
         SessionRetirementReason::MalformedResponse => "malformed_response",
         SessionRetirementReason::UnknownOrDuplicateResponse => "unknown_or_duplicate_response",
-        SessionRetirementReason::ResponseChannelClosed => "response_channel_closed",
         SessionRetirementReason::ReaderDisconnected => "reader_disconnected",
         SessionRetirementReason::ReaderTransportFailed => "reader_transport_failed",
         SessionRetirementReason::TypedResponseDataInvalid => "typed_response_data_invalid",
@@ -236,38 +264,47 @@ fn emit_session_completion(
 /// peer does not invent a future duplicate after all valid requests complete; it
 /// is not an active probe or proof of peer liveness or permanent future silence.
 /// It does not close the tracked F-017/F-018 recovery gaps.
+///
+/// The session ends for every clone of its client. After that, their requests fail.
 pub struct PooledClientSession {
-    // Drop the client first so its final-owner cancellation reaches any task
-    // still holding an adapter before this direct vault reference is released.
-    client: ModbusClient<ReusableSink>,
-    vault: Arc<ReusableVault>,
+    client: ModbusClient,
     is_priority: bool,
     completion_recorded: bool,
 }
 
 impl PooledClientSession {
-    /// Borrow the high-level client without exposing the private TCP adapter type.
+    pub(crate) fn new(stream: LeasedStream, config: ClientConfig) -> Self {
+        let is_priority = stream.charge.is_priority;
+        Self {
+            client: ModbusClient::from_stream(stream, config),
+            is_priority,
+            completion_recorded: false,
+        }
+    }
+
+    /// Borrow the high-level client.
     #[must_use]
-    pub fn client(&self) -> &ModbusClient<impl TransportSink + 'static> {
+    pub fn client(&self) -> &ModbusClient {
         &self.client
     }
 
     /// Gracefully shut down the client and conditionally return its TCP lease.
     ///
-    /// Both raw transport halves are recovered only after graceful shutdown has
-    /// joined all client-owned tasks and the final local verdict is exactly
+    /// The client gives the connection back only after its graceful shutdown, when
+    /// its task has ended and the final local verdict is exactly
     /// [`SessionReuseVerdict::ReuseEligible`]. Pool shutdown is checked atomically
     /// with active-capacity release and idle insertion. Every other path retires
-    /// the transport and releases its capacity charge exactly once.
+    /// the connection and releases its capacity charge exactly once.
     pub async fn shutdown_and_return(mut self) -> PooledClientReturnOutcome {
-        self.client.shutdown().await;
+        let stream = self.client.shutdown_and_take::<LeasedStream>().await;
         let verdict = self.client.session_reuse_verdict();
-        let outcome = if verdict != SessionReuseVerdict::ReuseEligible {
-            PooledClientReturnOutcome::Retired(verdict)
-        } else if let Some(recovered) = self.vault.recover().await {
-            recovered.return_to_pool()
-        } else {
-            PooledClientReturnOutcome::TransportRecoveryFailed
+        let outcome = match stream {
+            // The client gives back only a connection that can be used again.
+            Some(stream) => stream.return_to_pool(),
+            None if verdict == SessionReuseVerdict::ReuseEligible => {
+                PooledClientReturnOutcome::TransportRecoveryFailed
+            }
+            None => PooledClientReturnOutcome::Retired(verdict),
         };
 
         self.completion_recorded = true;
@@ -289,6 +326,8 @@ impl Drop for PooledClientSession {
 
         self.completion_recorded = true;
         let verdict = self.client.session_reuse_verdict();
+        // The caller can still have a clone of the client.
+        self.client.abort();
         emit_session_completion(
             PooledClientReturnOutcome::Retired(verdict),
             SessionCompletionTrigger::WrapperDrop,
@@ -306,250 +345,13 @@ impl std::fmt::Debug for PooledClientSession {
     }
 }
 
-/// One exact active-capacity charge owned by a reusable handoff.
-struct ActiveCapacityGuard {
-    pool: Arc<Mutex<PoolInner>>,
-    capacity_changed: Arc<Notify>,
-    addr: SocketAddr,
-    is_priority: bool,
-    armed: bool,
-}
-
-impl ActiveCapacityGuard {
-    fn charge_exists(&self, inner: &PoolInner) -> bool {
-        if self.is_priority {
-            inner
-                .active_priority
-                .get(&self.addr)
-                .is_some_and(|count| *count > 0)
-        } else {
-            inner.active_non_priority > 0
-        }
-    }
-}
-
-impl Drop for ActiveCapacityGuard {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-
-        let pool = Arc::clone(&self.pool);
-        {
-            let mut inner = pool.lock();
-            debug_assert!(
-                self.charge_exists(&inner),
-                "reusable handoff lost its active capacity charge"
-            );
-            self.armed = false;
-            inner.retire_active(self.is_priority, self.addr);
-        }
-        self.capacity_changed.notify_waiters();
-    }
-}
-
-/// Shared raw-half vault. Explicit drop ordering retires both halves before the
-/// final active-capacity guard on every non-return path.
-struct ReusableVault {
-    sink: tokio::sync::Mutex<Option<TcpSink>>,
-    stream: tokio::sync::Mutex<Option<TcpRecvStream>>,
-    capacity: Mutex<Option<ActiveCapacityGuard>>,
-}
-
-impl ReusableVault {
-    async fn recover(&self) -> Option<RecoveredLease> {
-        // Shutdown has joined the reader and drained active operations, so no
-        // adapter operation can contend here. Lock both halves before taking
-        // either one so cancellation cannot leave a partially extracted lease.
-        let mut sink = self.sink.lock().await;
-        let mut stream = self.stream.lock().await;
-        let mut capacity = self.capacity.lock();
-
-        if sink.is_none() || stream.is_none() || capacity.is_none() {
-            return None;
-        }
-
-        let recovered = (sink.take(), stream.take(), capacity.take());
-        match recovered {
-            (Some(sink), Some(stream), Some(capacity)) => Some(RecoveredLease {
-                entry: Some(PoolEntry {
-                    addr: capacity.addr,
-                    sink,
-                    stream,
-                    last_used: Instant::now(),
-                    is_priority: capacity.is_priority,
-                }),
-                capacity: Some(capacity),
-            }),
-            (recovered_sink, recovered_stream, recovered_capacity) => {
-                // Keep retirement ownership intact even if an impossible
-                // partially populated internal state is encountered.
-                *sink = recovered_sink;
-                *stream = recovered_stream;
-                *capacity = recovered_capacity;
-                None
-            }
-        }
-    }
-}
-
-impl Drop for ReusableVault {
-    fn drop(&mut self) {
-        let sink = self.sink.get_mut().take();
-        let stream = self.stream.get_mut().take();
-        drop(sink);
-        drop(stream);
-
-        let capacity = self.capacity.get_mut().take();
-        drop(capacity);
-    }
-}
-
-/// Complete recovered lease with explicit transport-before-capacity drop order.
-struct RecoveredLease {
-    entry: Option<PoolEntry>,
-    capacity: Option<ActiveCapacityGuard>,
-}
-
-impl RecoveredLease {
-    fn return_to_pool(mut self) -> PooledClientReturnOutcome {
-        let (Some(entry), Some(capacity)) = (self.entry.as_ref(), self.capacity.as_ref()) else {
-            return PooledClientReturnOutcome::TransportRecoveryFailed;
-        };
-        debug_assert_eq!(entry.addr, capacity.addr);
-        debug_assert_eq!(entry.is_priority, capacity.is_priority);
-
-        let pool = Arc::clone(&capacity.pool);
-        let capacity_changed = Arc::clone(&capacity.capacity_changed);
-        let mut inner = pool.lock();
-        debug_assert!(
-            capacity.charge_exists(&inner),
-            "reusable handoff lost its active capacity charge"
-        );
-
-        // Disarm immediately before the one synchronous accounting release.
-        // No fallible operation occurs between these two statements.
-        if let Some(capacity) = self.capacity.as_mut() {
-            capacity.armed = false;
-            if inner.shutting_down {
-                inner.retire_active(capacity.is_priority, capacity.addr);
-            } else {
-                inner.release_active(capacity.is_priority, capacity.addr);
-            }
-        }
-
-        let shutting_down = inner.shutting_down;
-        if !shutting_down && let Some(mut entry) = self.entry.take() {
-            entry.last_used = Instant::now();
-            inner.idle.push(entry);
-        }
-        drop(inner);
-
-        if shutting_down {
-            // Retire the recovered halves outside the pool lock.
-            drop(self.entry.take());
-        }
-        capacity_changed.notify_waiters();
-
-        if shutting_down {
-            PooledClientReturnOutcome::PoolShuttingDown
-        } else {
-            PooledClientReturnOutcome::ReturnedToIdle
-        }
-    }
-}
-
-impl Drop for RecoveredLease {
-    fn drop(&mut self) {
-        drop(self.entry.take());
-        drop(self.capacity.take());
-    }
-}
-
-/// Client write adapter borrowing the pool-owned raw sink from the vault.
-struct ReusableSink {
-    vault: Arc<ReusableVault>,
-}
-
-impl TransportSink for ReusableSink {
-    async fn send(&mut self, frame: Frame) -> Result<(), TransportError> {
-        let mut sink = self.vault.sink.lock().await;
-        let Some(sink) = sink.as_mut() else {
-            return Err(TransportError::Disconnected);
-        };
-        sink.send(frame).await
-    }
-}
-
-/// Client read adapter borrowing the pool-owned raw stream from the vault.
-struct ReusableStream {
-    vault: Arc<ReusableVault>,
-}
-
-impl TransportStream for ReusableStream {
-    async fn recv(&mut self) -> Result<Frame, TransportError> {
-        let mut stream = self.vault.stream.lock().await;
-        let Some(stream) = stream.as_mut() else {
-            return Err(TransportError::Disconnected);
-        };
-        stream.recv().await
-    }
-}
-
-pub(crate) fn into_reusable_session(
-    entry: PoolEntry,
-    pool: Arc<Mutex<PoolInner>>,
-    capacity_changed: Arc<Notify>,
-    config: ClientConfig,
-) -> PooledClientSession {
-    let PoolEntry {
-        addr,
-        sink,
-        stream,
-        is_priority,
-        ..
-    } = entry;
-    let vault = Arc::new(ReusableVault {
-        sink: tokio::sync::Mutex::new(Some(sink)),
-        stream: tokio::sync::Mutex::new(Some(stream)),
-        capacity: Mutex::new(Some(ActiveCapacityGuard {
-            pool,
-            capacity_changed,
-            addr,
-            is_priority,
-            armed: true,
-        })),
-    });
-    let client = ModbusClient::from_transport(
-        ReusableSink {
-            vault: Arc::clone(&vault),
-        },
-        ReusableStream {
-            vault: Arc::clone(&vault),
-        },
-        config,
-    );
-
-    PooledClientSession {
-        client,
-        vault,
-        is_priority,
-        completion_recorded: false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn impossible_recovered_lease_maps_transport_recovery_failure_fields() {
-        let outcome = RecoveredLease {
-            entry: None,
-            capacity: None,
-        }
-        .return_to_pool();
-        assert_eq!(outcome, PooledClientReturnOutcome::TransportRecoveryFailed);
+    fn a_connection_that_is_closed_has_its_own_outcome() {
+        let outcome = PooledClientReturnOutcome::TransportRecoveryFailed;
         assert_eq!(
             session_completion_fields(
                 outcome,
@@ -580,10 +382,6 @@ mod tests {
                 "shutdown_deadline_exceeded",
             ),
             (
-                SessionRetirementReason::ShutdownIncomplete,
-                "shutdown_incomplete",
-            ),
-            (
                 SessionRetirementReason::BackgroundTaskFailed,
                 "background_task_failed",
             ),
@@ -596,7 +394,6 @@ mod tests {
                 "request_timed_out",
             ),
             (SessionRetirementReason::SendFailed, "send_failed"),
-            (SessionRetirementReason::ResponseExpired, "response_expired"),
             (
                 SessionRetirementReason::UnexpectedResponseUnit,
                 "unexpected_response_unit",
@@ -612,10 +409,6 @@ mod tests {
             (
                 SessionRetirementReason::UnknownOrDuplicateResponse,
                 "unknown_or_duplicate_response",
-            ),
-            (
-                SessionRetirementReason::ResponseChannelClosed,
-                "response_channel_closed",
             ),
             (
                 SessionRetirementReason::ReaderDisconnected,

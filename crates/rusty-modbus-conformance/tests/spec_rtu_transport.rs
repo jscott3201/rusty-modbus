@@ -5,10 +5,13 @@
 
 use std::time::Duration;
 
+use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient};
+use rusty_modbus_core::client::SubmitError;
+use rusty_modbus_rtu::RtuConfigError;
 use rusty_modbus_rtu::config::{
     Parity, ResolvedRtuConfig, RtuConfig, RtuSerialFormat, RtuTimingMode, StopBits,
 };
-use rusty_modbus_rtu::{RtuConfigError, RtuUnitIdRole};
+use rusty_modbus_types::UnitId;
 
 const TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -44,13 +47,23 @@ fn a_baud_rate_of_zero_is_refused() {
 
 // ── Unit identifiers (serial guide V1.02, §2.2) ────────────────────
 
-#[test]
-fn a_request_can_go_to_units_0_to_247() {
-    for unit_id in [0, 1, 247] {
-        assert_eq!(RtuUnitIdRole::ClientDestination.validate(unit_id), Ok(()));
+#[tokio::test]
+async fn a_request_can_go_to_units_0_to_247() {
+    let (stream, _device) = tokio::io::duplex(1024);
+    let line = RtuConfig::new(19_200, RtuSerialFormat::EightEvenOne, TIMEOUT).unwrap();
+    let client = ModbusClient::from_serial_port(stream, &line, ClientConfig::default());
+
+    client.write_single_register(UnitId(0), 0, 1).await.unwrap();
+    for unit_id in [1, 247] {
+        let mut request = Box::pin(client.write_single_register(UnitId(unit_id), 0, 1));
+        assert!(futures_util::poll!(&mut request).is_pending());
     }
     for unit_id in [248, 255] {
-        assert!(RtuUnitIdRole::ClientDestination.validate(unit_id).is_err());
+        let refused = client.write_single_register(UnitId(unit_id), 0, 1).await;
+        assert!(matches!(
+            refused,
+            Err(ClientError::Refused(SubmitError::UnitId(refused))) if refused == unit_id
+        ));
     }
 }
 
@@ -116,11 +129,8 @@ fn the_quiet_time_is_never_shorter_than_t3_5() {
 
 #[tokio::test]
 async fn rtu_over_tcp_round_trip() {
-    use bytes::Bytes;
     use futures_util::{SinkExt, StreamExt};
-    use rusty_modbus_frame::frame::{Frame, FrameHeader};
     use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
-    use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
     use tokio::net::TcpListener;
     use tokio_util::codec::Framed;
 
@@ -131,28 +141,20 @@ async fn rtu_over_tcp_round_trip() {
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut framed = Framed::new(stream, RtuOverTcpCodec::new(RtuOverTcpDirection::Request));
-        if let Some(Ok(frame)) = framed.next().await {
-            let _ = framed.send(frame).await;
-        }
+        let frame = framed.next().await.unwrap().unwrap();
+        assert_eq!(frame.unit_id(), 0x01);
+        assert_eq!(&frame.pdu[..], &[0x06, 0x00, 0x6B, 0x00, 0x03]);
+        framed.send(frame).await.unwrap();
     });
 
-    let config = rusty_modbus_tcp::config::TcpConfig::default();
-    let (mut sink, mut stream) =
-        rusty_modbus_rtu::rtu_tcp::RtuOverTcpTransport::connect(addr, config)
-            .await
-            .unwrap();
-
-    // Send FC06 request as RTU frame: its response is an echo
-    let frame = Frame {
-        header: FrameHeader::Rtu { unit_id: 0x01 },
-        pdu: Bytes::from_static(&[0x06, 0x00, 0x6B, 0x00, 0x03]),
-    };
-    sink.send(frame).await.unwrap();
-
-    let resp = stream.recv().await.unwrap();
-    assert_eq!(resp.unit_id(), 0x01);
-    assert_eq!(&resp.pdu[..], &[0x06, 0x00, 0x6B, 0x00, 0x03]);
-
+    let client = ModbusClient::connect_rtu_over_tcp(addr, ClientConfig::default())
+        .await
+        .unwrap();
+    // The answer to FC06 is an echo of the request.
+    client
+        .write_single_register(UnitId(0x01), 0x6B, 3)
+        .await
+        .unwrap();
     server.await.unwrap();
 }
 
@@ -160,65 +162,50 @@ async fn rtu_over_tcp_round_trip() {
 /// fault of the network.
 #[tokio::test]
 async fn a_read_from_a_dead_device_over_tcp_is_a_timeout_with_retries_too() {
-    use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient};
-    use rusty_modbus_rtu::RtuOverTcpTransport;
-    use rusty_modbus_tcp::TcpConfig;
-    use rusty_modbus_types::UnitId;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
 
-    let short = Duration::from_millis(50);
-    // The timeout of the transport ends first, or that of the client.
-    for (read_timeout, client_timeout) in [(short, TIMEOUT), (TIMEOUT, short)] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let device = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut received = Vec::new();
-            stream.read_to_end(&mut received).await.unwrap();
-            received.len()
-        });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let device = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut received = Vec::new();
+        stream.read_to_end(&mut received).await.unwrap();
+        received.len()
+    });
 
-        let config = TcpConfig {
-            read_timeout: Some(read_timeout),
-            ..TcpConfig::default()
-        };
-        let (sink, stream) = RtuOverTcpTransport::connect(addr, config).await.unwrap();
-        let config = ClientConfig {
-            timeout: client_timeout,
-            ..ClientConfig::default()
-        };
-        assert!(config.retry.max_retries > 0);
-        let client = ModbusClient::from_rtu_transport(sink, stream, config);
+    let config = ClientConfig {
+        timeout: Duration::from_millis(50),
+        ..ClientConfig::default()
+    };
+    assert!(config.retry.max_retries > 0);
+    let client = ModbusClient::connect_rtu_over_tcp(addr, config)
+        .await
+        .unwrap();
 
-        let error = client
-            .read_holding_registers(UnitId(1), 0, 1)
-            .await
-            .unwrap_err();
-        let ClientError::RetriesExhausted { last_error, .. } = error else {
-            panic!("{error:?} with a timeout of {read_timeout:?} for the answer");
-        };
-        assert!(matches!(*last_error, ClientError::Timeout));
-        assert_eq!(device.await.unwrap(), 8, "one request was sent");
-    }
+    let error = client
+        .read_holding_registers(UnitId(1), 0, 1)
+        .await
+        .unwrap_err();
+    let ClientError::RetriesExhausted { last_error, .. } = error else {
+        panic!("{error:?}");
+    };
+    assert!(matches!(*last_error, ClientError::Timeout));
+    assert_eq!(device.await.unwrap(), 8, "one request was sent");
 }
 
 /// RTU-over-TCP has no request number, so a request whose answer did not come in time
 /// is the last one on its connection.
 #[tokio::test]
 async fn a_late_answer_over_tcp_is_not_the_answer_to_the_next_request() {
-    use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient};
     use rusty_modbus_core::crc::crc16;
-    use rusty_modbus_rtu::RtuOverTcpTransport;
-    use rusty_modbus_tcp::{TcpConfig, TransportError};
-    use rusty_modbus_types::UnitId;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::time::timeout;
 
     let short = Duration::from_millis(50);
-    // The timeout of the transport ends first, or that of the caller.
-    for (read_timeout, client_timeout) in [(short, TIMEOUT), (TIMEOUT, short)] {
+    // The time for the answer ends, or the caller gives up before that.
+    for (client_timeout, caller_gives_up) in [(short, false), (TIMEOUT, true)] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let device = tokio::spawn(async move {
@@ -235,36 +222,35 @@ async fn a_late_answer_over_tcp_is_not_the_answer_to_the_next_request() {
             sees_another
         });
 
-        let config = TcpConfig {
-            read_timeout: Some(read_timeout),
-            ..TcpConfig::default()
-        };
-        let (sink, stream) = RtuOverTcpTransport::connect(addr, config).await.unwrap();
         let mut config = ClientConfig {
             timeout: client_timeout,
             ..ClientConfig::default()
         };
         config.retry.max_retries = 0;
-        let client = ModbusClient::from_rtu_transport(sink, stream, config);
+        let client = ModbusClient::connect_rtu_over_tcp(addr, config)
+            .await
+            .unwrap();
 
-        let first = client.read_holding_registers(UnitId(1), 0, 1).await;
-        let Err(ClientError::RetriesExhausted { last_error, .. }) = first else {
-            panic!("{first:?}");
-        };
-        assert!(matches!(*last_error, ClientError::Timeout));
+        let first = client.read_holding_registers(UnitId(1), 0, 1);
+        if caller_gives_up {
+            assert!(timeout(short, first).await.is_err());
+        } else {
+            let error = first.await.unwrap_err();
+            assert!(matches!(error, ClientError::Timeout), "{error:?}");
+        }
 
-        let next = client.read_holding_registers(UnitId(1), 7, 1).await;
-        assert!(
-            matches!(
-                next,
-                Err(ClientError::NotConnected
-                    | ClientError::Transport(TransportError::Disconnected))
-            ),
-            "{next:?} with a timeout of {read_timeout:?} for the answer"
-        );
+        let error = client
+            .read_holding_registers(UnitId(1), 7, 1)
+            .await
+            .unwrap_err();
+        assert!(!error.sending_began(), "{error:?}");
+        assert!(!client.is_connected());
         // The device sees the end while the client still exists.
         let sees_another = timeout(TIMEOUT, device).await;
         assert!(!sees_another.expect("the connection is open").unwrap());
-        assert!(!client.is_connected());
+        assert!(matches!(
+            client.read_holding_registers(UnitId(1), 7, 1).await,
+            Err(ClientError::NotConnected)
+        ));
     }
 }

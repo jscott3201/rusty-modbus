@@ -43,7 +43,7 @@ class ModbusError(Exception):
     ...
 
 class TimeoutError(ModbusError):
-    """Request timed out."""
+    """No answer came in time, or the request waited too long to be sent."""
     ...
 
 class ConnectionError(ModbusError):
@@ -55,7 +55,7 @@ class ModbusExceptionError(ModbusError):
     ...
 
 class RetryError(ModbusError):
-    """All retry attempts exhausted."""
+    """The request failed, and no retry was left. Its second argument is the number of attempts."""
     ...
 
 class IllegalFunctionError(ModbusError):
@@ -101,7 +101,11 @@ class GatewayTargetDeviceFailedToRespondError(ModbusError):
 # -- Configuration ------------------------------------------------------------
 
 class ClientConfig:
-    """Client connection configuration."""
+    """Client connection configuration.
+
+    ``timeout_secs`` limits the wait for the answer, from the end of sending. It also limits
+    the connection, the wait for the turn of a request, and its sending, each on its own.
+    """
 
     @property
     def unit_id(self) -> int: ...

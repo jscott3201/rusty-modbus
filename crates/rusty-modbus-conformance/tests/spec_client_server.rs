@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient};
+use rusty_modbus_core::client::Reason;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_server::ModbusServer;
 use rusty_modbus_server::config::ServerConfig;
@@ -288,10 +289,10 @@ async fn tcp_007_client_rejects_response_with_wrong_unit_id() {
     let result = client.read_holding_registers(UnitId(1), 0, 1).await;
     assert!(matches!(
         result,
-        Err(ClientError::UnexpectedResponseUnitId {
+        Err(ClientError::BadAnswer(Reason::WrongUnit {
             expected: 1,
-            got: 2
-        })
+            actual: 2
+        }))
     ));
 }
 

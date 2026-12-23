@@ -35,6 +35,25 @@ impl TransportConnect for TcpTransport {
         config: TcpConfig,
         addr: SocketAddr,
     ) -> Result<(Self::Sink, Self::Stream), TransportError> {
+        let stream = Self::connect_stream(&config, addr).await?;
+        Ok(Self::split(stream, &config))
+    }
+}
+
+impl TcpTransport {
+    /// Connects and sets the options of the socket, but puts no frames on it.
+    ///
+    /// The read and write timeouts of `config` are not used. They are for the two halves that
+    /// [`split`](Self::split) returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Timeout`] after `config.connect_timeout`, or
+    /// [`TransportError::Io`] if there is no connection or the socket refuses an option.
+    pub async fn connect_stream(
+        config: &TcpConfig,
+        addr: SocketAddr,
+    ) -> Result<TcpStream, TransportError> {
         debug!(
             addr = %addr,
             connect_timeout = ?config.connect_timeout,
@@ -45,16 +64,31 @@ impl TransportConnect for TcpTransport {
             .map_err(|_| TransportError::Timeout)?
             .map_err(TransportError::Io)?;
 
-        configure_socket(&stream, &config)?;
+        configure_socket(&stream, config)?;
         debug!(addr = %addr, "TCP transport connected");
+        Ok(stream)
+    }
 
-        let framed = Framed::new(stream, MbapCodec);
-        let (sink, recv_stream) = framed.split();
-
-        Ok((
+    /// Makes the two halves of a transport from a connection. They have the read and write
+    /// timeouts of `config`.
+    #[must_use]
+    pub fn split(stream: TcpStream, config: &TcpConfig) -> (TcpSink, TcpRecvStream) {
+        let (sink, stream) = Framed::new(stream, MbapCodec).split();
+        (
             TcpSink::new(sink, config.write_timeout),
-            TcpRecvStream::new(recv_stream, config.read_timeout),
-        ))
+            TcpRecvStream::new(stream, config.read_timeout),
+        )
+    }
+
+    /// Puts two halves together again.
+    ///
+    /// Returns nothing if they are not of the same connection, or if they hold bytes that were
+    /// received but not used, or not sent. Without these bytes the connection would be out of
+    /// step, so it closes.
+    #[must_use]
+    pub fn unsplit(sink: TcpSink, stream: TcpRecvStream) -> Option<TcpStream> {
+        let parts = sink.inner.reunite(stream.inner).ok()?.into_parts();
+        (parts.read_buf.is_empty() && parts.write_buf.is_empty()).then_some(parts.io)
     }
 }
 
@@ -91,82 +125,32 @@ fn configure_socket(stream: &TcpStream, config: &TcpConfig) -> Result<(), Transp
 type InnerSink = SplitSink<Framed<TcpStream, MbapCodec>, Frame>;
 type InnerStream = SplitStream<Framed<TcpStream, MbapCodec>>;
 
-/// An instantaneous passive observation of an idle TCP transport pair.
+/// What a look at an idle TCP connection has shown.
 ///
-/// This classification reports only decoder-buffered bytes and the socket state
-/// observable by one non-consuming, non-waiting `peek`. In particular,
-/// [`Self::NoAdverseSignal`] is not a liveness guarantee, a protocol
-/// synchronization guarantee, or a promise that input will not arrive after the
-/// observation.
+/// [`Self::NoAdverseSignal`] does not say that the peer is there, or that nothing will come
+/// after the look.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TcpIdleObservation {
-    /// No decoder-buffered bytes or immediately observable adverse socket state.
+    /// Nothing speaks against the connection.
     NoAdverseSignal,
-    /// Input is buffered by the decoder or immediately readable from the socket.
+    /// There is something to read, although nothing was asked for.
     QueuedInput,
-    /// A non-consuming socket peek observed peer EOF.
+    /// The peer has closed the connection.
     PeerClosed,
-    /// A non-consuming socket peek returned a bounded I/O error kind.
+    /// The socket reports an error of this kind.
     SocketError(ErrorKind),
-    /// The supplied sink and receive stream did not originate from the same split.
-    MismatchedHalves,
 }
 
-/// Passively inspect and reconstruct an idle TCP transport pair.
+/// Looks at an idle TCP connection, without waiting for anything.
 ///
-/// The returned tuple contains the original sink, receive stream, and their
-/// instantaneous observation, in that order. For matching halves this preserves
-/// the codec, decoder and encoder buffers, socket, and read/write timeout
-/// settings. Mismatched halves are returned unchanged with
-/// [`TcpIdleObservation::MismatchedHalves`], allowing their actual matching
-/// counterparts to reconstruct them later.
-///
-/// This operation performs no write, consumes no receive bytes, does not await
-/// readiness, and does not actively probe the peer. A no-adverse-signal result
-/// therefore cannot establish peer liveness or protocol synchronization.
+/// This sends nothing and takes nothing out of the socket.
 #[must_use]
-pub fn inspect_idle_tcp(
-    sink: TcpSink,
-    stream: TcpRecvStream,
-) -> (TcpSink, TcpRecvStream, TcpIdleObservation) {
-    let TcpSink {
-        inner: sink,
-        write_timeout,
-    } = sink;
-    let TcpRecvStream {
-        inner: stream,
-        read_timeout,
-    } = stream;
-
-    match sink.reunite(stream) {
-        Ok(framed) => {
-            let observation = observe_idle_framed(&framed);
-            let (sink, stream) = framed.split();
-            (
-                TcpSink::new(sink, write_timeout),
-                TcpRecvStream::new(stream, read_timeout),
-                observation,
-            )
-        }
-        Err(error) => (
-            TcpSink::new(error.0, write_timeout),
-            TcpRecvStream::new(error.1, read_timeout),
-            TcpIdleObservation::MismatchedHalves,
-        ),
-    }
-}
-
-fn observe_idle_framed(framed: &Framed<TcpStream, MbapCodec>) -> TcpIdleObservation {
-    if !framed.read_buffer().is_empty() {
-        return TcpIdleObservation::QueuedInput;
-    }
-
+pub fn inspect_idle_tcp(stream: &TcpStream) -> TcpIdleObservation {
     let mut byte = [0_u8; 1];
     let mut buffer = ReadBuf::new(&mut byte);
     let mut context = Context::from_waker(Waker::noop());
-    let result = framed.get_ref().poll_peek(&mut context, &mut buffer);
-    classify_peek(result)
+    classify_peek(stream.poll_peek(&mut context, &mut buffer))
 }
 
 fn classify_peek(result: Poll<std::io::Result<usize>>) -> TcpIdleObservation {
@@ -282,141 +266,110 @@ impl TransportStream for TcpRecvStream {
 mod tests {
     use std::io::{self, ErrorKind};
 
-    use bytes::Bytes;
-    use rusty_modbus_frame::frame::FrameHeader;
-    use rusty_modbus_types::MbapHeader;
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
 
-    const TEST_ADU: [u8; 12] = [
-        0x12, 0x34, // transaction ID
-        0x00, 0x00, // protocol ID
-        0x00, 0x06, // unit ID plus five PDU bytes
-        0xff, // unit ID
-        0x03, 0x00, 0x00, 0x00, 0x01, // PDU
-    ];
-
-    async fn connected_pair(
-        config: TcpConfig,
-    ) -> ((TcpSink, TcpRecvStream), tokio::net::TcpStream) {
+    async fn connected_pair() -> (TcpStream, TcpStream) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let (client, accepted) =
-            tokio::join!(TcpTransport::connect(config, addr), listener.accept());
+        let config = TcpConfig::default();
+        let (client, accepted) = tokio::join!(
+            TcpTransport::connect_stream(&config, addr),
+            listener.accept()
+        );
         (client.unwrap(), accepted.unwrap().0)
     }
 
-    async fn wait_for_observation(
-        mut sink: TcpSink,
-        mut stream: TcpRecvStream,
-        expected: TcpIdleObservation,
-    ) -> (TcpSink, TcpRecvStream) {
+    async fn wait_for_observation(stream: &TcpStream, expected: TcpIdleObservation) {
         tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                let (next_sink, next_stream, observation) = inspect_idle_tcp(sink, stream);
-                sink = next_sink;
-                stream = next_stream;
-                if observation == expected {
-                    return (sink, stream);
-                }
+            while inspect_idle_tcp(stream) != expected {
                 tokio::task::yield_now().await;
             }
         })
         .await
-        .expect("socket state should become immediately observable")
+        .expect("socket state should become immediately observable");
     }
 
     #[tokio::test]
-    async fn clean_matching_pair_is_preserved_without_waiting() {
-        let read_timeout = Some(Duration::from_millis(17));
-        let write_timeout = Some(Duration::from_millis(23));
-        let ((sink, stream), _peer) = connected_pair(TcpConfig {
-            read_timeout,
-            write_timeout,
-            ..TcpConfig::default()
-        })
-        .await;
+    async fn a_clean_connection_has_no_adverse_signal() {
+        let (stream, _peer) = connected_pair().await;
 
-        let (sink, stream, observation) = inspect_idle_tcp(sink, stream);
-
-        assert_eq!(observation, TcpIdleObservation::NoAdverseSignal);
-        assert_eq!(sink.write_timeout, write_timeout);
-        assert_eq!(stream.read_timeout, read_timeout);
-        let (_, _, second_observation) = inspect_idle_tcp(sink, stream);
-        assert_eq!(second_observation, TcpIdleObservation::NoAdverseSignal);
+        assert_eq!(
+            inspect_idle_tcp(&stream),
+            TcpIdleObservation::NoAdverseSignal
+        );
+        assert_eq!(
+            inspect_idle_tcp(&stream),
+            TcpIdleObservation::NoAdverseSignal
+        );
     }
 
     #[tokio::test]
-    async fn complete_queued_input_is_reported_without_consuming_it() {
-        let ((sink, stream), peer) = connected_pair(TcpConfig::default()).await;
-        let mut peer = Framed::new(peer, MbapCodec);
-        let frame = Frame {
-            header: FrameHeader::Mbap(MbapHeader::new(0x1234, 0xff, 5)),
-            pdu: Bytes::from_static(&[0x03, 0x00, 0x00, 0x00, 0x01]),
-        };
-        peer.send(frame).await.unwrap();
+    async fn queued_input_is_reported_without_consuming_it() {
+        let (mut stream, mut peer) = connected_pair().await;
+        peer.write_all(&[0x12, 0x34, 0x00]).await.unwrap();
 
-        let (sink, stream) =
-            wait_for_observation(sink, stream, TcpIdleObservation::QueuedInput).await;
-        let (sink, stream, repeated) = inspect_idle_tcp(sink, stream);
-        assert_eq!(repeated, TcpIdleObservation::QueuedInput);
+        wait_for_observation(&stream, TcpIdleObservation::QueuedInput).await;
+        assert_eq!(inspect_idle_tcp(&stream), TcpIdleObservation::QueuedInput);
 
-        let mut stream = stream;
-        let received = stream.recv().await.unwrap();
-        assert!(matches!(
-            received.header,
-            FrameHeader::Mbap(header) if header.transaction_id.get() == 0x1234
-        ));
-        drop(sink);
-    }
-
-    #[tokio::test]
-    async fn partial_decoder_buffer_is_reported_and_preserved() {
-        let ((sink, mut stream), mut peer) = connected_pair(TcpConfig {
-            read_timeout: Some(Duration::from_millis(20)),
-            ..TcpConfig::default()
-        })
-        .await;
-        peer.write_all(&TEST_ADU[..3]).await.unwrap();
-
-        assert!(matches!(stream.recv().await, Err(TransportError::Timeout)));
-        let (sink, stream, first) = inspect_idle_tcp(sink, stream);
-        assert_eq!(first, TcpIdleObservation::QueuedInput);
-        let (_sink, mut stream, second) = inspect_idle_tcp(sink, stream);
-        assert_eq!(second, TcpIdleObservation::QueuedInput);
-
-        peer.write_all(&TEST_ADU[3..]).await.unwrap();
-        let received = stream.recv().await.unwrap();
-        assert!(matches!(
-            received.header,
-            FrameHeader::Mbap(header) if header.transaction_id.get() == 0x1234
-        ));
+        let mut received = [0; 3];
+        stream.read_exact(&mut received).await.unwrap();
+        assert_eq!(received, [0x12, 0x34, 0x00]);
+        assert_eq!(
+            inspect_idle_tcp(&stream),
+            TcpIdleObservation::NoAdverseSignal
+        );
     }
 
     #[tokio::test]
     async fn peer_eof_is_reported_without_consuming() {
-        let ((sink, stream), peer) = connected_pair(TcpConfig::default()).await;
+        let (stream, peer) = connected_pair().await;
         drop(peer);
 
-        let (sink, stream) =
-            wait_for_observation(sink, stream, TcpIdleObservation::PeerClosed).await;
-        let (_, _, repeated) = inspect_idle_tcp(sink, stream);
-        assert_eq!(repeated, TcpIdleObservation::PeerClosed);
+        wait_for_observation(&stream, TcpIdleObservation::PeerClosed).await;
+        assert_eq!(inspect_idle_tcp(&stream), TcpIdleObservation::PeerClosed);
     }
 
     #[tokio::test]
-    async fn mismatched_halves_are_returned_for_their_actual_pairs() {
-        let ((sink_a, stream_a), _peer_a) = connected_pair(TcpConfig::default()).await;
-        let ((sink_b, stream_b), _peer_b) = connected_pair(TcpConfig::default()).await;
+    async fn halves_can_be_put_together_unless_bytes_would_be_lost() {
+        let config = TcpConfig {
+            read_timeout: Some(Duration::from_millis(20)),
+            ..TcpConfig::default()
+        };
+        let (stream, mut peer) = connected_pair().await;
+        let address = stream.local_addr().unwrap();
 
-        let (sink_a, stream_b, observation) = inspect_idle_tcp(sink_a, stream_b);
-        assert_eq!(observation, TcpIdleObservation::MismatchedHalves);
+        let (sink, stream) = TcpTransport::split(stream, &config);
+        let stream = TcpTransport::unsplit(sink, stream).unwrap();
+        assert_eq!(stream.local_addr().unwrap(), address);
 
-        let (_, _, observation_a) = inspect_idle_tcp(sink_a, stream_a);
-        let (_, _, observation_b) = inspect_idle_tcp(sink_b, stream_b);
-        assert_eq!(observation_a, TcpIdleObservation::NoAdverseSignal);
-        assert_eq!(observation_b, TcpIdleObservation::NoAdverseSignal);
+        // A part of a frame is in the decoder.
+        let (sink, mut stream) = TcpTransport::split(stream, &config);
+        peer.write_all(&[0x12, 0x34, 0x00]).await.unwrap();
+        assert!(matches!(stream.recv().await, Err(TransportError::Timeout)));
+        assert!(TcpTransport::unsplit(sink, stream).is_none());
+
+        let (sink, _stream) = TcpTransport::split(connected_pair().await.0, &config);
+        let (_sink, stream) = TcpTransport::split(connected_pair().await.0, &config);
+        assert!(TcpTransport::unsplit(sink, stream).is_none());
+    }
+
+    #[tokio::test]
+    async fn the_halves_have_the_timeouts_of_the_settings() {
+        let read_timeout = Some(Duration::from_millis(17));
+        let write_timeout = Some(Duration::from_millis(23));
+        let config = TcpConfig {
+            read_timeout,
+            write_timeout,
+            ..TcpConfig::default()
+        };
+        let (stream, _peer) = connected_pair().await;
+
+        let (sink, stream) = TcpTransport::split(stream, &config);
+
+        assert_eq!(sink.write_timeout, write_timeout);
+        assert_eq!(stream.read_timeout, read_timeout);
     }
 
     #[test]

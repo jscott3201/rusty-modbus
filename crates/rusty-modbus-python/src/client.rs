@@ -1,24 +1,15 @@
 //! Async `ModbusClient` — Python awaitable wrapper around the Rust client.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 
 use pyo3::prelude::*;
 use rusty_modbus_client::ModbusClient as RustClient;
-use rusty_modbus_tcp::TcpSink;
-use rusty_modbus_tls::{TlsRecvStream, TlsSink, TlsTransport};
+use rusty_modbus_tls::TlsTransport;
 use rusty_modbus_types::UnitId;
 
 use crate::config::{ClientConfig, TlsConfig};
 use crate::errors;
 use crate::types::DeviceIdentification;
-
-/// Transport-agnostic handle: either a TCP or TLS inner client.
-#[derive(Clone)]
-enum InnerClient {
-    Tcp(Arc<RustClient<TcpSink>>),
-    Tls(Arc<RustClient<TlsSink>>),
-}
 
 /// Async Modbus client for use with Python ``asyncio``.
 ///
@@ -26,7 +17,7 @@ enum InnerClient {
 /// methods, and the async context-manager protocol (``async with``).
 #[pyclass(module = "rusty_modbus")]
 pub struct ModbusClient {
-    inner: InnerClient,
+    inner: RustClient,
 }
 
 #[pymethods]
@@ -50,9 +41,7 @@ impl ModbusClient {
             let client = RustClient::connect(addr, cfg)
                 .await
                 .map_err(errors::client_error_to_pyerr)?;
-            Ok(ModbusClient {
-                inner: InnerClient::Tcp(Arc::new(client)),
-            })
+            Ok(ModbusClient { inner: client })
         })
     }
 
@@ -72,12 +61,11 @@ impl ModbusClient {
         let tls_cfg = tls.to_rust();
 
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let (sink, stream): (TlsSink, TlsRecvStream) = TlsTransport::connect(addr, &tls_cfg)
+            let stream = TlsTransport::connect_stream(addr, &tls_cfg)
                 .await
                 .map_err(|e| errors::ConnectionError::new_err(format!("TLS error: {e}")))?;
-            let client = RustClient::from_transport(sink, stream, cfg);
             Ok(ModbusClient {
-                inner: InnerClient::Tls(Arc::new(client)),
+                inner: RustClient::from_stream(stream, cfg),
             })
         })
     }
@@ -87,30 +75,21 @@ impl ModbusClient {
     /// Whether the client is currently connected.
     #[getter]
     fn is_connected(&self) -> bool {
-        match &self.inner {
-            InnerClient::Tcp(c) => c.is_connected(),
-            InnerClient::Tls(c) => c.is_connected(),
-        }
+        self.inner.is_connected()
     }
 
     /// Gracefully shut down the client.
     fn shutdown<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            match &inner {
-                InnerClient::Tcp(c) => c.shutdown().await,
-                InnerClient::Tls(c) => c.shutdown().await,
-            }
+            inner.shutdown().await;
             Ok(())
         })
     }
 
     /// Immediately cancel client work without waiting.
     fn abort(&self) {
-        match &self.inner {
-            InnerClient::Tcp(c) => c.abort(),
-            InnerClient::Tls(c) => c.abort(),
-        }
+        self.inner.abort();
     }
 
     /// Async context manager — enter.
@@ -128,10 +107,7 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            match &inner {
-                InnerClient::Tcp(c) => c.shutdown().await,
-                InnerClient::Tls(c) => c.shutdown().await,
-            }
+            inner.shutdown().await;
             Ok(false)
         })
     }
@@ -149,16 +125,9 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => {
-                    c.read_holding_registers(UnitId(unit_id), address, quantity)
-                        .await
-                }
-                InnerClient::Tls(c) => {
-                    c.read_holding_registers(UnitId(unit_id), address, quantity)
-                        .await
-                }
-            };
+            let result = inner
+                .read_holding_registers(UnitId(unit_id), address, quantity)
+                .await;
             result.map_err(errors::client_error_to_pyerr)
         })
     }
@@ -174,16 +143,9 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => {
-                    c.read_input_registers(UnitId(unit_id), address, quantity)
-                        .await
-                }
-                InnerClient::Tls(c) => {
-                    c.read_input_registers(UnitId(unit_id), address, quantity)
-                        .await
-                }
-            };
+            let result = inner
+                .read_input_registers(UnitId(unit_id), address, quantity)
+                .await;
             result.map_err(errors::client_error_to_pyerr)
         })
     }
@@ -199,16 +161,9 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => {
-                    c.write_single_register(UnitId(unit_id), address, value)
-                        .await
-                }
-                InnerClient::Tls(c) => {
-                    c.write_single_register(UnitId(unit_id), address, value)
-                        .await
-                }
-            };
+            let result = inner
+                .write_single_register(UnitId(unit_id), address, value)
+                .await;
             result.map_err(errors::client_error_to_pyerr)
         })
     }
@@ -224,16 +179,9 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => {
-                    c.write_multiple_registers(UnitId(unit_id), address, &values)
-                        .await
-                }
-                InnerClient::Tls(c) => {
-                    c.write_multiple_registers(UnitId(unit_id), address, &values)
-                        .await
-                }
-            };
+            let result = inner
+                .write_multiple_registers(UnitId(unit_id), address, &values)
+                .await;
             result.map_err(errors::client_error_to_pyerr)
         })
     }
@@ -250,16 +198,9 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => {
-                    c.mask_write_register(UnitId(unit_id), address, and_mask, or_mask)
-                        .await
-                }
-                InnerClient::Tls(c) => {
-                    c.mask_write_register(UnitId(unit_id), address, and_mask, or_mask)
-                        .await
-                }
-            };
+            let result = inner
+                .mask_write_register(UnitId(unit_id), address, and_mask, or_mask)
+                .await;
             result.map_err(errors::client_error_to_pyerr)
         })
     }
@@ -277,28 +218,15 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => {
-                    c.read_write_multiple_registers(
-                        UnitId(unit_id),
-                        read_address,
-                        read_quantity,
-                        write_address,
-                        &write_values,
-                    )
-                    .await
-                }
-                InnerClient::Tls(c) => {
-                    c.read_write_multiple_registers(
-                        UnitId(unit_id),
-                        read_address,
-                        read_quantity,
-                        write_address,
-                        &write_values,
-                    )
-                    .await
-                }
-            };
+            let result = inner
+                .read_write_multiple_registers(
+                    UnitId(unit_id),
+                    read_address,
+                    read_quantity,
+                    write_address,
+                    &write_values,
+                )
+                .await;
             result.map_err(errors::client_error_to_pyerr)
         })
     }
@@ -316,10 +244,7 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => c.read_coils(UnitId(unit_id), address, quantity).await,
-                InnerClient::Tls(c) => c.read_coils(UnitId(unit_id), address, quantity).await,
-            };
+            let result = inner.read_coils(UnitId(unit_id), address, quantity).await;
             result.map_err(errors::client_error_to_pyerr)
         })
     }
@@ -335,16 +260,9 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => {
-                    c.read_discrete_inputs(UnitId(unit_id), address, quantity)
-                        .await
-                }
-                InnerClient::Tls(c) => {
-                    c.read_discrete_inputs(UnitId(unit_id), address, quantity)
-                        .await
-                }
-            };
+            let result = inner
+                .read_discrete_inputs(UnitId(unit_id), address, quantity)
+                .await;
             result.map_err(errors::client_error_to_pyerr)
         })
     }
@@ -360,10 +278,9 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => c.write_single_coil(UnitId(unit_id), address, value).await,
-                InnerClient::Tls(c) => c.write_single_coil(UnitId(unit_id), address, value).await,
-            };
+            let result = inner
+                .write_single_coil(UnitId(unit_id), address, value)
+                .await;
             result.map_err(errors::client_error_to_pyerr)
         })
     }
@@ -379,16 +296,9 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => {
-                    c.write_multiple_coils(UnitId(unit_id), address, &values)
-                        .await
-                }
-                InnerClient::Tls(c) => {
-                    c.write_multiple_coils(UnitId(unit_id), address, &values)
-                        .await
-                }
-            };
+            let result = inner
+                .write_multiple_coils(UnitId(unit_id), address, &values)
+                .await;
             result.map_err(errors::client_error_to_pyerr)
         })
     }
@@ -405,10 +315,9 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => c.read_fifo_queue(UnitId(unit_id), pointer_address).await,
-                InnerClient::Tls(c) => c.read_fifo_queue(UnitId(unit_id), pointer_address).await,
-            };
+            let result = inner
+                .read_fifo_queue(UnitId(unit_id), pointer_address)
+                .await;
             result.map_err(errors::client_error_to_pyerr)
         })
     }
@@ -425,10 +334,9 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => c.read_file_record(UnitId(unit_id), &sub_request_data).await,
-                InnerClient::Tls(c) => c.read_file_record(UnitId(unit_id), &sub_request_data).await,
-            };
+            let result = inner
+                .read_file_record(UnitId(unit_id), &sub_request_data)
+                .await;
             result
                 .map(|r| r.data.to_vec())
                 .map_err(errors::client_error_to_pyerr)
@@ -445,16 +353,9 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => {
-                    c.write_file_record(UnitId(unit_id), &sub_request_data)
-                        .await
-                }
-                InnerClient::Tls(c) => {
-                    c.write_file_record(UnitId(unit_id), &sub_request_data)
-                        .await
-                }
-            };
+            let result = inner
+                .write_file_record(UnitId(unit_id), &sub_request_data)
+                .await;
             result
                 .map(|r| r.data.to_vec())
                 .map_err(errors::client_error_to_pyerr)
@@ -472,10 +373,7 @@ impl ModbusClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let result = match &inner {
-                InnerClient::Tcp(c) => c.read_device_identification(UnitId(unit_id)).await,
-                InnerClient::Tls(c) => c.read_device_identification(UnitId(unit_id)).await,
-            };
+            let result = inner.read_device_identification(UnitId(unit_id)).await;
             result
                 .map(DeviceIdentification::from)
                 .map_err(errors::client_error_to_pyerr)

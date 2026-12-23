@@ -8,31 +8,17 @@ authors.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Modbus RTU transport — serial and RTU-over-TCP"
+description = "Settings of a Modbus RTU line, and serial ports for them"
 readme = "README.md"
 
 [dependencies]
-rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0" }
-rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.2.0" }
 rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.2.0" }
-rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.2.0", features = ["rtu"] }
-rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.2.0" }
-tokio = { version = "1", features = ["net", "rt", "time", "macros"] }
-tokio-util = { version = "0.7", features = ["io"] }
-bytes = "1"
-parking_lot = "0.13"
 thiserror = "2"
-socket2 = { version = "0.6", features = ["all"] }
 tokio-serial = { version = "5", optional = true }
 
 [features]
 default = ["serial"]
 serial = ["dep:tokio-serial"]
-
-[dev-dependencies]
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-tokio = { version = "1", features = ["full", "test-util"] }
-tokio-util = { version = "0.7", features = ["codec"] }
 
 [package.metadata.docs.rs]
 all-features = true
