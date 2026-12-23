@@ -125,7 +125,6 @@ async fn start_server() -> (ModbusServer<InMemoryStore>, std::net::SocketAddr) {
     let store = Arc::new(InMemoryStore::new(StoreConfig::default()));
     let config = ServerConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
-        unit_id: UnitId(1),
         ..ServerConfig::default()
     };
     let server = ModbusServer::start(config, store).await.unwrap();
@@ -170,7 +169,6 @@ async fn fc03_address_beyond_store_returns_illegal_data_address() {
     }));
     let config = ServerConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
-        unit_id: UnitId(1),
         ..ServerConfig::default()
     };
     let server = ModbusServer::start(config, store).await.unwrap();
@@ -202,7 +200,6 @@ async fn fc16_mask_write_algorithm() {
 
     let config = ServerConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
-        unit_id: UnitId(1),
         ..ServerConfig::default()
     };
     let server = ModbusServer::start(config, store.clone()).await.unwrap();
@@ -237,7 +234,6 @@ async fn fc17_write_before_read() {
     let store = Arc::new(InMemoryStore::new(StoreConfig::default()));
     let config = ServerConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
-        unit_id: UnitId(1),
         ..ServerConfig::default()
     };
     let server = ModbusServer::start(config, store).await.unwrap();
@@ -352,7 +348,6 @@ async fn broadcast_write_executes_silently() {
     let store = Arc::new(InMemoryStore::new(StoreConfig::default()));
     let config = ServerConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
-        unit_id: UnitId(1),
         ..ServerConfig::default()
     };
     let server = ModbusServer::start(config, store.clone()).await.unwrap();

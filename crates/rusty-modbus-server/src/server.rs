@@ -4,52 +4,67 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
+use rusty_modbus_core::server::{Destination, Reply, refuse};
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_tcp::config::TcpServerConfig;
 use rusty_modbus_tcp::listener::TcpServerListener;
 use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
-use rusty_modbus_types::{ExceptionCode, MAX_PDU_SIZE, MbapHeader, UnitId};
+use rusty_modbus_types::{MAX_PDU_SIZE, MbapHeader, UnitId};
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 use tracing::{debug, info, trace, warn};
 
-use crate::config::{DeviceIdentification, ServerConfig};
-use crate::error::ServerError;
-use crate::handler;
+use crate::config::ServerConfig;
+use crate::error::{ServerConfigError, ServerError};
 use crate::lifecycle::{ServerLifecycle, ServerMetrics, ShutdownOutcome};
-use crate::store::DataStore;
+use crate::serve::serve;
+use crate::store::AsyncStore;
+use crate::units::Units;
 
 const ACCEPT_BACKOFF_INITIAL: Duration = Duration::from_millis(10);
 const ACCEPT_BACKOFF_MAXIMUM: Duration = Duration::from_secs(1);
 /// The longest time that a connection reads and drops requests when the server stops.
 const DISCARD_LIMIT: Duration = Duration::from_millis(10);
 
-/// Async Modbus server, generic over the data store implementation.
+/// A Modbus server on TCP, for one or more units.
+///
+/// [`Units`] says which requests it answers, and with whose data. The requests of one
+/// connection run one after the other, those of different connections at the same time.
 ///
 /// [`Self::stop`] closes listener admission, drains admitted sequential
 /// requests, and joins connection tasks. Dropping the server instead aborts its
 /// supervisor without waiting; `Drop` does not guarantee graceful completion or
 /// immediate rebinding of the listen address.
-pub struct ModbusServer<S: DataStore> {
+pub struct ModbusServer<S: AsyncStore> {
     config: ServerConfig,
-    store: Arc<S>,
+    units: Arc<Units<S>>,
     local_addr: SocketAddr,
     lifecycle: Arc<ServerLifecycle>,
 }
 
-impl<S: DataStore + 'static> ModbusServer<S> {
+impl<S: AsyncStore + 'static> ModbusServer<S> {
     /// Validate configuration, bind the listen address, and start the supervisor.
+    ///
+    /// `units` is a [`Units`], or the `Arc` of a store for a server with one unit. That is
+    /// then unit 1 and the device itself, with the default identification.
     ///
     /// # Errors
     ///
     /// Returns [`ServerError::InvalidConfig`] before bind when a required limit
-    /// is zero. Returns [`ServerError::Bind`] if the validated address cannot be
-    /// bound.
-    #[tracing::instrument(level = "debug", skip(config, store), fields(addr = %config.listen_addr, unit_id = config.unit_id.0))]
-    pub async fn start(config: ServerConfig, store: Arc<S>) -> Result<Self, ServerError> {
+    /// is zero or there is no unit. Returns [`ServerError::Bind`] if the validated address
+    /// cannot be bound.
+    #[tracing::instrument(level = "debug", skip_all, fields(addr = %config.listen_addr))]
+    pub async fn start(
+        config: ServerConfig,
+        units: impl Into<Units<S>>,
+    ) -> Result<Self, ServerError> {
+        let units = Arc::new(units.into());
         config.validate()?;
+        if units.is_empty() {
+            return Err(ServerConfigError::NoUnits.into());
+        }
 
         let tcp_config = TcpServerConfig {
             max_connections: config.max_connections,
@@ -67,14 +82,12 @@ impl<S: DataStore + 'static> ModbusServer<S> {
             rusty_modbus_tcp::TransportError::Io(io) => ServerError::Bind(io),
             other => ServerError::Transport(other),
         })?;
-        info!(addr = %local_addr, unit_id = config.unit_id.0, "Modbus server listening");
+        info!(addr = %local_addr, "Modbus server listening");
 
         let lifecycle = ServerLifecycle::new(listener.metrics());
         let supervisor = tokio::spawn(supervise(
             listener,
-            config.unit_id,
-            Arc::clone(&store),
-            config.device_id.clone(),
+            Arc::clone(&units),
             Arc::clone(&lifecycle),
             lifecycle.shutdown_receiver(),
         ));
@@ -82,7 +95,7 @@ impl<S: DataStore + 'static> ModbusServer<S> {
 
         Ok(Self {
             config,
-            store,
+            units,
             local_addr,
             lifecycle,
         })
@@ -107,10 +120,10 @@ impl<S: DataStore + 'static> ModbusServer<S> {
         self.lifecycle.metrics()
     }
 
-    /// Get a reference to the data store.
+    /// The units that the server serves.
     #[must_use]
-    pub fn store(&self) -> &S {
-        self.store.as_ref()
+    pub fn units(&self) -> &Units<S> {
+        &self.units
     }
 
     /// Local address the server is bound to.
@@ -120,26 +133,23 @@ impl<S: DataStore + 'static> ModbusServer<S> {
     }
 }
 
-impl<S: DataStore> Drop for ModbusServer<S> {
+impl<S: AsyncStore> Drop for ModbusServer<S> {
     fn drop(&mut self) {
         self.lifecycle.abort_owned_tasks();
     }
 }
 
-impl<S: DataStore> std::fmt::Debug for ModbusServer<S> {
+impl<S: AsyncStore> std::fmt::Debug for ModbusServer<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ModbusServer")
             .field("addr", &self.local_addr)
-            .field("unit_id", &self.config.unit_id)
             .finish_non_exhaustive()
     }
 }
 
-async fn supervise<S: DataStore + 'static>(
+async fn supervise<S: AsyncStore + 'static>(
     listener: TcpServerListener,
-    unit_id: UnitId,
-    store: Arc<S>,
-    device_id: DeviceIdentification,
+    units: Arc<Units<S>>,
     lifecycle: Arc<ServerLifecycle>,
     mut shutdown_rx: watch::Receiver<Option<Instant>>,
 ) -> ShutdownOutcome {
@@ -174,8 +184,7 @@ async fn supervise<S: DataStore + 'static>(
                             continue;
                         }
                         debug!(peer_addr = %peer_addr, "accepted Modbus server connection");
-                        let connection_store = Arc::clone(&store);
-                        let connection_device_id = device_id.clone();
+                        let connection_units = Arc::clone(&units);
                         let connection_lifecycle = Arc::clone(&lifecycle);
                         connections.spawn(async move {
                             let _guard = guard;
@@ -183,9 +192,7 @@ async fn supervise<S: DataStore + 'static>(
                                 sink,
                                 stream,
                                 peer_addr,
-                                unit_id,
-                                connection_store,
-                                connection_device_id,
+                                connection_units,
                                 connection_lifecycle,
                             )
                             .await;
@@ -241,19 +248,18 @@ pub(crate) fn report_connection_result(result: Result<(), JoinError>) {
 }
 
 pub(crate) async fn handle_connection<
-    S: DataStore,
+    S: AsyncStore,
     T: TransportSink + Send,
     R: TransportStream + Send,
 >(
     mut sink: T,
     mut stream: R,
     peer_addr: SocketAddr,
-    unit_id: UnitId,
-    store: Arc<S>,
-    device_id: DeviceIdentification,
+    units: Arc<Units<S>>,
     lifecycle: Arc<ServerLifecycle>,
 ) {
     let mut shutdown_rx = lifecycle.shutdown_receiver();
+    let mut answer = BytesMut::new();
     loop {
         if lifecycle.shutdown_deadline().is_some() {
             break;
@@ -279,46 +285,35 @@ pub(crate) async fn handle_connection<
             break;
         };
 
-        let request_unit_id = UnitId(frame.unit_id());
-        let pdu_len = frame.pdu.len();
+        let unit_id = UnitId(frame.unit_id());
         trace!(
             peer_addr = %peer_addr,
-            request_unit_id = request_unit_id.0,
-            pdu_len,
+            unit_id = unit_id.0,
+            pdu_len = frame.pdu.len(),
             "received Modbus server request"
         );
-
-        if request_unit_id.0 != unit_id.0
-            && !request_unit_id.is_broadcast()
-            && !request_unit_id.is_tcp_device()
-        {
-            debug!(
-                peer_addr = %peer_addr,
-                request_unit_id = request_unit_id.0,
-                server_unit_id = unit_id.0,
-                "discarding request for different unit id"
-            );
+        // The space of an answer that has been sent is used again.
+        answer.resize(MAX_PDU_SIZE, 0);
+        let space = answer.first_chunk_mut().expect("the length was just set");
+        let Some(reply) = respond(&units, unit_id, &frame.pdu, space).await else {
+            debug!(peer_addr = %peer_addr, unit_id = unit_id.0, "no answer to this request");
             continue;
+        };
+        if let Some(code) = reply.exception {
+            debug!(peer_addr = %peer_addr, unit_id = unit_id.0, ?code, "request refused");
         }
 
         let txn_id = match frame.header {
             FrameHeader::Mbap(header) => header.transaction_id.get(),
             FrameHeader::Rtu { .. } => 0,
         };
-
-        if let Some(response_pdu) =
-            handler::process_request(&frame.pdu, request_unit_id, store.as_ref(), &device_id).await
-        {
-            let Some(response_frame) = response_frame(txn_id, request_unit_id, response_pdu) else {
-                warn!(peer_addr = %peer_addr, txn_id, "dropping empty Modbus response PDU");
-                break;
-            };
-            if let Err(error) = sink.send(response_frame).await {
-                debug!(peer_addr = %peer_addr, txn_id, error = %error, "failed to send Modbus response");
-                break;
-            }
-            trace!(peer_addr = %peer_addr, txn_id, "sent Modbus server response");
+        answer.truncate(reply.len);
+        let response = response_frame(txn_id, unit_id, answer.split().freeze());
+        if let Err(error) = sink.send(response).await {
+            debug!(peer_addr = %peer_addr, txn_id, error = %error, "failed to send Modbus response");
+            break;
         }
+        trace!(peer_addr = %peer_addr, txn_id, "sent Modbus server response");
     }
 
     // Drop the requests that have arrived but will not run. A socket that closes with
@@ -369,77 +364,41 @@ pub(crate) async fn backoff_interrupted(
     }
 }
 
-fn response_frame(txn_id: u16, unit_id: UnitId, response_pdu: Vec<u8>) -> Option<Frame> {
-    let pdu = bounded_response_pdu(response_pdu)?;
-    let pdu_len = u16::try_from(pdu.len()).expect("MAX_PDU_SIZE fits in u16");
-    let header = MbapHeader::new(txn_id, unit_id.0, pdu_len);
-    Some(Frame {
-        header: FrameHeader::Mbap(header),
-        pdu: Bytes::from(pdu),
-    })
+/// Runs one request, and writes the answer to the start of `answer`. `None` means that
+/// nothing is to be sent.
+async fn respond<S: AsyncStore>(
+    units: &Units<S>,
+    unit_id: UnitId,
+    pdu: &[u8],
+    answer: &mut [u8; MAX_PDU_SIZE],
+) -> Option<Reply> {
+    // No request is a broadcast on TCP and TLS, also not one to unit 0.
+    let destination = Destination::Unit(unit_id.0);
+    let Some(unit) = units.get(unit_id) else {
+        return refuse(pdu, destination, units.unserved.exception()?, answer);
+    };
+    let identification = (&unit.device_id).into();
+    serve(
+        unit.store.as_ref(),
+        pdu,
+        destination,
+        Some(&identification),
+        answer,
+    )
+    .await
 }
 
-fn bounded_response_pdu(response_pdu: Vec<u8>) -> Option<Vec<u8>> {
-    let function_code = response_pdu.first().copied()?;
-    if response_pdu.len() <= MAX_PDU_SIZE {
-        return Some(response_pdu);
+fn response_frame(txn_id: u16, unit_id: UnitId, pdu: Bytes) -> Frame {
+    let pdu_len = u16::try_from(pdu.len()).expect("MAX_PDU_SIZE fits in u16");
+    Frame {
+        header: FrameHeader::Mbap(MbapHeader::new(txn_id, unit_id.0, pdu_len)),
+        pdu,
     }
-
-    warn!(
-        function_code,
-        pdu_len = response_pdu.len(),
-        max_pdu_size = MAX_PDU_SIZE,
-        "server response exceeded Modbus PDU limit"
-    );
-    Some(vec![
-        function_code | 0x80,
-        ExceptionCode::ServerDeviceFailure.code(),
-    ])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn response_frame_preserves_valid_pdu() {
-        let frame = response_frame(0x1234, UnitId(7), vec![0x03, 0x02, 0xAA, 0xBB])
-            .expect("valid response should produce a frame");
-
-        match frame.header {
-            FrameHeader::Mbap(header) => {
-                assert_eq!(header.transaction_id.get(), 0x1234);
-                assert_eq!(header.unit_id, 7);
-                assert_eq!(header.pdu_length(), 4);
-            }
-            FrameHeader::Rtu { .. } => panic!("expected MBAP response"),
-        }
-        assert_eq!(frame.pdu.as_ref(), &[0x03, 0x02, 0xAA, 0xBB]);
-    }
-
-    #[test]
-    fn response_frame_turns_oversized_pdu_into_exception() {
-        let frame = response_frame(0xBEEF, UnitId(2), vec![0x03; MAX_PDU_SIZE + 1])
-            .expect("oversized response should become an exception frame");
-
-        match frame.header {
-            FrameHeader::Mbap(header) => {
-                assert_eq!(header.transaction_id.get(), 0xBEEF);
-                assert_eq!(header.unit_id, 2);
-                assert_eq!(header.pdu_length(), 2);
-            }
-            FrameHeader::Rtu { .. } => panic!("expected MBAP response"),
-        }
-        assert_eq!(
-            frame.pdu.as_ref(),
-            &[0x83, ExceptionCode::ServerDeviceFailure.code()]
-        );
-    }
-
-    #[test]
-    fn response_frame_drops_empty_pdu() {
-        assert!(response_frame(0, UnitId(1), Vec::new()).is_none());
-    }
 
     #[test]
     fn accept_backoff_caps_and_resets() {

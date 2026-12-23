@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use rusty_modbus::server::{InMemoryStore, ModbusServer, ServerConfig, StoreConfig};
-use rusty_modbus::types::UnitId;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,10 +16,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = ServerConfig {
         listen_addr: "0.0.0.0:5020".parse()?,
-        unit_id: UnitId(1),
         ..ServerConfig::default()
     };
 
+    // The store is unit 1. `Units` serves more, or another one.
     let server = ModbusServer::start(config, store).await?;
     println!("Modbus server on {}", server.local_addr());
     println!("Ctrl+C to stop.");

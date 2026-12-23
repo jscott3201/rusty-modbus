@@ -2,8 +2,9 @@
 
 use rusty_modbus_tcp::TransportError;
 
-/// Invalid server limits rejected before binding a listen socket.
+/// What makes a server refuse to start, before it binds a listen socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ServerConfigError {
     /// A zero connection limit cannot admit any connection.
     #[error("max_connections must be greater than zero")]
@@ -14,6 +15,9 @@ pub enum ServerConfigError {
     /// A zero timeout cannot provide a drain interval.
     #[error("shutdown_timeout must be nonzero")]
     ZeroShutdownTimeout,
+    /// A server without a unit has nothing to answer with.
+    #[error("the server needs at least one unit")]
+    NoUnits,
 }
 
 /// Errors that can occur during server operations.

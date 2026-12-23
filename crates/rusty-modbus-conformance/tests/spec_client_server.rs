@@ -1,7 +1,7 @@
 //! Full-stack client-server conformance tests.
 //!
 //! Exercises every supported function code through the complete stack:
-//! ModbusClient → TCP transport → MBAP framing → ModbusServer → DataStore
+//! ModbusClient → TCP transport → MBAP framing → ModbusServer → InMemoryStore
 //!
 //! Verifies spec-level behaviors:
 //! - §4.3: Four data tables (coils, discrete inputs, holding regs, input regs)
@@ -32,7 +32,6 @@ async fn start_server_with_store(
 ) -> (ModbusServer<InMemoryStore>, std::net::SocketAddr) {
     let config = ServerConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
-        unit_id: UnitId(1),
         ..ServerConfig::default()
     };
     let server = ModbusServer::start(config, store).await.unwrap();

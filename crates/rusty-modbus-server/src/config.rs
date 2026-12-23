@@ -5,25 +5,20 @@ use std::time::Duration;
 
 use rusty_modbus_core::server;
 use rusty_modbus_tcp::config::TcpServerConfig;
-use rusty_modbus_types::UnitId;
 
 use crate::error::ServerConfigError;
 
-/// Server configuration.
+/// Server configuration. What the server serves is in [`Units`](crate::Units).
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     /// Address to listen on.
     pub listen_addr: SocketAddr,
-    /// This server's Unit ID. Default: `UnitId(1)`.
-    pub unit_id: UnitId,
     /// Maximum concurrent connections. Default: 64.
     pub max_connections: usize,
     /// Maximum concurrent transactions per connection. Default: 16.
     pub max_transactions: u16,
     /// Shutdown timeout. Default: 10s.
     pub shutdown_timeout: Duration,
-    /// Device identification for FC 0x2B/0x0E.
-    pub device_id: DeviceIdentification,
     /// Underlying TCP server config.
     pub tcp_config: TcpServerConfig,
 }
@@ -32,11 +27,9 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             listen_addr: "0.0.0.0:502".parse().unwrap(),
-            unit_id: UnitId(1),
             max_connections: 64,
             max_transactions: 16,
             shutdown_timeout: Duration::from_secs(10),
-            device_id: DeviceIdentification::default(),
             tcp_config: TcpServerConfig::default(),
         }
     }

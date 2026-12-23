@@ -15,8 +15,11 @@ use super::AsyncStore;
 /// written as an [`AsyncStore`].
 ///
 /// ```
+/// use std::sync::Arc;
+///
 /// use rusty_modbus_server::{
-///     BitTable, Bits, BitsMut, Locked, RegisterTable, Registers, RegistersMut, Store,
+///     BitTable, Bits, BitsMut, Locked, ModbusServer, RegisterTable, Registers, RegistersMut,
+///     ServerConfig, Store,
 /// };
 /// use rusty_modbus_types::ExceptionCode;
 ///
@@ -56,11 +59,18 @@ use super::AsyncStore;
 /// }
 ///
 /// # #[tokio::main(flavor = "current_thread")]
-/// # async fn main() {
-/// let device = Locked::new(Device { holding: [0; 8] });
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let device = Arc::new(Locked::new(Device { holding: [0; 8] }));
+/// let config = ServerConfig {
+///     listen_addr: "127.0.0.1:0".parse()?,
+///     ..ServerConfig::default()
+/// };
+/// let server = ModbusServer::start(config, Arc::clone(&device)).await?;
 ///
 /// // The application uses the store through the same lock.
 /// device.lock().await.holding[0] = 21;
+/// # server.stop().await;
+/// # Ok(())
 /// # }
 /// ```
 #[derive(Debug, Default)]

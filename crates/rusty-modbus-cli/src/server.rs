@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use clap::Args;
 use rusty_modbus::server::{
-    InMemoryStore, ModbusServer, ServerConfig, ServerMetrics, ShutdownOutcome, StoreConfig,
+    InMemoryStore, ModbusServer, ServerConfig, ServerMetrics, ShutdownOutcome, StoreConfig, Units,
 };
 use rusty_modbus_types::UnitId;
 
@@ -121,13 +121,12 @@ pub async fn run(config: ServerCommandConfig) -> Result<(), String> {
     let server = ModbusServer::start(
         ServerConfig {
             listen_addr: config.listen,
-            unit_id: config.unit_id,
             max_connections: config.max_connections,
             max_transactions: config.max_transactions,
             shutdown_timeout: config.shutdown_timeout,
             ..ServerConfig::default()
         },
-        Arc::clone(&store),
+        Units::device(config.unit_id, store),
     )
     .await
     .map_err(|error| format!("failed to start server: {error}"))?;

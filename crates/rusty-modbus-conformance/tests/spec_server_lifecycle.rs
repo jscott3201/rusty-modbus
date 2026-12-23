@@ -1,6 +1,5 @@
 //! Project lifecycle policy: server shutdown seals admission before bounded drain.
 
-use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -8,13 +7,13 @@ use std::time::Duration;
 use bytes::Bytes;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_server::{
-    DataStore, InMemoryStore, ModbusServer, ServerConfig, ServerConfigError, ServerError,
-    ShutdownOutcome, StoreConfig,
+    AsyncStore, BitTable, Bits, BitsMut, InMemoryStore, ModbusServer, RegisterTable, Registers,
+    RegistersMut, ServerConfig, ServerConfigError, ServerError, ShutdownOutcome, StoreConfig,
 };
 use rusty_modbus_tcp::config::TcpConfig;
 use rusty_modbus_tcp::transport::{TransportConnect, TransportSink, TransportStream};
 use rusty_modbus_tcp::{TcpTransport, TransportError};
-use rusty_modbus_types::{ExceptionCode, MbapHeader, UnitId};
+use rusty_modbus_types::{ExceptionCode, MbapHeader};
 use tokio::sync::Notify;
 
 struct ControlledStore {
@@ -43,85 +42,49 @@ impl Drop for CallbackGuard<'_> {
     }
 }
 
-impl DataStore for ControlledStore {
-    fn read_coils(
+impl AsyncStore for ControlledStore {
+    async fn read_bits(
         &self,
+        table: BitTable,
         address: u16,
-        quantity: u16,
-        buf: &mut [bool],
-    ) -> impl Future<Output = Result<usize, ExceptionCode>> + Send {
-        self.inner.read_coils(address, quantity, buf)
+        values: BitsMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        self.inner.read_bits(table, address, values).await
     }
 
-    fn write_coil(
+    async fn read_registers(
         &self,
+        table: RegisterTable,
         address: u16,
-        value: bool,
-    ) -> impl Future<Output = Result<(), ExceptionCode>> + Send {
-        self.inner.write_coil(address, value)
-    }
-
-    fn write_coils(
-        &self,
-        address: u16,
-        values: &[bool],
-    ) -> impl Future<Output = Result<(), ExceptionCode>> + Send {
-        self.inner.write_coils(address, values)
-    }
-
-    fn read_discrete_inputs(
-        &self,
-        address: u16,
-        quantity: u16,
-        buf: &mut [bool],
-    ) -> impl Future<Output = Result<usize, ExceptionCode>> + Send {
-        self.inner.read_discrete_inputs(address, quantity, buf)
-    }
-
-    async fn read_holding_registers(
-        &self,
-        _address: u16,
-        quantity: u16,
-        buf: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
+        mut values: RegistersMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        if table == RegisterTable::Input {
+            return self.inner.read_registers(table, address, values).await;
+        }
         self.callback_active.store(true, Ordering::SeqCst);
         let _guard = CallbackGuard(&self.callback_active);
         self.entered.notify_one();
         self.release.notified().await;
-        buf[0] = 0x002A;
-        Ok(usize::from(quantity.min(1)))
+        values.set(0, 0x002A);
+        Ok(())
     }
 
-    fn write_register(
-        &self,
-        address: u16,
-        value: u16,
-    ) -> impl Future<Output = Result<(), ExceptionCode>> + Send {
-        self.inner.write_register(address, value)
+    async fn write_bits(&self, address: u16, values: Bits<'_>) -> Result<(), ExceptionCode> {
+        self.inner.write_bits(address, values).await
     }
 
-    fn write_registers(
+    async fn write_registers(
         &self,
         address: u16,
-        values: &[u16],
-    ) -> impl Future<Output = Result<(), ExceptionCode>> + Send {
-        self.inner.write_registers(address, values)
-    }
-
-    fn read_input_registers(
-        &self,
-        address: u16,
-        quantity: u16,
-        buf: &mut [u16],
-    ) -> impl Future<Output = Result<usize, ExceptionCode>> + Send {
-        self.inner.read_input_registers(address, quantity, buf)
+        values: Registers<'_>,
+    ) -> Result<(), ExceptionCode> {
+        self.inner.write_registers(address, values).await
     }
 }
 
 fn config(shutdown_timeout: Duration) -> ServerConfig {
     ServerConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
-        unit_id: UnitId(1),
         shutdown_timeout,
         ..ServerConfig::default()
     }
