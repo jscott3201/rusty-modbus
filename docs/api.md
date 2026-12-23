@@ -37,7 +37,7 @@ smaller API when they only need codec, transport, server, or simulator pieces.
 | `rusty-modbus-rtu` | Serial RTU and RTU-over-TCP transports. |
 | `rusty-modbus-tls` | Modbus/TCP Security TLS transport and role primitives using rustls; not a composed secured server. |
 | `rusty-modbus-client` | Pipelined async client with typed function-code methods. |
-| `rusty-modbus-server` | TCP server and `DataStore`; optional bounded identity-only TLS foundation, not role authorization. |
+| `rusty-modbus-server` | TCP server, `AsyncStore` and the units behind one address; optional bounded identity-only TLS foundation, not role authorization. |
 | `rusty-modbus-pool` | Connection pooling for client workloads. |
 | `rusty-modbus-gateway` | TCP frontend with RTU-over-TCP backend routing and frame translation; not a physical serial gateway. |
 | `rusty-modbus-sim` | YAML-driven static Modbus/TCP simulator library and installable executable. |
@@ -91,16 +91,15 @@ Paths are operator-supplied certificates/keys, not shipped credentials. New
 startup rejects `require_client_cert=false`, **any** `authz_callback`, zero
 capacities/timeouts and capacities above Tokio's semaphore bound before bind.
 Invalid certificate/CA/key errors also precede bind. Errors are the separate
-`IdentityTlsConfigError` / `TlsServerStartError` types; existing server error enums
-are unchanged.
+`IdentityTlsConfigError` / `TlsServerStartError` types.
 
-All CA-authenticated peers have datastore access. Role metadata is not consulted
+All CA-authenticated peers have access to every unit. Role metadata is not consulted
 per request, and absent or unparseable roles retain the legacy extractor's `None`
 handling. Do not infer strict R-22 validation, role authorization, PKI lifecycle,
 or full Security-profile completion. The low-level TLS config's allow-all
 `authorize` default and listener behavior have not changed.
 
-Defaults: address `0.0.0.0:802`, Unit ID 1, connection maximum 64, handshake
+Defaults: address `0.0.0.0:802`, connection maximum 64, handshake
 maximum 16, handshake timeout 5s, shutdown timeout 10s, read/write timeouts 30s,
 nodelay true, no IP ACL. Every TCP-admitted socket consumes the effective
 `min(max_connections, tls.max_connections)` bound through handshake/session.
@@ -109,12 +108,11 @@ sockets are rejected, not queued in unbounded tasks. IP ACL/nodelay precede TLS;
 TLS uses the existing TLS 1.3/512-byte-fragment builder. Read/write `None` disables
 that I/O timer, not connection bounds or stop cancellation.
 
-Requests are sequential per connection, with existing dispatch, broadcast/unit,
-PDU-bound and atomic-store behavior. The new config omits ineffective pipelining
-or outbound TCP settings. `stop()` uses the existing one-deadline, caller-
+Requests are sequential per connection. Units, checks and stores are those of the
+[TCP server](#rust-server). The config omits ineffective outbound TCP settings. `stop()` uses the existing one-deadline, caller-
 cancellation-safe coordinator: pending handshakes cancel, admitted requests
 drain, and unfinished yielding tasks are aborted/joined. Drop is a nonwaiting
-abort request; a non-yielding handler can delay cleanup and immediate rebinding
+abort request; a non-yielding store can delay cleanup and immediate rebinding
 is not promised.
 
 `TlsServerMetrics` embeds unchanged `ServerMetrics`. Its TCP accepted/active
@@ -287,9 +285,8 @@ host passes the result to `Request::complete`. `Request::answer` writes the answ
 `Access::run` does an access on a synchronous store, for a host that waits for a lock around
 it. `server::refuse` writes an exception for a reason of the host, such as busy.
 
-`rusty-modbus-server` does not use this module yet, and still has its own `DataStore`. The
-rules, and what will change for the hosted server, are in
-[ADR 0013](adr/0013-server-core.md).
+`rusty-modbus-server` runs on this module. Its `AsyncStore` is the asynchronous form of
+`Store`. The rules are in [ADR 0013](adr/0013-server-core.md).
 
 `rtu::encode_in_place` writes the unit identifier and the CRC around a PDU that is already in
 the frame, so the answer needs no second buffer.
@@ -376,49 +373,119 @@ profiles.
 
 ## Rust Server
 
-`rusty_modbus_server::ModbusServer` serves Modbus/TCP with a pluggable
-`DataStore`. The required `DataStore` methods cover the four standard data
-tables:
+`rusty_modbus_server::ModbusServer` serves Modbus/TCP. The data is in a store that
+implements `AsyncStore`:
 
-- Coils.
-- Discrete inputs.
-- Holding registers.
-- Input registers.
+```rust
+use rusty_modbus::server::{
+    AsyncStore, BitTable, Bits, BitsMut, RegisterTable, Registers, RegistersMut,
+};
+use rusty_modbus::types::ExceptionCode;
 
-Optional `DataStore` methods cover atomic FC 0x16/0x17 operations, file records,
-FIFO queues, Report Server ID, Diagnostics, Read Exception Status, Get Comm Event
-Counter, Get Comm Event Log, and non-standard function codes. The
-compound-operation and custom-function defaults return `IllegalFunction`.
-Existing stores continue to compile, but FC 0x16 and FC 0x17 remain unavailable
-until the store implements `atomic_mask_write_register` and
-`atomic_read_write_registers_be`.
+/// Holding register 0 is a value that another task writes.
+struct Sensor(tokio::sync::watch::Receiver<u16>);
 
-`DataStore::handle_custom_function` receives the Unit Identifier, raw custom
-function code, and request data without the function byte. Request data is
-bounded to `MAX_PDU_SIZE - 1` bytes by PDU decoding. The response buffer is
-exactly `MAX_PDU_SIZE - 1` bytes and carries only vendor data; the returned
-length selects the initialized prefix. The server prepends the original
-function code, so `Ok(0)` emits a one-byte PDU. An overreported length becomes
-Server Device Failure, while `Err(code)` emits the standard exception PDU.
-Custom broadcasts do not invoke the hook or produce a response.
+impl AsyncStore for Sensor {
+    async fn read_registers(
+        &self,
+        table: RegisterTable,
+        address: u16,
+        mut values: RegistersMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        match table {
+            RegisterTable::Holding => values.copy_from_table(&[*self.0.borrow()], address),
+            RegisterTable::Input => Err(ExceptionCode::IllegalFunction),
+        }
+    }
 
-The custom-function hook is a Rust-only capability; the Python bindings, CLI,
-and simulator do not expose it. Store implementations are trusted in-process
-code, not an authorization or panic-isolation boundary. A secured server must
-authorize requests before custom dispatch. The server crate maps to the
-[TCP server profile](conformance/ledger.md#profile-tcp-server); there is no
-first-party [physical RTU responder](conformance/ledger.md#profile-physical-rtu-responder),
-and TLS primitives do not compose a secured server on their own.
+    async fn write_registers(&self, _: u16, _: Registers<'_>) -> Result<(), ExceptionCode> {
+        Err(ExceptionCode::IllegalFunction)
+    }
 
-`ServerConfig::validate` runs before bind and rejects zero
-`max_connections`, `max_transactions`, or `shutdown_timeout`. Values of
-`max_transactions` above 16 remain valid configuration, but the server does not
-enforce that field at runtime: each TCP connection processes requests
-sequentially.
+    async fn read_bits(&self, _: BitTable, _: u16, _: BitsMut<'_>) -> Result<(), ExceptionCode> {
+        Err(ExceptionCode::IllegalFunction)
+    }
+
+    async fn write_bits(&self, _: u16, _: Bits<'_>) -> Result<(), ExceptionCode> {
+        Err(ExceptionCode::IllegalFunction)
+    }
+}
+```
+
+Those four methods are required. They cover coils, discrete inputs, holding registers and
+input registers, for one value and for many. The optional ones answer 01 unless the store
+has them: `mask_write_register` (0x16), `read_write_registers` (0x17),
+`read_exception_status` (0x07), `diagnostics` (0x08), `comm_event_counter` (0x0B),
+`comm_event_log` (0x0C), `server_id` (0x11), `read_file_record` (0x14),
+`write_file_record` (0x15), `read_fifo_queue` (0x18) and `custom_function`.
+
+- The server has checked the request before it calls the store. The store checks whether it
+  has the addresses, and a write checks its whole range before it changes anything.
+- The views have the length of the request and are in wire order. A read fills in its part
+  of the answer directly. What it leaves out is sent as zero.
+- 0x16 and 0x17 are one operation each. The server does not build them from reads and
+  writes, because another request could run in between.
+- Requests of different connections run at the same time, and one that waits holds up only
+  its own connection. A synchronous `Store` in `Locked` runs one request at a time.
+- A store is trusted code in the same process. A panic ends the connection.
+
+`custom_function` answers function codes that the specification does not define. It gets the
+unit id, the function code and the data after it, and writes up to 252 bytes of data. The
+server puts the function code in front. The Python bindings, CLI and simulator do not have
+this method.
+
+`serve` runs one request on an `AsyncStore`, for a host with a transport of its own.
+
+### Units
+
+`ModbusServer::start` takes a store, which is then unit 1 and the device itself, or
+`Units`:
+
+```rust
+use std::sync::Arc;
+
+use rusty_modbus::server::{
+    DeviceIdentification, InMemoryStore, ModbusServer, ServerConfig, StoreConfig, Unit, Units,
+    UnservedUnit,
+};
+use rusty_modbus::types::UnitId;
+
+let store = || Arc::new(InMemoryStore::new(StoreConfig::default()));
+let mut meter = DeviceIdentification::default();
+meter.product_code = String::from("METER");
+
+let units = Units::device(UnitId(1), store())
+    .with(UnitId(10), Unit::new(store(), meter))
+    .on_unserved(UnservedUnit::PathUnavailable);
+let server = ModbusServer::start(ServerConfig::default(), units).await?;
+```
+
+- Each unit has its own store and its own answer to Read Device Identification.
+- `Units::device` names the unit that is the device itself. It also answers unit ids 0 and
+  255, which a client uses for the device that has the address (messaging guide V1.0b,
+  §4.4.1.2). `Units::new` names none, and 0 and 255 are then like any other.
+- A request to unit 0 is run and answered. It is not a broadcast on TCP and TLS.
+- A request for a unit that is not served gets no answer. `on_unserved` can choose
+  exception 0A or 0B instead.
+- All units have the same type of store. An enum that implements `AsyncStore` can hold
+  different ones.
+
+The client in this workspace still sends a write to unit 0 as a broadcast, and does not wait
+for the answer. Use unit id 255 to talk to the device itself.
+
+### Limits and shutdown
+
+The server crate maps to the [TCP server profile](conformance/ledger.md#profile-tcp-server);
+there is no first-party
+[physical RTU responder](conformance/ledger.md#profile-physical-rtu-responder), and
+TLS primitives do not compose a secured server on their own.
+
+`ServerConfig::validate` runs before bind and rejects a `max_connections` or
+`shutdown_timeout` of zero. Each TCP connection processes requests sequentially.
 
 `ModbusServer::stop().await` seals listener and request admission and records
 one absolute deadline. Idle connections are signalled to exit and are joined. A
-request admitted before the seal may finish its handler and response send; a
+request admitted before the seal may finish and send its answer; a
 later frame on that connection is rejected. The supervisor drops the listener
 before waiting, returns `ShutdownOutcome::Drained` when all connection tasks
 finish, or aborts and joins the remainder before returning
@@ -430,7 +497,7 @@ active connections and requests, accepted connections, access-control denials,
 connection-limit rejections, and accept errors. Accept failures use
 shutdown-interruptible exponential backoff from 10 milliseconds to 1 second.
 
-Tokio abort is cooperative. A datastore future or Python callback that does not
+Tokio abort is cooperative. A store future or Python callback that does not
 yield can delay task termination beyond the configured deadline. Dropping a
 server requests a synchronous, non-waiting supervisor abort; it does not provide
 graceful completion or an immediate-rebind guarantee.
@@ -438,19 +505,16 @@ graceful completion or an immediate-rebind guarantee.
 The built-in `InMemoryStore` is thread-safe and optimized for common paths:
 
 - Coil and discrete-input tables are stored as packed byte-backed bit tables.
-- Store hooks can write packed coils, register bytes, file records, FIFO data,
-  diagnostics, and server-identification payloads directly into response
-  buffers.
-- FC 0x16 uses one holding-register write guard. FC 0x17 validates its buffers
-  and both table ranges before writing and encoding the post-write read under one
-  guard.
+- Reads copy from the tables straight into the answer.
+- FC 0x16 uses one holding-register write guard. FC 0x17 validates both table ranges
+  before writing and encoding the post-write read under one guard.
 
 FC 0x15 validates every subrequest before submitting the first write. It then
 calls the backend once per group. Backend failure, cancellation, and concurrent
 access do not provide rollback or a transaction spanning those groups.
 
-Custom stores own transaction and cancellation behavior inside an atomic hook.
-A successful store commit is not rolled back if response encoding or delivery
+Custom stores own transaction and cancellation behavior inside `mask_write_register`
+and `read_write_registers`. A successful store commit is not rolled back if response encoding or delivery
 fails.
 
 ## Codec And Framing
@@ -589,7 +653,13 @@ Optional protocol extensions document additional callbacks:
 | `ServerIdentificationDataStore` | `report_server_id` |
 
 Callbacks may raise the Python Modbus exception classes to control the wire
-exception code. Unknown Python exceptions map to Server Device Failure.
+exception code. Unknown Python exceptions map to Server Device Failure, as does a list of
+the wrong length. An optional callback that a store does not have gives Illegal Function.
+A write of one value calls `write_coil` or `write_register`, also if the request was one
+for several values.
+
+A Python server has one unit, `ServerConfig.unit_id`, which is also the device itself and
+answers unit ids 0 and 255.
 Compound callbacks are invoked once per accepted request and must provide their
 own synchronization, transaction, and cancellation policy. The adapter does not
 serialize them through a process-wide lock or assume GIL serialization.

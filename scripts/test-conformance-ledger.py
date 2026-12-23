@@ -218,7 +218,7 @@ class ConformanceLedgerTests(unittest.TestCase):
         self.assertEqual(findings["F-008"]["status"], "closed")
         self.assertEqual(findings["F-009"]["status"], "closed")
         self.assertEqual(findings["F-010"]["status"], "closed")
-        self.assertEqual(findings["F-011"]["status"], "mitigated")
+        self.assertEqual(findings["F-011"]["status"], "closed")
 
         follow_ups = {item["id"]: item for item in self.canonical["follow_ups"]}
         self.assertEqual(follow_ups["ISSUE-90"]["status"], "closed")

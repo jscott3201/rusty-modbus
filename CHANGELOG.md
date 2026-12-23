@@ -32,7 +32,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The module `rusty_modbus_core::server` answers requests without I/O or allocation, for
   firmware and simple hosts. `serve` takes a request PDU and a `Store` with your data. An
   asynchronous host uses `accept` and `Request`, and `Access::run` if its store is a
-  synchronous one behind a lock. `rusty-modbus-server` does not use the module yet.
+  synchronous one behind a lock. `rusty-modbus-server` runs on it.
+- `rusty_modbus_server::Units` holds several units behind one address, for TCP and TLS.
+  Each `Unit` has its store and its device identification. One of them can be the device
+  itself, which also answers unit ids 0 and 255. `UnservedUnit` chooses what a request for
+  any other unit gets: no answer, exception 0A or exception 0B.
+- `rusty_modbus_server::Locked` makes a store for the server of a synchronous
+  `rusty_modbus_core::server::Store`. Requests then run one at a time.
+- `rusty_modbus_server::serve` runs one request, for a host with a transport of its own.
+- `InMemoryStore::holding_register` and `InMemoryStore::coil` read one value.
 - `rusty_modbus_core::rtu::encode_in_place` finishes an RTU frame around a PDU that is
   already in it.
 - `rusty_modbus_core::client` decides when a request is sent, which answer belongs to it,
@@ -53,6 +61,48 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking:** the server runs on `rusty_modbus_core::server`, and a store implements
+  `AsyncStore` in place of `DataStore`. The values are views in wire order, which have the
+  length of the request, so a store returns no count. What it leaves out is sent as zero.
+  To change a store:
+
+  | `DataStore` | `AsyncStore` |
+  |---|---|
+  | `read_coils`, `read_discrete_inputs`, and their `_packed` forms | `read_bits`, which gets the table |
+  | `read_holding_registers`, `read_input_registers`, and their `_be` forms | `read_registers`, which gets the table |
+  | `write_coil`, `write_coils`, `write_coils_packed` | `write_bits` |
+  | `write_register`, `write_registers`, `write_registers_be` | `write_registers` |
+  | `atomic_mask_write_register` | `mask_write_register` |
+  | `atomic_read_write_registers_be` | `read_write_registers` |
+  | `read_file_record`, `write_file_record`, and their `_be` forms | `read_file_record`, `write_file_record` |
+  | `read_fifo_queue`, `read_fifo_queue_be` | `read_fifo_queue`, which returns the length of the queue |
+  | `diagnostic`, `append_diagnostic_response` | `diagnostics` |
+  | `report_server_id`, `append_server_id` | `server_id` |
+  | `get_comm_event_counter` | `comm_event_counter` |
+  | `get_comm_event_log`, `append_comm_event_log` | `comm_event_log` |
+  | `handle_custom_function` | `custom_function` |
+
+  `handler::process_request` is now `serve`, and `CommEventLogMeta` is gone. The methods of
+  a Python store keep their names.
+- **Breaking:** `ModbusServer::start` and `TlsModbusServer::start` take a store or `Units`.
+  `unit_id` and `device_id` are gone from `ServerConfig` and `TlsModbusServerConfig`. Pass
+  `Units::device(unit_id, Unit::new(store, device_id))`. `store()` of a server is now
+  `units()`. `ServerConfigError` is `#[non_exhaustive]`, and a server without a unit does
+  not start.
+- **Breaking:** a server on TCP or TLS runs and answers a request to unit 0. It used to
+  drop a read, and to run a write without an answer. `ModbusClient` still sends a write to
+  unit 0 as a broadcast and ignores the answer.
+- **Breaking:** some requests get another answer from a server:
+  - an unknown type under FC 0x2B gets 01 and no longer 03;
+  - FC 0x08 with another sub-function than 0x0000 gets 03 unless it has exactly two bytes
+    of data. An answer of the store with another length is 04;
+  - FC 0x08 sub-function 0x0000 gets its data back also if the store returns 01 for it;
+  - FC 0x18 gets 01 and no longer 02 from a store without FIFO queues, also in Python;
+  - one group of FC 0x14 can have 124 registers, which was 122. A request for more gets 03,
+    before the store is asked for any of it.
+- A Python store gets a write of one value through `write_coil` or `write_register`, also
+  if the request was FC 0x0F or 0x10.
+- A server allocates nothing to answer a read of registers from `InMemoryStore`.
 - **Breaking:** the `serde` names of `DataTable` are now `coil`, `discrete_input`,
   `input_register` and `holding_register`, to match the saved form of a point. The
   old spellings, such as `HoldingRegister`, are no longer read.
@@ -173,6 +223,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- **Breaking:** `max_transactions` is gone from the `ServerConfig` of Rust and Python, with
+  `ServerConfigError::ZeroMaxTransactions`, and so is `--max-transactions` of
+  `modbus server`. It never had an effect: a connection runs one request at a time. Python
+  code that passes `shutdown_timeout_secs` by position has to change.
 - `rusty-modbus-tls` no longer depends on `webpki-roots`, which it never used. It
   still trusts only the CA certificates that it is given.
 - **Breaking:** the `std` features of `rusty-modbus-types`, `rusty-modbus-codec` and

@@ -161,7 +161,11 @@ class TlsConfig:
     def __repr__(self) -> str: ...
 
 class ServerConfig:
-    """Modbus/TCP server configuration."""
+    """Modbus/TCP server configuration.
+
+    The server has one unit, ``unit_id``. It also answers unit ids 0 and 255, which
+    address the device itself.
+    """
 
     @property
     def listen_addr(self) -> str: ...
@@ -238,7 +242,11 @@ class DeviceIdentification:
 # -- Server -------------------------------------------------------------------
 
 class DataStore(Protocol):
-    """Required callbacks for Python-backed synchronous server data stores."""
+    """Required callbacks for Python-backed synchronous server data stores.
+
+    A read returns exactly ``quantity`` values, or the client gets Server Device
+    Failure. A write of one value calls ``write_coil`` or ``write_register``.
+    """
 
     def read_coils(self, address: int, quantity: int) -> Sequence[bool]: ...
     def write_coil(self, address: int, value: bool) -> None: ...

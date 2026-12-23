@@ -1,4 +1,5 @@
-//! Which requests a server on TCP answers, by their unit id, and with whose data.
+//! Messaging guide V1.0b, §4.4.1.2: which requests a server on TCP answers, by their unit
+//! id, and with whose data. ADR 0013 has the rules.
 
 use std::sync::Arc;
 
