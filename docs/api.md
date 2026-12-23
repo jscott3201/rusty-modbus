@@ -235,8 +235,9 @@ one, and `expects_answer` whether one is due.
 `PendingRequest::check_answer` tells whether an answer from the right unit fits the request,
 and returns an `AnswerError` if not. It checks the function with or without the exception
 bit, the count of a read, the fields that a write repeats, the FC 0x08 sub-function and the
-FC 0x2B type, and that the codec can decode the rest. When the caller has stated the length
-of the answer, it checks only the function and the FC 0x2B type.
+FC 0x2B type, and that the codec can decode the rest. An answer that only repeats the
+request does not have to decode. When the caller has stated the length of the answer, it
+checks only the function and the FC 0x2B type.
 
 `Assembler` takes each byte with its arrival time. A silence of more than t1.5 and
 less than t3.5, or a 257th byte, discards the frame and ignores input until the line

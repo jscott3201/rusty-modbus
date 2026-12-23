@@ -75,9 +75,9 @@ as a wrong CRC.
 | Bytes with no request pending | Drop them | Wait for quiet | Close |
 
 **An answer** has the request's unit, and its function with or without the exception
-bit. It decodes, and it matches all that the request fixes: the count of a read, the
-echoed fields of a write, the sub-function or FC 0x2B type. The core checks this, so
-every host gets the check.
+bit. It decodes, unless it only repeats the request, and it matches all that the
+request fixes: the count of a read, the echoed fields of a write, the sub-function or
+FC 0x2B type. The core checks this, so every host gets the check.
 
 **No answer is due** to a broadcast, or to FC 0x08 sub-function 0x0004. They succeed
 once sent. The next request then waits for a turnaround time, set per line.

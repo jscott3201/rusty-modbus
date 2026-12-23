@@ -512,7 +512,7 @@ mod tests {
     }
 
     const READ: &[u8] = &[0x03, 0, 0, 0, 1];
-    const ECHO: &[u8] = &[0x08, 0, 0, 1, 2, 3, 4];
+    const ECHO: &[u8] = &[0x08, 0, 0, 1, 2, 3];
 
     fn tcp() -> LinkConfig {
         link_config(&TcpConfig {
@@ -1237,6 +1237,8 @@ mod tests {
         for config in [SERIAL, tcp()] {
             for (request, answer_length, answer) in [
                 (ECHO, None, ECHO),
+                // No coil has this value. The device has taken it all the same.
+                (&[0x05, 0, 0, 0x55, 0], None, &[0x05, 0, 0, 0x55, 0]),
                 (&[0x41, 7], rule, &[0x41, 9, 2, 1, 2][..]),
                 (&[0x2B, 0x0D], interface, &[0x2B, 0x0D, 1, 2]),
             ] {

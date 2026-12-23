@@ -378,3 +378,11 @@ async fn gateway_forwards_return_query_data_but_no_custom_function() {
     assert_eq!(received[0][1..=ECHO.len()], *ECHO);
     assert!(received[1].is_empty(), "the custom request was sent");
 }
+
+/// The device has done what it repeats. After an exception, the caller could send it again.
+#[tokio::test]
+async fn gateway_forwards_a_repeated_value_that_does_not_decode() {
+    let requests: &[&'static [u8]] = &[&[0x05, 0, 0, 0x55, 0], &[0x08, 0, 0, 0xA5]];
+    let (responses, _) = exchange_raw(requests, requests).await;
+    assert_eq!(responses, requests);
+}

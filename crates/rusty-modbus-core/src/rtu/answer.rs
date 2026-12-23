@@ -20,6 +20,9 @@ impl PendingRequest<'_> {
     /// - the sub-function of FC 0x08, and the data of sub-function 0x0000;
     /// - the type of FC 0x2B.
     ///
+    /// An answer that only repeats the request does not have to decode. The device has
+    /// done what it says, also with a value that the codec does not know.
+    ///
     /// If the caller states the length of the answer, only the function is checked, and
     /// the type of FC 0x2B.
     ///
@@ -55,13 +58,17 @@ impl PendingRequest<'_> {
                     AnswerError::Count,
                 ),
                 // The answer to a multiple write leaves out the values.
-                0x05 | 0x06 | 0x0F | 0x10 => ensure(request.starts_with(data), AnswerError::Echo),
-                0x15 | 0x16 => ensure(request == data, AnswerError::Echo),
+                0x05 | 0x06 | 0x0F | 0x10 => {
+                    return ensure(request.get(..4) == Some(data), AnswerError::Echo);
+                }
+                0x15 | 0x16 => return ensure(request == data, AnswerError::Echo),
                 0x14 => ensure(file_records_fit(request, data), AnswerError::Count),
                 DIAGNOSTICS => {
                     ensure(request.get(..2) == data.get(..2), AnswerError::SubFunction)?;
-                    let repeats_all = request.starts_with(&RETURN_QUERY_DATA);
-                    ensure(!repeats_all || request == data, AnswerError::Echo)
+                    if request.starts_with(&RETURN_QUERY_DATA) {
+                        return ensure(request == data, AnswerError::Echo);
+                    }
+                    Ok(())
                 }
                 ENCAPSULATED_INTERFACE => {
                     ensure(request.first() == data.first(), AnswerError::SubFunction)
@@ -283,6 +290,33 @@ mod tests {
                 assert_eq!(check(request, &answer), Err(expected), "byte {at}");
                 answer[at] ^= 1;
             }
+
+            let next = request.get(repeated + 1).copied().unwrap_or_default();
+            let longer = [&answer[..], &[next]].concat();
+            for answer in [&answer[..repeated], &longer] {
+                assert_eq!(check(request, answer), Err(AnswerError::Echo));
+            }
+        }
+    }
+
+    /// The device has done what the request says, so the caller has to get this answer.
+    #[test]
+    fn a_repeated_value_does_not_have_to_decode() {
+        for (request, answer) in [
+            // A coil is written with 0xFF00 or 0x0000.
+            (&[0x05, 0, 0, 0x55, 0][..], &[0x05, 0, 0, 0x55, 0][..]),
+            // The numbers of coils and of registers are not allowed.
+            (&[0x0F, 0, 7, 0, 0, 0], &[0x0F, 0, 7, 0, 0]),
+            (&[0x10, 0, 7, 0, 0x7C, 0], &[0x10, 0, 7, 0, 0x7C]),
+            // A record of a file has the type 6.
+            (
+                &[0x15, 9, 7, 0, 4, 0, 7, 0, 1, 1, 2],
+                &[0x15, 9, 7, 0, 4, 0, 7, 0, 1, 1, 2],
+            ),
+            // The data to return is not in whole registers.
+            (&[0x08, 0, 0, 1], &[0x08, 0, 0, 1]),
+        ] {
+            assert_eq!(check(request, answer), Ok(()), "{request:02X?}");
         }
     }
 
