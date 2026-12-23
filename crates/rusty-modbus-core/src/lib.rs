@@ -1,4 +1,4 @@
-//! Modbus framing and RTU timing without I/O.
+//! Modbus framing, RTU timing and server requests without I/O.
 //!
 //! The same code serves firmware and the Tokio crates. It is always `no_std`, never
 //! allocates, and has no clock, lock or log call. The host passes in the bytes that
@@ -8,7 +8,7 @@
 //! - [`rtu`]: serial frames, their expected length, the timers of a line, and the
 //!   timed [`assembler`](rtu::assembler).
 //! - [`server`]: from a request PDU to its answer, with a store of your own.
-//! - [`crc`] and [`time`]: what those two are built from.
+//! - [`crc`] and [`time`]: what the framing and the assembler are built from.
 
 #![no_std]
 #![forbid(unsafe_code)]

@@ -29,6 +29,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `PendingRequest::check_answer_length` tells before sending whether it will.
 - `rusty_modbus_core::rtu::PendingRequest::check_answer` tells whether an answer fits its
   request, and returns an `AnswerError` if not.
+- The module `rusty_modbus_core::server` answers requests without I/O or allocation, for
+  firmware and simple hosts. `serve` takes a request PDU and a `Store` with your data. An
+  asynchronous host uses `accept` and `Request`. `rusty-modbus-server` does not use it yet.
+- `rusty_modbus_core::rtu::encode_in_place` finishes an RTU frame around a PDU that is
+  already in it.
 - `RtuConfig::with_quiet_time` sets how long a serial line must be silent after a fault
   before the next request, 200 ms by default. `RtuConfig::with_turnaround_time` sets how
   long the next request waits after a request that gets no answer, 100 ms by default.

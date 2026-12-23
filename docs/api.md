@@ -31,7 +31,7 @@ smaller API when they only need codec, transport, server, or simulator pieces.
 | `rusty-modbus-types` | `no_std` Modbus newtypes, constants, enums, and fixed wire types. |
 | `rusty-modbus-codec` | Sans-IO PDU request/response encode and decode. |
 | `rusty-modbus-registers` | `no_std` typed values from registers and bits, and back. |
-| `rusty-modbus-core` | `no_std` MBAP and RTU framing, CRC-16, RTU timing and the timed RTU assembler, without I/O. |
+| `rusty-modbus-core` | `no_std` MBAP and RTU framing, CRC-16, RTU timing, the timed RTU assembler and the handling of server requests, without I/O. |
 | `rusty-modbus-frame` | Tokio codecs for MBAP, RTU and RTU-over-TCP, and owned `Bytes` response types. |
 | `rusty-modbus-tcp` | TCP transport traits and Modbus/TCP transport implementation. |
 | `rusty-modbus-rtu` | Serial RTU and RTU-over-TCP transports. |
@@ -234,8 +234,9 @@ Its rules are in [ADR 0012](adr/0012-protocol-cores-and-rtu-frame-end.md).
 | `time` | `Instant` and `Duration`, both `u64` nanoseconds with saturating arithmetic. |
 | `crc` | `crc16`. |
 | `mbap` | `find_frame`, `header` and `encode`, on borrowed slices. |
-| `rtu` | `check_frame` and `encode`; `request_length` and `response_length`; `Timing` and `character_time`. |
+| `rtu` | `check_frame`, `encode` and `encode_in_place`; `request_length` and `response_length`; `Timing` and `character_time`. |
 | `rtu::assembler` | `Assembler`, which finds the end of a frame by silence. |
+| `server` | `serve`, `accept` and `Request`; the trait `Store`; `Registers`, `RegistersMut`, `Bits` and `BitsMut`. |
 
 `rtu::response_length` takes the pending request if there is one, and uses it only
 for a frame with its unit and function. The request gives the length of the answer to
@@ -259,6 +260,24 @@ borrowed `Frame`. `next_deadline` says when to call `on_deadline`. Calls return 
 error: a byte with a time earlier than the last one counts as arriving at the last, and
 a deadline call with nothing due is only counted. `take_counters` returns what happened
 since the last call.
+
+`server::serve` answers one request PDU from a synchronous `Store` and returns a `Reply`,
+or `None` if nothing is to be sent. The host says with `Destination` whether the request is
+for this device or a broadcast. A store has four required methods, which read and write bits
+and registers. The others are optional and answer 01. Values are views in wire order that have
+the length of the request. The core sets the space for an answer to zero first.
+
+An asynchronous host takes the same steps itself. `server::accept` checks the request.
+`Request::next_access` returns each `Access`, and the host passes the result to
+`Request::complete`. `Request::answer` writes the answer. `server::refuse` writes an exception
+answer, for a request that `accept` refuses, or that the host cannot run.
+
+`rusty-modbus-server` does not use this module yet, and still has its own `DataStore`. The
+rules, and what will change for the hosted server, are in
+[ADR 0013](adr/0013-server-core.md).
+
+`rtu::encode_in_place` writes the unit identifier and the CRC around a PDU that is already in
+the frame, so the answer needs no second buffer.
 
 When a deadline comes, the host reads its clock, passes in the bytes that are waiting,
 and then calls `on_deadline` with that reading.
