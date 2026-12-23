@@ -16,6 +16,8 @@ mod fifo;
 mod file;
 mod registers;
 
+pub use device_id::DeviceIdentification;
+
 impl ModbusClient {
     /// Encodes a request, sends it, and returns the PDU of the answer.
     async fn call(&self, unit_id: UnitId, request: &impl Encode) -> Result<Bytes, ClientError> {

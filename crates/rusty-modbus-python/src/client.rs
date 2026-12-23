@@ -338,7 +338,7 @@ impl ModbusClient {
                 .read_file_record(UnitId(unit_id), &sub_request_data)
                 .await;
             result
-                .map(|r| r.data.to_vec())
+                .map(|data| data.to_vec())
                 .map_err(errors::client_error_to_pyerr)
         })
     }
@@ -357,7 +357,7 @@ impl ModbusClient {
                 .write_file_record(UnitId(unit_id), &sub_request_data)
                 .await;
             result
-                .map(|r| r.data.to_vec())
+                .map(|data| data.to_vec())
                 .map_err(errors::client_error_to_pyerr)
         })
     }

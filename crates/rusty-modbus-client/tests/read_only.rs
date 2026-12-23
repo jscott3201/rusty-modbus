@@ -64,7 +64,7 @@ async fn each_read_sends_its_own_function() {
     let request = [&[0x14, 7], &record[..]].concat();
     let read = client.read_file_record(UNIT, &record);
     let file = exchange(read, controls, &request, &[0x14, 4, 3, 6, 7, 8]).await;
-    assert_eq!(file.data, [3, 6, 7, 8].as_slice());
+    assert_eq!(file, [3, 6, 7, 8].as_slice());
 
     let read = client.read_fifo_queue(UNIT, 6);
     let queue = exchange(read, controls, &[0x18, 0, 6], &[0x18, 0, 4, 0, 1, 9, 10]).await;

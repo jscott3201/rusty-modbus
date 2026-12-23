@@ -7,7 +7,7 @@
     "as_of": "2026-09-09",
     "review_seed": "Externally supplied, gitignored forward-plan review matrix read from the local planning bundle on 2026-08-23; historical seed only and not a clean-checkout dependency",
     "requirement_count": 70,
-    "test_count": 59
+    "test_count": 58
   },
   "certification_notice": "This ledger reports repository-scoped evidence for named profiles. It does not state or imply Modbus Organization conformance testing or certification.",
   "documents": [
@@ -924,9 +924,6 @@
           "path": "crates/rusty-modbus-codec/src/response/reg_write.rs"
         },
         {
-          "path": "crates/rusty-modbus-frame/src/owned.rs"
-        },
-        {
           "path": "crates/rusty-modbus-client/src/methods/registers.rs"
         },
         {
@@ -1027,8 +1024,7 @@
         "spec_client_response_shape",
         "spec_fc03_read_holding",
         "spec_fc04_read_input",
-        "spec_fixed_pdu_lengths",
-        "spec_owned_response"
+        "spec_fixed_pdu_lengths"
       ],
       "evidence_gap": {
         "detail": "The client of the gateway checks the quantity of a response against its request before the gateway forwards it. No conformance test shows this for the gateway.",
@@ -4460,14 +4456,6 @@
         "TCP-003",
         "TCP-004",
         "TCP-005"
-      ],
-      "category": null
-    },
-    {
-      "id": "spec_owned_response",
-      "path": "crates/rusty-modbus-conformance/tests/spec_owned_response.rs",
-      "requirement_ids": [
-        "APP-013"
       ],
       "category": null
     },

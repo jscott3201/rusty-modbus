@@ -57,7 +57,7 @@ Layer 3: client / server / gateway / pool
            ↓
 Layer 2: tcp / tls (connections and transports) / rtu (serial port and its settings)
            ↓
-Layer 1: frame (Tokio codecs, owned Bytes types)
+Layer 1: frame (Tokio codecs)
            ↓
 Layer 0: core (framing, RTU timing, client and server cores, no_std) / codec (sans-IO, no_std) / registers (typed values, no_std) / types (newtypes, no_std)
 ```
@@ -86,7 +86,7 @@ PyO3 0.30 + maturin crate providing `rusty_modbus` Python package. Excluded from
 
 ### Conformance Test Suite
 
-`rusty-modbus-conformance/tests/` contains 59 test files organized by spec section. Tests are named `spec_fc01_*`, `spec_fc02_*`, etc. for function codes, plus `spec_header`, `spec_exceptions`, `spec_broadcast`, `spec_rtu_framing`, `spec_tls_handshake` for protocol-level validation. Tests use localhost loopback with per-test mock servers.
+`rusty-modbus-conformance/tests/` contains 58 test files organized by spec section. Tests are named `spec_fc01_*`, `spec_fc02_*`, etc. for function codes, plus `spec_header`, `spec_exceptions`, `spec_broadcast`, `spec_rtu_framing`, `spec_tls_handshake` for protocol-level validation. Tests use localhost loopback with per-test mock servers.
 
 ### Facade Crate Feature Flags
 

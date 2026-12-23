@@ -8,7 +8,6 @@ use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use bytes::Bytes;
 use rusty_modbus_client::{
     ClientConfig, ClientError, ModbusClient, RetryConfig, SessionRetirementReason,
     SessionReuseVerdict,
@@ -16,7 +15,6 @@ use rusty_modbus_client::{
 use rusty_modbus_codec::{DecodeError, EncodeError, decode_response};
 use rusty_modbus_core::client::Reason;
 use rusty_modbus_core::rtu::AnswerError;
-use rusty_modbus_frame::OwnedResponsePdu;
 use rusty_modbus_types::UnitId;
 use support::{
     ControlledStream, SendOutcome, TransportControls, controlled_rtu_transport,
@@ -144,11 +142,10 @@ async fn tcp_fc14_requires_one_normal_response_group_per_request_group() {
         .send(mbap_response(&sent, TWO_FILE_RECORD_RESPONSES))
         .unwrap();
     let response = valid.await.unwrap();
-    assert_eq!(response.byte_count, 8);
-    assert_eq!(response.data.as_ref(), &TWO_FILE_RECORD_RESPONSES[2..]);
+    assert_eq!(response.as_ref(), &TWO_FILE_RECORD_RESPONSES[2..]);
     // The data follow a header of 7 bytes, the function code and the length.
     let received_at = controls.read_into.load(Ordering::SeqCst);
-    assert_eq!(response.data.as_ptr().addr(), received_at + 9);
+    assert_eq!(response.as_ptr().addr(), received_at + 9);
     assert_eq!(
         client.session_reuse_verdict(),
         SessionReuseVerdict::NotQuiescent
@@ -278,10 +275,6 @@ fn register_response_decoders_reject_odd_data_lengths() {
     ] {
         assert!(matches!(
             decode_response(pdu),
-            Err(DecodeError::InvalidRegisterDataLength { length: 3 })
-        ));
-        assert!(matches!(
-            OwnedResponsePdu::from_pdu(Bytes::copy_from_slice(pdu)),
             Err(DecodeError::InvalidRegisterDataLength { length: 3 })
         ));
     }
