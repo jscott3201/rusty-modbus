@@ -370,7 +370,7 @@ async fn a_request_that_the_caller_gave_up_keeps_the_line_until_it_is_over() {
             (waited, line)
         };
         let caller = async {
-            let given_up = tokio::time::timeout(gives_up, read(&client)).await;
+            let given_up = timeout(gives_up, read(&client)).await;
             assert!(given_up.is_err());
             assert_eq!(read(&client).await.unwrap(), [2]);
         };
