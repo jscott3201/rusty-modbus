@@ -1,6 +1,7 @@
 # ADR 0003: Compound register operations use explicit atomic callbacks
 
-Status: accepted
+Status: accepted. Amended by [ADR 0013](0013-server-core.md): with the server core, the
+FC 0x17 method returns no register count.
 
 ## Decision
 
