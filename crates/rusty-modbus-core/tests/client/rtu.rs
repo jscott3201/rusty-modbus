@@ -1260,6 +1260,37 @@ fn an_exception_has_a_code_and_nothing_else() {
 }
 
 #[test]
+fn an_answer_has_the_length_that_the_caller_states() {
+    for (pdu, rule, answer) in CUSTOM {
+        let mut request = Request::new(1, pdu);
+        request.answer_length = Some(*rule);
+        let longer = [answer, &[0][..]].concat();
+        for (answer, is_right) in [
+            (*answer, true),
+            (&answer[..answer.len() - 1], false),
+            (&longer, false),
+        ] {
+            let frame = Frame {
+                unit_id: 1,
+                pdu: answer,
+            };
+            let mut host = Host::new(serial());
+            let id = host.send_with(ms(0), &request);
+            let answered = host.0.on_frame(ms(90), &frame);
+            assert_eq!(answered, is_right.then_some(id), "{answer:02X?}");
+            let count = AnswerError::Count {
+                expected: longer.len() - 2,
+                actual: answer.len() - 1,
+            };
+            let failure = failed(Reason::WrongAnswer(count), 1);
+            host.assert_done(&[(id, if is_right { Ok(()) } else { failure })]);
+            let free = if is_right { 90 } else { TIMEOUT + QUIET };
+            assert_eq!(host.time_to_send(ms(90)), ms(free));
+        }
+    }
+}
+
+#[test]
 fn a_request_does_not_go_out_while_a_frame_arrives() {
     let mut host = Host::new(serial());
     host.0.on_activity(ms(0));

@@ -25,7 +25,8 @@ impl PendingRequest<'_> {
     /// done what it says, also with a value that the codec does not know.
     ///
     /// The answer to a custom function, or to a type of FC 0x2B other than 0x0E, does not have
-    /// to decode. Only the function and the type are checked.
+    /// to decode. The function and the type are checked, and the length if
+    /// [`answer_length`](Self::answer_length) states it.
     ///
     /// The answer to a read does not repeat the address. This check therefore cannot tell
     /// the answer to an earlier read of the same size from the right one.
@@ -77,6 +78,11 @@ impl PendingRequest<'_> {
         // An exception has the same form for every function (V1.1b3, §7).
         if is_exception || !caller_states_length(self.pdu) {
             decode_response(answer).map_err(AnswerError::Decode)?;
+        } else if let Some(rule) = self.answer_length {
+            let (expected, actual) = (rule.data_size(data), data.len());
+            if expected != actual {
+                return Err(AnswerError::Count { expected, actual });
+            }
         }
         Ok(())
     }
@@ -199,8 +205,8 @@ pub enum AnswerError {
     /// It has another number of bytes than the request asks for.
     ///
     /// They are the bytes with values for a read, those of the first record that differs
-    /// for FC 0x14, and all after the function code for an answer that repeats the request.
-    /// A number is 0 if there is none.
+    /// for FC 0x14, and all after the function code for an answer that repeats the request or
+    /// whose length the caller states. A number is 0 if there is none.
     Count {
         /// The number of bytes that the request asks for.
         expected: usize,
@@ -534,21 +540,39 @@ mod tests {
     }
 
     #[test]
-    fn only_the_function_is_checked_if_the_caller_states_the_length() {
-        for (request, answers) in [
-            (&[0x41, 7][..], [&[0x41][..], &[0x41, 9, 9], &[0xC1, 9]]),
-            (
-                &[0x2B, 0x0D, 7],
-                [&[0x2B, 0x0D], &[0x2B, 0x0D, 9, 9], &[0xAB, 9]],
-            ),
+    fn a_custom_answer_has_the_function_and_the_length_that_the_caller_states() {
+        let fixed = Some(LengthRule::Fixed(2));
+        let one_byte = Some(LengthRule::CountU8 { at: 1 });
+        let two_bytes = Some(LengthRule::CountU16 { at: 1 });
+        // The numbers of bytes that are right and that there are, if they differ.
+        for (request, rule, answer, sizes) in [
+            (&[0x41, 7][..], None, &[0x41][..], None),
+            (&[0x41, 7], None, &[0x41, 9, 9, 9], None),
+            (&[0x41, 7], fixed, &[0x41, 9, 9], None),
+            (&[0x41, 7], fixed, &[0x41], Some((2, 0))),
+            (&[0x41, 7], fixed, &[0x41, 9, 9, 9], Some((2, 3))),
+            (&[0x41, 7], one_byte, &[0x41, 9, 1, 5], None),
+            (&[0x41, 7], one_byte, &[0x41, 9, 0], None),
+            (&[0x41, 7], one_byte, &[0x41, 9, 1], Some((3, 2))),
+            (&[0x41, 7], one_byte, &[0x41, 9, 1, 5, 6], Some((3, 4))),
+            // The count itself is missing, or a part of it.
+            (&[0x41, 7], one_byte, &[0x41, 9], Some((2, 1))),
+            (&[0x41, 7], two_bytes, &[0x41, 9, 1], Some((3, 2))),
+            // No frame has that many bytes.
+            (&[0x41, 7], two_bytes, &[0x41, 9, 1, 0], Some((259, 3))),
+            (&[0x2B, 0x0D, 7], None, &[0x2B, 0x0D], None),
+            (&[0x2B, 0x0D, 7], fixed, &[0x2B, 0x0D, 9], None),
+            (&[0x2B, 0x0D, 7], fixed, &[0x2B, 0x0D], Some((2, 1))),
+            // The protocol gives the length of this one, so the rule is not used.
+            (&[0x03, 0, 0, 0, 1], fixed, &[0x03, 2, 0, 5], None),
         ] {
-            let mut request = PendingRequest::new(1, request);
-            request.answer_length = Some(LengthRule::Fixed(2));
-            for answer in answers {
-                assert_eq!(request.check_answer(answer), Ok(()), "{answer:02X?}");
-            }
-            let error = request.check_answer(&[0x42, 9]).unwrap_err();
-            assert!(matches!(error, AnswerError::Function { .. }));
+            let mut pending = PendingRequest::new(1, request);
+            pending.answer_length = rule;
+            let expected = match sizes {
+                None => Ok(()),
+                Some((expected, actual)) => Err(AnswerError::Count { expected, actual }),
+            };
+            assert_eq!(pending.check_answer(answer), expected, "{answer:02X?}");
         }
     }
 }

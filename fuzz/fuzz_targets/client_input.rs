@@ -57,9 +57,18 @@ impl Outcome {
     }
 }
 
-/// Checks that `answer` is no exception, and that it fits the request.
+/// Checks that `answer` is no exception, that it has the length that the caller stated, and
+/// that it fits the request.
 fn check_answer(request: &PendingRequest<'_>, answer: &[u8]) {
     assert_eq!(answer[0], request.pdu[0]);
+    let has_own_length = matches!(
+        request.pdu,
+        [0x01..=0x08 | 0x0B | 0x0C | 0x0F..=0x11 | 0x14..=0x18, ..] | [0x2B, 0x0E, ..]
+    );
+    if let Some(LengthRule::CountU8 { at }) = request.answer_length.filter(|_| !has_own_length) {
+        let (before, counted) = answer[1..].split_at(usize::from(at) + 1);
+        assert_eq!(before[usize::from(at)], counted.len() as u8);
+    }
     assert_eq!(request.check_answer(answer), Ok(()));
 }
 
@@ -186,7 +195,8 @@ fn run_rtu(
         outcome.submitted(request, asked.unit_id, asked.pdu);
     }
     act(&mut client, &mut outcome, &[]);
-    let pending = PendingRequest::new(asked.unit_id, asked.pdu);
+    let mut pending = PendingRequest::new(asked.unit_id, asked.pdu);
+    pending.answer_length = asked.answer_length;
     if let Some(width) = width {
         feed(stream, width, MAX_RTU_ADU_SIZE, |input| {
             let received = client.on_bytes(now, input);

@@ -459,6 +459,17 @@
     },
     {
       "target": "client_input",
+      "path": "client_input/RTU-008__client_input__timed-answer-of-another-length.bin",
+      "requirement_ids": [
+        "RTU-008"
+      ],
+      "class": "regression",
+      "source": "An answer to a custom function with fewer bytes than its count says, from the timed assembler.",
+      "contract": "The answer does not have the length that the caller states, and the request fails.",
+      "sha256": "d2b06f1955db3cb8458eb3644d3cb2d5472a614115a0d8b94e096e8b8ef7c2c5"
+    },
+    {
+      "target": "client_input",
       "path": "client_input/RTU-009__client_input__damaged-answer.bin",
       "requirement_ids": [
         "RTU-009"

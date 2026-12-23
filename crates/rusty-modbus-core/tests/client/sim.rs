@@ -279,6 +279,7 @@ impl Plan {
             .check_answer(pdu)
             .map_err(Reason::WrongAnswer)?;
         if pdu[0] & 0x80 != 0 {
+            assert_eq!(pdu.len(), 2);
             return Err(Reason::Exception(ExceptionCode::from_raw(pdu[1])));
         }
         if pdu[0] == 0x01 {
@@ -296,6 +297,13 @@ impl Plan {
     pub fn wrong_answer(&self, rng: &mut Rng) -> Vec<u8> {
         let mut answer = self.answer.clone();
         match answer[0] {
+            // An exception without its code, or with more than that.
+            _ if rng.percent(20) => {
+                answer = vec![self.pdu[0] | 0x80];
+                if rng.percent(50) {
+                    answer.extend([6, 9]);
+                }
+            }
             // Another count, or bits that are not used.
             0x03 if rng.percent(50) => {
                 answer[1] += 2;
@@ -304,6 +312,8 @@ impl Plan {
             0x01 if rng.percent(50) => answer[3] |= 0x80,
             // Another value in a field that repeats the request.
             0x06 | 0x08 | 0x10 if rng.percent(50) => answer[4] ^= 1,
+            // Another length than the caller states.
+            0x41 | 0x2B if rng.percent(50) => _ = answer.pop(),
             // Another function.
             _ => answer = vec![0x04, 2, 0, 0],
         }

@@ -39,10 +39,10 @@ pub enum LengthRule {
 }
 
 impl LengthRule {
-    /// The size of the frame whose PDU has `data` after the function code, or `None`
-    /// if the count has not arrived.
-    fn adu_size(self, data: &[u8]) -> Result<Option<usize>, LengthError> {
-        let (before, count) = match self {
+    /// The number of bytes up to the end of the count, and the count if it is in `data`,
+    /// which is what follows the function code.
+    fn read(self, data: &[u8]) -> (usize, Option<usize>) {
+        match self {
             Self::Fixed(size) => (usize::from(size), Some(0)),
             Self::CountU8 { at } => {
                 let at = usize::from(at);
@@ -53,7 +53,20 @@ impl LengthRule {
                 let count = data.get(at..).and_then(<[u8]>::first_chunk);
                 (at + 2, count.map(|&c| usize::from(u16::from_be_bytes(c))))
             }
-        };
+        }
+    }
+
+    /// The number of bytes that should follow the function code. A count that is not in
+    /// `data` is taken as 0, and the result is then above the size of `data`.
+    pub(super) fn data_size(self, data: &[u8]) -> usize {
+        let (before, count) = self.read(data);
+        before + count.unwrap_or(0)
+    }
+
+    /// The size of the frame whose PDU has `data` after the function code, or `None`
+    /// if the count has not arrived.
+    fn adu_size(self, data: &[u8]) -> Result<Option<usize>, LengthError> {
+        let (before, count) = self.read(data);
         // Even with a count of zero this must fit, so check it before waiting.
         let least = adu_size(1 + before)?;
         match count {
@@ -73,8 +86,8 @@ pub struct PendingRequest<'a> {
     /// The function code and data of the request.
     pub pdu: &'a [u8],
     /// The length of the answer, for a custom function or a type of FC 0x2B other
-    /// than 0x0E. It is not used for any other function, because the protocol gives
-    /// the length of those.
+    /// than 0x0E. An answer of another length does not fit. It is not used for any other
+    /// function, because the protocol gives the length of those.
     pub answer_length: Option<LengthRule>,
 }
 

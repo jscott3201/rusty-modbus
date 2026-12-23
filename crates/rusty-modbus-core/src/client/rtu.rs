@@ -397,8 +397,8 @@ impl RtuClient {
     /// A frame that comes while one is being sent is dropped, so report the end of sending
     /// first.
     ///
-    /// The assembler finds the end of a frame by silence. The answer to a custom function can
-    /// therefore have another length than [`Request::answer_length`] states.
+    /// The assembler finds the end of a frame by silence. An answer that then has another length
+    /// than [`Request::answer_length`] states fails as a wrong answer.
     pub fn on_frame(&mut self, now: Instant, frame: &Frame<'_>) -> Option<RequestId> {
         self.hear(now, self.silence());
         match self.phase {

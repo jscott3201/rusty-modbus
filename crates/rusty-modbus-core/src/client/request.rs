@@ -20,7 +20,8 @@ pub struct Request<'a> {
     /// Whether the request may be sent again.
     pub repeat: Repeat,
     /// The length of the answer, for a custom function or a type of FC 0x2B other than 0x0E.
-    /// RTU needs it for these. It is not used for any other function, or on Modbus/TCP.
+    /// RTU needs it for these. On Modbus/TCP it can be left out. If it is stated, an answer of
+    /// another length fails the request. It is not used for any other function.
     pub answer_length: Option<LengthRule>,
 }
 

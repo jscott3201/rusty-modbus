@@ -624,6 +624,26 @@ fn an_exception_has_a_code_and_nothing_else() {
 }
 
 #[test]
+fn a_length_that_the_caller_states_counts_on_tcp_too() {
+    for (pdu, rule, answer) in CUSTOM {
+        let short = &answer[..answer.len() - 1];
+        for (answer_length, answer, is_right) in [
+            (None, short, true),
+            (Some(*rule), short, false),
+            (Some(*rule), *answer, true),
+        ] {
+            let mut host = Host::<1>::new(config());
+            let mut request = Request::new(1, pdu);
+            request.answer_length = answer_length;
+            let id = host.0.submit(ms(0), &request).unwrap();
+            let transaction_id = host.take_send(id);
+            let answered = host.receive(ms(1), transaction_id, 1, answer);
+            assert_eq!(answered, is_right.then_some(id), "{answer:02X?}");
+        }
+    }
+}
+
+#[test]
 fn unused_bits_fail_the_request_but_not_the_connection() {
     // The number of bits, the last byte of the answer, and the bits that must be 0.
     let cases = [

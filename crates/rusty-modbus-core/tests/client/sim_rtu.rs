@@ -712,6 +712,16 @@ impl World {
             let place = self.wire.partition_point(|(other, ..)| *other <= time);
             self.wire.insert(place, (time, *byte, about));
         }
+        // Noise inside a frame is another byte than the one that comes next. Otherwise it could
+        // end the frame in its place, and the line would be free too early.
+        let mut next = None;
+        for (_, byte, about) in self.wire.iter_mut().rev() {
+            if about.is_some() {
+                next = Some(*byte);
+            } else if next == Some(*byte) {
+                *byte = *byte % 255 + 1;
+            }
+        }
     }
 
     /// The time of the last byte about a request.
@@ -822,7 +832,11 @@ impl World {
                 self.must_close = false;
             }
             42 if self.settings.serial.is_some() || rng.percent(20) => {
-                let noise: Vec<u8> = (0..=rng.below(9)).map(|_| rng.next() as u8).collect();
+                // No 0: after a frame that is one byte short, it makes a longer one whose CRC
+                // is right.
+                let noise: Vec<u8> = (0..=rng.below(9))
+                    .map(|_| rng.below(255) as u8 + 1)
+                    .collect();
                 let start = self.now + rng.below(40);
                 self.put(rng, start, &noise, None, 2);
                 counts.add("device: noise");
