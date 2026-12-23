@@ -117,6 +117,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only from the last byte sent.
 - An RTU client no longer returns an answer that came before a timeout, but was not yet
   handled, as the result of the next request.
+- A request that starts while `abort()` runs, or while the time limit of `shutdown()` ends,
+  returns `ClientError::ShuttingDown`. It could wait for ever.
 
 ### Removed
 

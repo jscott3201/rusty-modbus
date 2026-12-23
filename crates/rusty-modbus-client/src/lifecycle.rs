@@ -279,8 +279,10 @@ impl ClientLifecycle {
             self.semaphore.close();
         }
         self.connected.store(false, Ordering::Release);
-        self.txn_mgr.cancel_all(|| ClientError::ShuttingDown);
+        // The flag comes first. A request that registers behind `cancel_all` then sees
+        // it before it sends. Otherwise nothing would end that request.
         self.cancellation_tx.send_replace(true);
+        self.txn_mgr.cancel_all(|| ClientError::ShuttingDown);
         self.task_stop_tx.send_replace(true);
         self.abort_tasks();
     }

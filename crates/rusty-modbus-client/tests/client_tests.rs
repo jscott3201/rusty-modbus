@@ -3,8 +3,9 @@
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -1775,6 +1776,89 @@ async fn abort_cancels_sink_send_and_sink_mutex_wait_without_a_second_frame() {
         Err(ClientError::ShuttingDown)
     ));
     assert_no_sent_frame(&mut controls);
+    client.shutdown().await;
+}
+
+type Read = Pin<Box<dyn Future<Output = Result<Vec<u16>, ClientError>> + Send>>;
+
+/// Lets a waiting request go on at the moment that another one is cancelled.
+struct GoOnWhenCancelled {
+    requests: Mutex<Option<(Read, Read)>>,
+    outcome_tx: mpsc::UnboundedSender<SendOutcome>,
+    started: Mutex<Option<Read>>,
+}
+
+impl Wake for GoOnWhenCancelled {
+    fn wake(self: Arc<Self>) {
+        let Some((sending, mut waiting)) = self.requests.lock().unwrap().take() else {
+            return;
+        };
+        drop(sending);
+        self.outcome_tx.send(SendOutcome::Success).unwrap();
+        let first_poll = waiting
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        // The request may see the cancellation here already.
+        *self.started.lock().unwrap() = Some(match first_poll {
+            Poll::Ready(result) => Box::pin(std::future::ready(result)),
+            Poll::Pending => waiting,
+        });
+    }
+}
+
+/// `abort` goes through the 16 slots in order. A request that takes a slot behind it has
+/// to end too, although nothing else will end it.
+#[tokio::test(start_paused = true)]
+async fn abort_ends_a_request_that_starts_meanwhile() {
+    let (sink, stream, mut controls) = controlled_transport();
+    let config = ClientConfig {
+        max_in_flight: 3,
+        ..default_config()
+    };
+    let client = Arc::new(ModbusClient::from_transport(sink, stream, config));
+    let read = || -> Read {
+        let client = Arc::clone(&client);
+        Box::pin(async move { client.read_holding_registers(UnitId(1), 0, 1).await })
+    };
+
+    // The number of a request gives its slot, so the next one gets the last slot.
+    for _ in 1..15 {
+        controls.outcome_tx.send(SendOutcome::Success).unwrap();
+        let (value, ()) = tokio::join!(read(), async {
+            let sent = controls.sent_rx.recv().await.unwrap();
+            let answer = mbap_response(&sent, Bytes::from_static(&[0x03, 2, 0, 7]));
+            controls.response_tx.send(answer).unwrap();
+        });
+        assert_eq!(value.unwrap(), [7]);
+    }
+
+    let hook = Arc::new(GoOnWhenCancelled {
+        requests: Mutex::new(None),
+        outcome_tx: controls.outcome_tx.clone(),
+        started: Mutex::new(None),
+    });
+    controls.outcome_tx.send(SendOutcome::Success).unwrap();
+    let mut answered = read();
+    let waker = Waker::from(Arc::clone(&hook));
+    let poll = answered.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(poll.is_pending());
+    assert_eq!(
+        mbap_transaction_id(&controls.sent_rx.try_recv().unwrap()),
+        15
+    );
+
+    let (mut sending, mut waiting) = (read(), read());
+    assert!(poll_once(Pin::new(&mut sending)).await.is_none());
+    assert!(poll_once(Pin::new(&mut waiting)).await.is_none());
+    *hook.requests.lock().unwrap() = Some((sending, waiting));
+
+    client.abort();
+
+    let started = hook.started.lock().unwrap().take().unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(3600), started).await;
+    let result = result.expect("the request hangs");
+    assert!(matches!(result, Err(ClientError::ShuttingDown)));
+    assert!(matches!(answered.await, Err(ClientError::ShuttingDown)));
     client.shutdown().await;
 }
 
