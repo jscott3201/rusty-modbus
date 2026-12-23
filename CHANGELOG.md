@@ -261,7 +261,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   connection, so the client gets the last answer and then the end of the connection. A
   request that arrives after that can still cause a reset.
 - `TlsModbusServer` sends `close_notify` when it stops, when the client has ended its side,
-  and after the read timeout. The client used to get an error in place of a normal end, and
+  after the read timeout, and after bytes that are not a frame. The client used to get an error in place of a normal end, and
   could not tell it from a connection that somebody had cut off.
 - `rusty-modbus-frame` compiles without its default features. The examples of the facade
   name the features that they need, so `cargo test -p rusty-modbus` works.

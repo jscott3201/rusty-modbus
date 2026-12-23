@@ -82,9 +82,9 @@ returns `ShutdownOutcome::Drained` when all connection tasks finish or
 callers share one deadline and outcome. `ModbusServer::metrics` returns active
 connection/request counts plus cumulative listener rejection and error counts.
 
-A connection ends in order when the server stops, when the client has ended its side, and
-after the read timeout: the client gets the last answer and then the end of the stream. A
-client that does not read can hold this up for 10 milliseconds on a stop, and otherwise for
+A connection ends in order when the server stops, when the client has ended its side, after
+the read timeout, and after bytes that are not a frame: the client gets the last answer and
+then the end of the stream. A client that does not read can hold this up for 10 milliseconds on a stop, and otherwise for
 one second. `disconnect_for`, a stop at its deadline and dropping the server close it without
 that.
 

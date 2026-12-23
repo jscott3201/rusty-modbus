@@ -625,7 +625,7 @@ async fn stop_with_a_second_request(unread: bool) {
 const READ: [u8; 12] = [0, 1, 0, 0, 0, 6, 1, 3, 0, 0, 0, 1];
 const ANSWER: [u8; 11] = [0, 1, 0, 0, 0, 5, 1, 3, 2, 0, 0];
 
-/// Without the alert `close_notify` (RFC 8446, §6.1), each of the next three tests gets the
+/// Without the alert `close_notify` (RFC 8446, §6.1), each of the next four tests gets the
 /// error `UnexpectedEof`, as if somebody had cut the connection off.
 #[tokio::test]
 async fn a_client_sees_an_end_in_order_after_a_stop() {
@@ -661,6 +661,22 @@ async fn a_client_sees_an_end_in_order_after_the_idle_time() {
     let mut client = connect_raw(&server, &certs, &rustls::version::TLS13)
         .await
         .unwrap();
+
+    assert_eq!(bounded(client.read(&mut [0])).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_client_sees_an_end_in_order_after_bytes_that_are_not_a_frame() {
+    let certs = certs(false);
+    let server = TlsModbusServer::start(config(&certs), Arc::new(ProbeStore::new(false)))
+        .await
+        .unwrap();
+    let mut client = connect_raw(&server, &certs, &rustls::version::TLS13)
+        .await
+        .unwrap();
+    let mut other_protocol = READ;
+    other_protocol[2] = 1;
+    client.write_all(&other_protocol).await.unwrap();
 
     assert_eq!(bounded(client.read(&mut [0])).await.unwrap(), 0);
 }

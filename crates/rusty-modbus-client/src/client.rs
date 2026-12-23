@@ -62,7 +62,7 @@ enum PollOutcome<T> {
 /// Dropping the final owner uses the same immediate cancellation path; dropping
 /// another `Arc<ModbusClient<_>>` handle does not affect the shared client.
 ///
-/// Lifecycle completion is logical. [`TransportSink`] has no close operation,
+/// Lifecycle completion is logical. The client does not call [`TransportSink::close`],
 /// so shutdown does not promise a transport flush or physical socket close
 /// while the sink remains owned. Cancellation of a send may occur after the
 /// transport accepted some or all frame bytes.

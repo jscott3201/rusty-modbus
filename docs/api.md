@@ -517,9 +517,10 @@ finish, or aborts and joins the remainder before returning
 `ShutdownOutcome::Forced`. Concurrent and repeated calls receive the same result
 even if an earlier stop future was cancelled.
 
-A connection ends in order when the server stops, when the client has ended its side, and
-after the read timeout. The client gets the last answer and then the end of the stream. On TLS
-it gets the alert `close_notify` before that (RFC 8446, §6.1).
+A connection ends in order when the server stops, when the client has ended its side, after
+the read timeout, and after bytes that are not a frame. The client gets the last answer and
+then the end of the stream. On TLS it gets the alert `close_notify` before that (RFC 8446,
+§6.1).
 
 - On a stop, the server then drops the requests that still arrive, so that they do not reset
   the connection. This and the end together take at most 10 milliseconds, and never more than

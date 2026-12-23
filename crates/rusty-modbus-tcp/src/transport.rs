@@ -30,7 +30,8 @@ pub trait TransportSink: Send {
     ///
     /// Unless an implementation has its own, this does nothing. That is right for a transport
     /// without an end, such as a serial line. Otherwise the peer sees the end only when the
-    /// transport is dropped, and may take it for a fault.
+    /// transport is dropped, and may take it for a fault. A sink around another one has to pass
+    /// the call on.
     fn close(&mut self) -> impl Future<Output = Result<(), TransportError>> + Send {
         std::future::ready(Ok(()))
     }
