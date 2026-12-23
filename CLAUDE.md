@@ -113,5 +113,5 @@ Crate publish order matters due to inter-crate dependencies: types → codec →
 - Zero clippy warnings enforced (`RUSTFLAGS: -Dwarnings` in CI)
 - Async tests use `#[tokio::test]`, not a custom runtime
 - Transport implementations must impl both `TransportSink` and `TransportStream` traits
-- Server backends impl the `AsyncStore` trait: four required async methods for the data tables, the others optional (they answer 01). `Locked` makes one of a synchronous `rusty_modbus_core::server::Store`
-- No advisory is ignored, in `deny.toml` or in the `cargo audit` calls in CI. `cargo audit` reports `unsafe-libyaml` (through the simulator's `serde_yaml_ng`) as an unmaintained-crate warning, which does not fail it, but a full `cargo deny check` does fail on it
+- Server backends impl the `AsyncStore` trait: four required async methods for the data tables, optional ones for the other functions (they answer 01), and `respond`, which runs a whole request and can delay, drop or refuse it. `Locked` makes one of a synchronous `rusty_modbus_core::server::Store`
+- No advisory is ignored, in `deny.toml` or in the `cargo audit` calls in CI. A full `cargo deny check` passes too
