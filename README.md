@@ -46,7 +46,7 @@ state or imply Modbus Organization conformance testing or certification.
 - **Pluggable server** — async `AsyncStore` trait for your own data, and several units behind one address
 - **TCP-to-RTU-over-TCP gateway** — request routing and frame translation; no physical serial gateway
 - **Connection pooling** — two-pool architecture with idle eviction and reconnect backoff
-- **YAML simulator** — runnable static TCP device maps with fail-loud configuration validation and parseable readiness output
+- **Simulator** — a TCP device with several units that can be silent, slow, refuse requests, change their word order or restart, from a test or from a JSON file
 - **CLI tool** — read/write/server/shell/dashboard/discover commands with JSON output
 - **Python bindings** — CPython 3.14/3.14t wheels with typed async/sync clients and server stores
 - **Conformance evidence** — 70 requirement rows and the live Rust conformance-test inventory in the [profile ledger](docs/conformance/ledger.md)
@@ -95,23 +95,23 @@ those modules are needed.
 
 ## Simulator
 
-The `rusty-modbus-sim` package installs a separate executable for validated
-static device configurations:
+`rusty-modbus-sim` is a Modbus/TCP device to test clients against. It has one or more
+units, and each of them can misbehave while a test runs: no answer, a late one, an
+exception, another word order, or a restart. As a library it also connects in memory, for
+tests that pause the clock. As a program it reads one JSON file:
 
 ```bash
-cargo run -p rusty-modbus-sim -- crates/rusty-modbus-sim/examples/basic.yaml
+cargo run -p rusty-modbus-sim -- crates/rusty-modbus-sim/examples/faults.json
 
 # After publication to crates.io
 cargo install rusty-modbus-sim
-rusty-modbus-sim device.yaml
+rusty-modbus-sim device.json
 ```
 
-Successful bind writes
-`RUSTY_MODBUS_SIM_READY address=<SocketAddr> unit_id=<u8>` to stdout. Dynamic
-update modes, fault entries, unknown fields, invalid block ranges, and
-overlapping blocks are rejected before bind. The
-[simulator README](crates/rusty-modbus-sim/README.md) defines the YAML and
-process-output contracts.
+When it listens, it writes `RUSTY_MODBUS_SIM_READY address=<SocketAddr> units=<ids>` to
+stdout. A file with an unknown field or with faults that contradict each other is refused
+before that. The [simulator README](crates/rusty-modbus-sim/README.md) has the controls, the
+configuration and the output.
 
 ## Python Quick Start
 
@@ -243,7 +243,7 @@ crates/
   rusty-modbus-client/      Pipelined async client
   rusty-modbus-server/      Server on TCP and TLS, with your own data behind it
   rusty-modbus-gateway/     TCP <-> RTU-over-TCP bridge
-  rusty-modbus-sim/         YAML simulator library, executable, and device profiles
+  rusty-modbus-sim/         Simulated device with units that misbehave, library and program
   rusty-modbus-cli/         CLI binary (read/write/server/shell/dashboard/discover)
   rusty-modbus/             Facade crate with feature flags
   rusty-modbus-conformance/ Requirement-oriented test suite

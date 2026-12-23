@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use rusty_modbus_client::{ClientConfig, ModbusClient};
-use rusty_modbus_sim::{ModbusSimulator, generic_io};
+use rusty_modbus_sim::{ModbusSimulator, SimConfig, generic_io};
 use rusty_modbus_types::UnitId;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -17,7 +17,7 @@ use tokio::process::Command;
 use tokio::time;
 
 async fn start_sim() -> (ModbusSimulator, std::net::SocketAddr) {
-    let mut sim = ModbusSimulator::from_config(generic_io()).unwrap();
+    let mut sim = ModbusSimulator::from_config(SimConfig::device(generic_io(UnitId(1)))).unwrap();
     let addr = sim.start().await.unwrap();
     (sim, addr)
 }
@@ -32,8 +32,9 @@ fn config() -> ClientConfig {
 #[tokio::test]
 async fn read_holding_registers_human() {
     let (mut sim, addr) = start_sim().await;
-    sim.set_holding_register(0, 100).unwrap();
-    sim.set_holding_register(1, 200).unwrap();
+    let unit = sim.unit(UnitId(1)).unwrap();
+    unit.set_holding_register(0, 100).unwrap();
+    unit.set_holding_register(1, 200).unwrap();
 
     let client = ModbusClient::connect(addr, config()).await.unwrap();
     let regs = client
@@ -86,9 +87,10 @@ async fn write_multiple_registers_via_client() {
 #[tokio::test]
 async fn read_coils_via_client() {
     let (mut sim, addr) = start_sim().await;
-    sim.set_coil(0, true).unwrap();
-    sim.set_coil(1, false).unwrap();
-    sim.set_coil(2, true).unwrap();
+    let unit = sim.unit(UnitId(1)).unwrap();
+    unit.set_coil(0, true).unwrap();
+    unit.set_coil(1, false).unwrap();
+    unit.set_coil(2, true).unwrap();
 
     let client = ModbusClient::connect(addr, config()).await.unwrap();
     let coils = client.read_coils(UnitId(1), 0, 3).await.unwrap();
@@ -113,7 +115,8 @@ async fn write_coil_via_client() {
 #[tokio::test]
 async fn read_input_registers_via_client() {
     let (mut sim, addr) = start_sim().await;
-    sim.set_input_register(0, 999).unwrap();
+    let unit = sim.unit(UnitId(1)).unwrap();
+    unit.set_input_register(0, 999).unwrap();
 
     let client = ModbusClient::connect(addr, config()).await.unwrap();
     let regs = client.read_input_registers(UnitId(1), 0, 1).await.unwrap();
@@ -139,7 +142,8 @@ async fn connection_refused_returns_error() {
 #[tokio::test]
 async fn json_logging_goes_to_stderr_without_polluting_stdout() {
     let (mut sim, addr) = start_sim().await;
-    sim.set_holding_register(0, 100).unwrap();
+    let unit = sim.unit(UnitId(1)).unwrap();
+    unit.set_holding_register(0, 100).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_modbus"))
         .args([

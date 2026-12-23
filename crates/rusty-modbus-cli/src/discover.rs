@@ -328,7 +328,7 @@ pub fn parse_unit_id_range(range: &str) -> Result<Vec<u8>, Box<dyn std::error::E
 
 #[cfg(test)]
 mod tests {
-    use rusty_modbus_sim::{ModbusSimulator, generic_io};
+    use rusty_modbus_sim::{ModbusSimulator, SimConfig, generic_io};
 
     use super::*;
 
@@ -466,7 +466,8 @@ mod tests {
 
     #[tokio::test]
     async fn scan_host_finds_simulator_unit() {
-        let mut sim = ModbusSimulator::from_config(generic_io()).unwrap();
+        let mut sim =
+            ModbusSimulator::from_config(SimConfig::device(generic_io(UnitId(1)))).unwrap();
         let addr = sim.start().await.unwrap();
 
         let report = scan(&config_for_host(addr)).await.unwrap();

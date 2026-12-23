@@ -426,7 +426,7 @@ fn a_format_that_marks_optional_fields_loads_what_it_saved() {
 
 #[test]
 fn refuses_a_key_without_a_value_in_yaml() {
-    let load = |yaml: &str| serde_yaml_ng::from_str::<Point>(yaml);
+    let load = |yaml: &str| serde_saphyr::from_str::<Point>(yaml);
     assert!(load(REGISTER_YAML).is_ok());
     assert!(load(&format!("{REGISTER_YAML}scale: {{}}\n")).is_ok());
     for lines in [

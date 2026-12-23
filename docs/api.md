@@ -40,7 +40,7 @@ smaller API when they only need codec, transport, server, or simulator pieces.
 | `rusty-modbus-server` | TCP server, `AsyncStore` and the units behind one address; optional bounded identity-only TLS foundation, not role authorization. |
 | `rusty-modbus-pool` | Connection pooling for client workloads. |
 | `rusty-modbus-gateway` | TCP frontend with RTU-over-TCP backend routing and frame translation; not a physical serial gateway. |
-| `rusty-modbus-sim` | YAML-driven static Modbus/TCP simulator library and installable executable. |
+| `rusty-modbus-sim` | Modbus/TCP device to test clients against, with units that misbehave on demand; library and installable program. |
 
 The CLI crate is intentionally `publish = false`; release binaries are produced
 by the GitHub release pipeline instead of crates.io.
@@ -609,6 +609,34 @@ refuse a request that touches an address they do not have. `max_registers` and
 An integer type without `scale` gives an exact `Value::Integer`. Floats and scaled
 numbers give a `Value::Float`.
 
+## Simulator
+
+`rusty-modbus-sim` serves the units of a `SimConfig` on a `ModbusServer`. The facade does not
+have it. Its [README](../crates/rusty-modbus-sim/README.md) has all controls and the JSON form
+of the configuration.
+
+- `SimConfig::device` takes the unit that is the device itself, and `with` adds others.
+  `UnitConfig::new`, `hvac_controller`, `power_meter`, `vfd_drive` and `generic_io` make units.
+- `ModbusSimulator::from_config` and `from_json` check the configuration. A parser error is
+  `SimError::ConfigParse` with the line and the column. A rule that is broken is a
+  `ConfigError` with its place and a `ConfigProblem`.
+- `start` returns the address, and `stop` ends it. The data stays, and the faults are those of
+  the configuration again.
+- `unit` returns a `SimulatedUnit`, which reads and sets the data. Its clones are the same
+  unit. `add_fault`, `remove_fault`, `clear_faults` and `faults` change how it misbehaves, and
+  `restart` restarts it.
+- A `Fault` is a silence, a delay, an exception, a word order or a restart. It can have a
+  start, an end and a `Trigger`. A change counts from the next request on, without a new
+  connection.
+- `ModbusSimulator::restart` drops all connections and refuses new ones for a time. The
+  simulator keeps its port, so the operating system still accepts a TCP connection in that
+  time, and the simulator closes it at once.
+- `connect_in_memory` returns the client's end of a new connection as a
+  `tokio::io::DuplexStream`, for tests with a paused clock. `MbapCodec` frames it.
+
+A unit runs one request at a time. The simulator runs the requests of one connection one after
+the other, so a delay of one unit holds up the others on that connection.
+
 ## Python Package
 
 The Python bindings live in `crates/rusty-modbus-python` and are excluded from
@@ -646,9 +674,8 @@ return can delay forced shutdown beyond the deadline.
 
 The gateway and simulator are tracked separately under the
 [gateway](conformance/ledger.md#profile-gateway) and
-[simulator](conformance/ledger.md#profile-simulator) profiles. Simulator fields
-that are parsed but do not affect runtime behavior remain explicit evidence
-gaps rather than implied capabilities.
+[simulator](conformance/ledger.md#profile-simulator) profiles. The simulator refuses a
+configuration that asks for something it cannot do.
 
 ## Python Server Store Protocols
 

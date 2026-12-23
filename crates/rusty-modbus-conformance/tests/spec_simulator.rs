@@ -7,9 +7,17 @@ use std::time::Duration;
 
 use rusty_modbus_client::{ClientConfig, ModbusClient};
 use rusty_modbus_sim::{
-    ModbusSimulator, SimError, generic_io, hvac_controller, power_meter, vfd_drive,
+    ConfigProblem, ModbusSimulator, SimConfig, SimError, UnitConfig, generic_io, hvac_controller,
+    power_meter, vfd_drive,
 };
 use rusty_modbus_types::UnitId;
+
+async fn start(unit: UnitConfig) -> (ModbusSimulator, ModbusClient) {
+    let mut sim = ModbusSimulator::from_config(SimConfig::device(unit)).unwrap();
+    let addr = sim.start().await.unwrap();
+    let client = ModbusClient::connect(addr, config()).await.unwrap();
+    (sim, client)
+}
 
 fn config() -> ClientConfig {
     ClientConfig {
@@ -22,11 +30,9 @@ fn config() -> ClientConfig {
 
 #[tokio::test]
 async fn generic_io_profile_responds() {
-    let mut sim = ModbusSimulator::from_config(generic_io()).unwrap();
-    let addr = sim.start().await.unwrap();
-    let client = ModbusClient::connect(addr, config()).await.unwrap();
+    let (mut sim, client) = start(generic_io(UnitId(1))).await;
 
-    // generic_io: unit_id=1, 16 holding regs initialized to 0
+    // generic_io: 16 holding regs initialized to 0
     let regs = client
         .read_holding_registers(UnitId(1), 0, 16)
         .await
@@ -39,11 +45,9 @@ async fn generic_io_profile_responds() {
 
 #[tokio::test]
 async fn hvac_controller_profile_has_setpoints() {
-    let mut sim = ModbusSimulator::from_config(hvac_controller()).unwrap();
-    let addr = sim.start().await.unwrap();
-    let client = ModbusClient::connect(addr, config()).await.unwrap();
+    let (mut sim, client) = start(hvac_controller(UnitId(1))).await;
 
-    // hvac_controller: unit_id=1, holding[0]=720 (setpoint 72.0°F)
+    // hvac_controller: holding[0]=720 (setpoint 72.0°F)
     let regs = client
         .read_holding_registers(UnitId(1), 0, 3)
         .await
@@ -57,11 +61,9 @@ async fn hvac_controller_profile_has_setpoints() {
 
 #[tokio::test]
 async fn power_meter_profile_has_input_registers() {
-    let mut sim = ModbusSimulator::from_config(power_meter()).unwrap();
-    let addr = sim.start().await.unwrap();
-    let client = ModbusClient::connect(addr, config()).await.unwrap();
+    let (mut sim, client) = start(power_meter(UnitId(2))).await;
 
-    // power_meter: unit_id=2, input[0]=2400 (240.0V)
+    // power_meter: input[0]=2400 (240.0V)
     let regs = client.read_input_registers(UnitId(2), 0, 3).await.unwrap();
     assert_eq!(regs[0], 2400); // voltage L1
     assert_eq!(regs[1], 2390); // voltage L2
@@ -72,12 +74,9 @@ async fn power_meter_profile_has_input_registers() {
 
 #[tokio::test]
 async fn vfd_drive_profile_has_all_tables() {
-    let mut sim = ModbusSimulator::from_config(vfd_drive()).unwrap();
-    let addr = sim.start().await.unwrap();
-    let client = ModbusClient::connect(addr, config()).await.unwrap();
+    let (mut sim, client) = start(vfd_drive(UnitId(3))).await;
 
-    // vfd_drive: unit_id=3
-    // Holding: speed setpoint=1500
+    // vfd_drive: holding: speed setpoint=1500
     let regs = client
         .read_holding_registers(UnitId(3), 0, 1)
         .await
@@ -99,14 +98,13 @@ async fn vfd_drive_profile_has_all_tables() {
 
 #[tokio::test]
 async fn simulator_runtime_update() {
-    let mut sim = ModbusSimulator::from_config(generic_io()).unwrap();
-    let addr = sim.start().await.unwrap();
-    let client = ModbusClient::connect(addr, config()).await.unwrap();
+    let (mut sim, client) = start(generic_io(UnitId(1))).await;
 
     // Update at runtime
-    sim.set_holding_register(0, 0xBEEF).unwrap();
-    sim.set_input_register(0, 0xCAFE).unwrap();
-    sim.set_coil(0, true).unwrap();
+    let unit = sim.unit(UnitId(1)).unwrap();
+    unit.set_holding_register(0, 0xBEEF).unwrap();
+    unit.set_input_register(0, 0xCAFE).unwrap();
+    unit.set_coil(0, true).unwrap();
 
     let regs = client
         .read_holding_registers(UnitId(1), 0, 1)
@@ -127,9 +125,7 @@ async fn simulator_runtime_update() {
 
 #[tokio::test]
 async fn simulator_write_and_read_back() {
-    let mut sim = ModbusSimulator::from_config(generic_io()).unwrap();
-    let addr = sim.start().await.unwrap();
-    let client = ModbusClient::connect(addr, config()).await.unwrap();
+    let (mut sim, client) = start(generic_io(UnitId(1))).await;
 
     // Write via client, read back
     client
@@ -151,23 +147,31 @@ async fn simulator_write_and_read_back() {
 
 #[test]
 fn simulator_rejects_unknown_configuration_fields() {
-    let error = ModbusSimulator::from_yaml(
-        "device: {}\nregisters:\n  holding:\n    - address: 0\n      count: 1\n      typo: true\nfaults: []\n",
+    let error = ModbusSimulator::from_json(
+        r#"{ "units": [{ "id": 1, "registers": { "holding": [
+            { "address": 0, "count": 1, "typo": true }
+        ] } }] }"#,
     )
     .unwrap_err();
 
     assert!(
-        matches!(error, SimError::ConfigParse(message) if message.to_string().contains("unknown field"))
+        matches!(&error, SimError::ConfigParse(message) if message.contains("unknown field `typo`")),
+        "{error}"
     );
 }
 
 #[test]
-fn simulator_rejects_unimplemented_dynamic_and_fault_behavior() {
-    for yaml in [
-        "device: {}\nregisters:\n  holding:\n    - address: 0\n      count: 1\n      mode: random\nfaults: []\n",
-        "device: {}\nregisters: {}\nfaults:\n  - type: timeout\n",
-    ] {
-        let error = ModbusSimulator::from_yaml(yaml).unwrap_err();
-        assert!(matches!(error, SimError::Config(_)), "{error}");
+fn simulator_rejects_unimplemented_dynamic_behavior() {
+    for mode in ["random", "increment"] {
+        let json = format!(
+            r#"{{ "units": [{{ "id": 1, "registers": {{ "holding": [
+                {{ "address": 0, "count": 1, "mode": "{mode}" }}
+            ] }} }}] }}"#
+        );
+        let error = ModbusSimulator::from_json(&json).unwrap_err();
+        assert!(
+            matches!(&error, SimError::Config(error) if error.problem == ConfigProblem::UnsupportedMode),
+            "{error}"
+        );
     }
 }

@@ -6,7 +6,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use rusty_modbus_client::{ClientConfig, ModbusClient};
-use rusty_modbus_sim::{ModbusSimulator, generic_io};
+use rusty_modbus_sim::{ModbusSimulator, SimConfig, generic_io};
 
 use super::render::palette;
 use super::*;
@@ -166,8 +166,9 @@ fn clamps_quantity_by_target_limits() {
 #[tokio::test]
 async fn dashboard_command_reads_registers() {
     let (mut sim, addr) = start_sim().await;
-    sim.set_holding_register(0, 0x1234).unwrap();
-    sim.set_holding_register(1, 0x0002).unwrap();
+    let unit = sim.unit(UnitId(1)).unwrap();
+    unit.set_holding_register(0, 0x1234).unwrap();
+    unit.set_holding_register(1, 0x0002).unwrap();
 
     let mut app = app_for(addr).await;
     app.execute_command_line("read holding-registers 0 2".to_string())
@@ -336,7 +337,7 @@ async fn dashboard_command_history_skips_consecutive_duplicates() {
 }
 
 async fn start_sim() -> (ModbusSimulator, std::net::SocketAddr) {
-    let mut sim = ModbusSimulator::from_config(generic_io()).unwrap();
+    let mut sim = ModbusSimulator::from_config(SimConfig::device(generic_io(UnitId(1)))).unwrap();
     let addr = sim.start().await.unwrap();
     (sim, addr)
 }
