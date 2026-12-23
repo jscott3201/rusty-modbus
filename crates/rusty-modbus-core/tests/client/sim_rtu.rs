@@ -2,7 +2,7 @@
 //!
 //! The devices keep to what the notes ask of them: what one says to a request starts before
 //! the quiet time after it is over, and has no gap as long as the quiet time. Then no value
-//! may reach another request. With [`Settings::too_late`] a device answers after that time.
+//! may reach another request. An [`Unruly`] device does not keep to it.
 
 use std::collections::VecDeque;
 
@@ -46,6 +46,15 @@ enum Holder {
     },
 }
 
+/// What a device does that no client can notice. A value can then reach another request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unruly {
+    /// It answers after the quiet time.
+    TooLate,
+    /// It answers twice, and the line is free between the two.
+    Twice,
+}
+
 struct Settings {
     /// t3.5, the quiet time and the turnaround time, or nothing for RTU over TCP.
     serial: Option<(u64, u64, u64)>,
@@ -54,7 +63,7 @@ struct Settings {
     pause: u64,
     send_timeout: u64,
     answer_timeout: u64,
-    too_late: bool,
+    unruly: Option<Unruly>,
 }
 
 struct World {
@@ -100,7 +109,11 @@ impl World {
             pause: rng.pick(&[0, 0, 5, 60, 500]),
             send_timeout: rng.pick(&[15, 40]),
             answer_timeout: rng.pick(&[60, 100]),
-            too_late: rng.percent(10),
+            unruly: match rng.below(20) {
+                0 | 1 => Some(Unruly::TooLate),
+                2 | 3 => Some(Unruly::Twice),
+                _ => None,
+            },
         };
         let retries = Retries {
             max: rng.pick(&[0, 1, 2, 5]),
@@ -401,7 +414,7 @@ impl World {
         let tag = self.jobs.all.len() as u16;
         let plan = if rng.percent(3) {
             Plan::listen_only()
-        } else if self.settings.too_late && rng.percent(70) {
+        } else if self.settings.unruly.is_some() && rng.percent(70) {
             Plan::read_one(tag)
         } else {
             Plan::random(rng, tag)
@@ -446,11 +459,15 @@ impl World {
             counts.add("damaged frames whose CRC is right by chance");
             return;
         }
-        if self.settings.too_late && !is_right {
-            counts.add("values of another request, from a device that was too late");
-            return;
+        match self.settings.unruly {
+            Some(Unruly::TooLate) if !is_right => {
+                counts.add("values of another request, from a device that was too late");
+            }
+            Some(Unruly::Twice) if !is_right => {
+                counts.add("values of another request, from a device that answered twice");
+            }
+            _ => assert!(is_right, "{answer:X?} for {:X?}", self.jobs.all[index]),
         }
-        assert!(is_right, "{answer:X?} for {:X?}", self.jobs.all[index]);
     }
 
     /// Passes in all that has arrived, in groups as an operating system delivers it.
@@ -662,12 +679,10 @@ impl World {
         assert_eq!(sent, adu(plan.unit_id, &plan.pdu));
         // The line is free: nothing that a device says to an earlier request still comes.
         let mut left = self.wire.iter().filter_map(|(.., job)| *job);
-        if self.settings.too_late {
-            if left.next().is_some() {
-                counts.add("requests before a late answer");
-            }
-        } else {
+        if self.settings.unruly.is_none() {
             assert_eq!(left.next(), None);
+        } else if left.next().is_some() {
+            counts.add("requests before the last bytes about another one");
         }
         self.old = self.input.len();
         if self.old > 0 {
@@ -741,9 +756,10 @@ impl World {
         // Before the quiet time is over. The host may count from later, but not from
         // earlier.
         let end = from + self.jobs.all[index].timeout + self.quiet();
+        let is_too_late = self.settings.unruly == Some(Unruly::TooLate);
         let start = if rng.percent(85) {
             (from + rng.below(20)).min(end - 1)
-        } else if self.settings.too_late {
+        } else if is_too_late {
             end + rng.below(150)
         } else {
             end - 1
@@ -756,7 +772,13 @@ impl World {
             let start = after.max(end.saturating_sub(1).min(after + rng.below(80)));
             world.put(rng, start, bytes, Some(index), gap);
         };
-        let what = match rng.below(40) {
+        // One that answers twice does so more often.
+        let kinds = if self.settings.unruly == Some(Unruly::Twice) {
+            60
+        } else {
+            40
+        };
+        let what = match rng.below(kinds) {
             0..=2 => "no answer",
             3..=6 => {
                 let exception = adu(plan.unit_id, &plan.exception(rng));
@@ -769,23 +791,27 @@ impl World {
                 // With its function and length, it counts as the answer to a request that
                 // was given up. A device gives only one of those.
                 let is_like_it = wrong[1] == answer[1] && wrong.len() == answer.len();
-                if rng.percent(50) && !self.settings.too_late && !is_like_it {
+                if rng.percent(50) && !is_too_late && !is_like_it {
                     put_again(self, rng, &answer);
                 }
                 "a wrong answer"
             }
             9 | 10 => {
                 self.put(rng, start, &other(), Some(index), gap);
-                if rng.percent(50) && !self.settings.too_late {
+                if rng.percent(50) && !is_too_late {
                     put_again(self, rng, &answer);
                 }
                 "another unit"
             }
-            11 | 12 => {
-                // The second one comes before the line has been silent.
+            11 | 12 | 40.. => {
                 self.put(rng, start, &answer, Some(index), gap);
                 let after = self.last_about(index).unwrap();
-                let next = after + rng.below(self.silence().max(1));
+                let next = if self.settings.unruly == Some(Unruly::Twice) {
+                    after + rng.below(100)
+                } else {
+                    // The second one comes before the line has been silent.
+                    after + rng.below(self.silence().max(1))
+                };
                 self.put(rng, next, &answer, Some(index), gap);
                 "two answers"
             }
@@ -794,7 +820,7 @@ impl World {
                 let at = rng.below(damaged.len() as u64) as usize;
                 damaged[at] ^= 1 << rng.below(8);
                 self.put(rng, start, &damaged, Some(index), gap);
-                if rng.percent(50) && !self.settings.too_late {
+                if rng.percent(50) && !is_too_late {
                     put_again(self, rng, &answer);
                 }
                 "a damaged answer"
@@ -927,6 +953,7 @@ fn sim_rtu() {
         "close: AnswerOutstanding",
         "connections that ended",
         "values of another request, from a device that was too late",
+        "values of another request, from a device that answered twice",
     ] {
         assert!(counts.get(what) > 0, "{what}");
     }
