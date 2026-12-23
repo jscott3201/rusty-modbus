@@ -56,23 +56,50 @@ pub fn check_frame(adu: &[u8]) -> Result<Frame<'_>, AduError> {
 /// Returns [`EncodeError`] when the PDU is empty or too long, or `output` is too
 /// small. Nothing is written then.
 pub fn encode(unit_id: u8, pdu: &[u8], output: &mut [u8]) -> Result<usize, EncodeError> {
-    if pdu.is_empty() {
+    let (body, crc) = split_frame(pdu.len(), output)?;
+    body[1..].copy_from_slice(pdu);
+    Ok(finish(unit_id, body, crc))
+}
+
+/// Writes a frame around a PDU that is already in it, and returns its size.
+///
+/// The PDU is `frame[1..][..pdu_len]`. The unit identifier goes before it and the CRC
+/// after it, so the PDU needs no buffer of its own. [`encode`] copies the PDU instead.
+///
+/// # Errors
+///
+/// Returns [`EncodeError`] when `pdu_len` is 0 or above 253, or `frame` is too small.
+/// Nothing is written then.
+pub fn encode_in_place(
+    unit_id: u8,
+    pdu_len: usize,
+    frame: &mut [u8],
+) -> Result<usize, EncodeError> {
+    let (body, crc) = split_frame(pdu_len, frame)?;
+    Ok(finish(unit_id, body, crc))
+}
+
+/// The place of the unit identifier and the PDU, and that of the CRC.
+fn split_frame(pdu_len: usize, output: &mut [u8]) -> Result<(&mut [u8], &mut [u8]), EncodeError> {
+    if pdu_len == 0 {
         return Err(EncodeError::EmptyPdu);
     }
-    if pdu.len() > MAX_PDU_SIZE {
-        return Err(EncodeError::PduTooLong { length: pdu.len() });
+    if pdu_len > MAX_PDU_SIZE {
+        return Err(EncodeError::PduTooLong { length: pdu_len });
     }
+    let body_len = 1 + pdu_len;
+    let needed = body_len + RTU_CRC_LEN;
+    let frame = output
+        .get_mut(..needed)
+        .ok_or(EncodeError::BufferTooSmall { needed })?;
+    Ok(frame.split_at_mut(body_len))
+}
 
-    let body_len = 1 + pdu.len();
-    let len = body_len + RTU_CRC_LEN;
-    let Some(frame) = output.get_mut(..len) else {
-        return Err(EncodeError::BufferTooSmall { needed: len });
-    };
-    let (body, crc) = frame.split_at_mut(body_len);
+/// Writes the unit identifier and the CRC, and returns the size of the frame.
+fn finish(unit_id: u8, body: &mut [u8], crc: &mut [u8]) -> usize {
     body[0] = unit_id;
-    body[1..].copy_from_slice(pdu);
     crc.copy_from_slice(&crc16(body).to_le_bytes());
-    Ok(len)
+    body.len() + crc.len()
 }
 
 /// Why bytes are not one RTU frame.
@@ -209,6 +236,32 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_can_be_finished_around_its_pdu() {
+        let mut output = [0xEE; MAX_RTU_ADU_SIZE + 1];
+        for pdu_len in [1, 5, MAX_PDU_SIZE] {
+            output.fill(0xEE);
+            output[1..=pdu_len].fill(0x41);
+            assert_eq!(encode_in_place(1, pdu_len, &mut output), Ok(pdu_len + 3));
+
+            let (frame, rest) = output.split_at(pdu_len + 3);
+            assert_eq!(
+                check_frame(frame),
+                Ok(Frame {
+                    unit_id: 1,
+                    pdu: &[0x41; MAX_PDU_SIZE][..pdu_len]
+                })
+            );
+            assert!(rest.iter().all(|byte| *byte == 0xEE));
+        }
+
+        // The known frame, in a buffer that it fills.
+        let mut output = [0; FRAME.len()];
+        output[1..6].copy_from_slice(&FRAME[1..6]);
+        assert_eq!(encode_in_place(1, 5, &mut output), Ok(FRAME.len()));
+        assert_eq!(output, FRAME);
+    }
+
+    #[test]
     fn encoding_refuses_before_it_writes() {
         let mut output = [0xEE; MAX_RTU_ADU_SIZE + 1];
         assert_eq!(encode(1, &[], &mut output), Err(EncodeError::EmptyPdu));
@@ -218,6 +271,20 @@ mod tests {
         );
         assert_eq!(
             encode(1, &FRAME[1..6], &mut output[..7]),
+            Err(EncodeError::BufferTooSmall { needed: 8 })
+        );
+        assert_eq!(
+            encode_in_place(1, 0, &mut output),
+            Err(EncodeError::EmptyPdu)
+        );
+        for length in [MAX_PDU_SIZE + 1, usize::MAX] {
+            assert_eq!(
+                encode_in_place(1, length, &mut output),
+                Err(EncodeError::PduTooLong { length })
+            );
+        }
+        assert_eq!(
+            encode_in_place(1, 5, &mut output[..7]),
             Err(EncodeError::BufferTooSmall { needed: 8 })
         );
         assert_eq!(output, [0xEE; MAX_RTU_ADU_SIZE + 1]);
