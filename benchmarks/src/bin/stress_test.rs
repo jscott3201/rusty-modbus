@@ -292,8 +292,7 @@ async fn spawn_client_task(
                         let client = &client;
                         let operation = operation.as_str();
                         pending.push(async move {
-                            let result =
-                                run_tcp_operation(client, operation, registers, index).await;
+                            let result = run_operation(client, operation, registers, index).await;
                             (start.elapsed().as_micros() as u64, result)
                         });
                         op_index += 1;
@@ -358,42 +357,22 @@ async fn spawn_client_task(
                 }
             }
             "rtu-tcp" => {
-                let (mut sink, mut stream) = make_rtu_tcp_client(addr).await;
+                let client = make_rtu_tcp_client(addr).await;
 
                 while running.load(Ordering::Relaxed) {
                     let start = Instant::now();
-                    let frame = match operation.as_str() {
-                        "read" => frame_builders::read_holding_registers_rtu(1, 0, registers),
-                        "write" => frame_builders::write_single_register_rtu(
-                            1,
-                            (op_index % 100) as u16,
-                            0x1234,
-                        ),
-                        _ => {
-                            if op_index.is_multiple_of(2) {
-                                frame_builders::read_holding_registers_rtu(1, 0, registers)
-                            } else {
-                                frame_builders::write_single_register_rtu(
-                                    1,
-                                    (op_index % 100) as u16,
-                                    0x1234,
-                                )
-                            }
+                    let result = run_operation(&client, &operation, registers, op_index).await;
+                    match result {
+                        Ok(()) => {
+                            let elapsed_us = start.elapsed().as_micros() as u64;
+                            let _ = hist.record(elapsed_us);
+                            ops += 1;
                         }
-                    };
-                    match sink.send(frame).await {
-                        Ok(()) => match stream.recv().await {
-                            Ok(_) => {
-                                let elapsed_us = start.elapsed().as_micros() as u64;
-                                let _ = hist.record(elapsed_us);
-                                ops += 1;
-                            }
-                            Err(_) => errors += 1,
-                        },
                         Err(_) => errors += 1,
                     }
                     op_index += 1;
                 }
+                client.shutdown().await;
             }
             _ => {}
         }
@@ -402,7 +381,7 @@ async fn spawn_client_task(
     })
 }
 
-async fn run_tcp_operation(
+async fn run_operation(
     client: &ModbusClient,
     operation: &str,
     registers: u16,

@@ -4,7 +4,8 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Client, LIMIT, LONG, ONE, TWO, Wire, client, exception, ms, timed, timed_out};
+use common::{LIMIT, LONG, ONE, TWO, Wire, client, exception, ms, timed, timed_out};
+use rusty_modbus_client::ModbusClient;
 use rusty_modbus_server::StoreError;
 use rusty_modbus_sim::config::{RegisterBlock, UnitConfig, WideValues};
 use rusty_modbus_sim::{
@@ -34,11 +35,11 @@ async fn start(config: SimConfig) -> ModbusSimulator {
     simulator
 }
 
-async fn first_register(client: &Client, unit: UnitId) -> u16 {
+async fn first_register(client: &ModbusClient, unit: UnitId) -> u16 {
     client.read_holding_registers(unit, 0, 1).await.unwrap()[0]
 }
 
-async fn is_silent(client: &Client, unit: UnitId) -> bool {
+async fn is_silent(client: &ModbusClient, unit: UnitId) -> bool {
     match client.read_holding_registers(unit, 0, 1).await {
         Ok(_) => false,
         result => timed_out(result),
@@ -370,7 +371,7 @@ fn with_values(faults: Vec<Fault>) -> SimConfig {
 }
 
 /// The values of [`with_values`], and the two registers that are none.
-async fn values(client: &Client) -> [Vec<u16>; 5] {
+async fn values(client: &ModbusClient) -> [Vec<u16>; 5] {
     [
         client.read_holding_registers(ONE, 10, 4).await.unwrap(),
         client.read_holding_registers(ONE, 20, 4).await.unwrap(),

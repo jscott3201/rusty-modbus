@@ -345,6 +345,14 @@ impl RtuClient {
         self.connection == Connection::Open
     }
 
+    /// Whether [`submit`](Self::submit) would take a request now, if the request itself is
+    /// good. A request that its caller gave up during sending keeps its place until the frame
+    /// has left.
+    #[must_use]
+    pub fn has_place(&self) -> bool {
+        self.is_open() && self.place.is_free()
+    }
+
     /// Takes the counts and sets them to zero.
     #[must_use]
     pub fn take_counters(&mut self) -> Counters {
@@ -642,6 +650,7 @@ impl RtuClient {
                 start: 1,
                 pdu: frame.pdu,
             }),
+            unknown: None,
         }
     }
 

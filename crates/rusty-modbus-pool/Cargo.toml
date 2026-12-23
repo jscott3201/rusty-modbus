@@ -13,10 +13,9 @@ readme = "README.md"
 
 [dependencies]
 rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.2.0" }
-rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.2.0" }
 rusty-modbus-client = { path = "../rusty-modbus-client", version = "0.2.0", optional = true }
 rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0", optional = true }
-tokio = { version = "1", features = ["sync", "time", "rt"] }
+tokio = { version = "1", features = ["io-util", "net", "sync", "time", "rt"] }
 parking_lot = "0.13"
 thiserror = "2"
 tracing = { version = "0.1.44", features = ["attributes"] }
@@ -28,6 +27,7 @@ client = ["dep:rusty-modbus-client", "dep:rusty-modbus-types"]
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
 bytes = "1"
+rusty-modbus-frame = { path = "../rusty-modbus-frame" }
 rusty-modbus-types = { path = "../rusty-modbus-types" }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry"] }
 

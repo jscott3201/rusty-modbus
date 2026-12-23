@@ -55,6 +55,8 @@ pub(super) struct Place {
     pdu: [u8; MAX_PDU_SIZE],
     pdu_len: u8,
     answer_length: Option<LengthRule>,
+    /// The bits that the last byte of the answer to a read of bits must not set.
+    unused_bits: u8,
     answer_timeout: Duration,
     expects_answer: bool,
     repeats: Repeats,
@@ -68,6 +70,8 @@ pub(super) struct Place {
     ended: Instant,
     /// How the last attempt ended, or why there was none.
     result: Result<(), Reason>,
+    /// The request may be sent again after `result`.
+    repeatable: bool,
     /// The host has not heard yet that the attempt ended.
     attempt_ended: bool,
     outcome: Outcome,
@@ -84,6 +88,7 @@ impl Place {
             pdu: [0; MAX_PDU_SIZE],
             pdu_len: 0,
             answer_length: None,
+            unused_bits: 0,
             answer_timeout: Duration::from_nanos(0),
             expects_answer: false,
             repeats: Repeats::Never,
@@ -92,6 +97,7 @@ impl Place {
             sent: None,
             ended: start,
             result: Ok(()),
+            repeatable: false,
             attempt_ended: false,
             outcome: Outcome::Nothing,
         }
@@ -123,11 +129,17 @@ impl Place {
         self.pdu_len = u8::try_from(len).unwrap_or(0);
         self.unit_id = request.unit_id;
         self.answer_length = request.answer_length;
+        self.unused_bits = if request.accept_unused_bits {
+            0
+        } else {
+            unused_bits(request.pdu)
+        };
         self.answer_timeout = request.answer_timeout.unwrap_or(answer_timeout);
         self.expects_answer = expects_answer;
         self.repeats = repeats;
         self.serial = serial;
         self.attempts = 0;
+        self.repeatable = false;
         self.ended = now;
         self.state = State::Waiting;
     }
@@ -214,6 +226,7 @@ impl Place {
     pub(super) fn end_attempt(&mut self, now: Instant, result: Result<(), Reason>) {
         self.ended = now;
         self.result = result;
+        self.repeatable = false;
         self.attempt_ended = true;
         self.state = State::Free;
         self.outcome = Outcome::AsAttempt;
@@ -227,8 +240,8 @@ impl Place {
         retries: Retries,
     ) {
         self.end_attempt(now, result);
-        let is_allowed = result.is_err_and(|reason| self.repeats.allow(reason));
-        if is_allowed && self.attempts <= retries.max {
+        self.repeatable = result.is_err_and(|reason| self.repeats.allow(reason));
+        if self.repeatable && self.attempts <= retries.max {
             self.state = State::Waiting;
             self.outcome = Outcome::Nothing;
         }
@@ -279,7 +292,7 @@ impl Place {
         match answer {
             [0x80..=0xFF, code, ..] => Err(Reason::Exception(ExceptionCode::from_raw(*code))),
             [0x01 | 0x02, .., last] => {
-                let mask = unused_bits(request.pdu);
+                let mask = self.unused_bits;
                 if last & mask == 0 {
                     Ok(())
                 } else {
@@ -311,13 +324,17 @@ impl Place {
         let result = match core::mem::replace(&mut self.outcome, Outcome::Nothing) {
             Outcome::Nothing => return None,
             Outcome::AsAttempt => self.result,
-            Outcome::Cancelled => Err(Reason::Cancelled),
+            Outcome::Cancelled => {
+                self.repeatable = false;
+                Err(Reason::Cancelled)
+            }
         };
-        let attempts = self.attempts;
-        Some(Report::Done(
-            request,
-            result.map_err(|reason| Error { reason, attempts }),
-        ))
+        let error = |reason| Error {
+            reason,
+            attempts: self.attempts,
+            repeatable: self.repeatable,
+        };
+        Some(Report::Done(request, result.map_err(error)))
     }
 }
 

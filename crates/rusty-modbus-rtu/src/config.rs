@@ -73,11 +73,9 @@ impl RtuConfig {
     /// 100 ms. [`with_quiet_time`](Self::with_quiet_time) and
     /// [`with_turnaround_time`](Self::with_turnaround_time) change them.
     ///
-    /// In `ModbusClient`, `ClientConfig::timeout` limits a whole attempt: the wait for the
-    /// line, the sending and the answer. After a fault, a request can wait for the line for
-    /// the response timeout and the quiet time together. Set `ClientConfig::timeout` above
-    /// that and one more response timeout, or a request that follows a fault can time out
-    /// before it is sent.
+    /// `ModbusClient` uses this response timeout, and not `ClientConfig::timeout`. A request
+    /// waits for the line no longer than the response timeout and the quiet time together, or
+    /// than the turnaround time if that is longer.
     ///
     /// # Errors
     ///
@@ -132,9 +130,6 @@ impl RtuConfig {
     ///
     /// Those requests are broadcasts and FC 0x08 sub-function 0x0004. The t3.5 between two
     /// frames also holds after them.
-    ///
-    /// In `ModbusClient`, `ClientConfig::timeout` has to be longer than this time and the
-    /// response timeout together.
     #[must_use]
     pub const fn with_turnaround_time(self, turnaround_time: Duration) -> Self {
         Self {

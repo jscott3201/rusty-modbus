@@ -1,13 +1,14 @@
 //! The client for Modbus/TCP, with or without TLS.
 //!
 //! Several requests can be on their way. Each has a transaction number, and an answer goes
-//! to the request with its number, in any order.
+//! to the request with its number, in any order. All requests that get no answer have number
+//! 0, and no other request has it. Those are broadcasts, and FC 0x08 with sub-function 0x0004.
 //!
 //! What a fault does to the connection:
 //!
 //! | What happened | The connection |
 //! |---|---|
-//! | An answer with a number that no request has: a late one, or a second one | Goes on |
+//! | An answer with a number that no request has: late, a second one, or to a broadcast | Goes on |
 //! | An answer that does not fit the request with its number | Goes on, or closes if strict |
 //! | No answer in time | Goes on, or closes if strict |
 //! | Sending fails, or takes too long | Closes |
@@ -20,7 +21,7 @@ use rusty_modbus_types::{MAX_TCP_ADU_SIZE, UNIT_ID_BROADCAST};
 use super::place::{Place, Report, State};
 use super::{
     Answer, AttemptEnd, CloseReason, Connection, Error, Reason, Received, Request, RequestId,
-    Retries, SubmitError, count,
+    Retries, SubmitError, UnknownAnswer, count,
 };
 use crate::mbap::{self, Found, Frame, find_frame};
 use crate::time::{Duration, Instant};
@@ -91,7 +92,7 @@ pub enum Action<'a> {
     Send(Outgoing<'a>),
     /// An attempt has ended. The request may be sent again.
     AttemptEnded {
-        /// The transaction number of the attempt.
+        /// The transaction number of the attempt. It is 0 if no answer is due.
         transaction_id: u16,
         /// How the attempt went.
         end: AttemptEnd,
@@ -117,7 +118,7 @@ pub enum Action<'a> {
 pub struct Outgoing<'a> {
     /// The request that the frame is for.
     pub request: RequestId,
-    /// The number of this attempt.
+    /// The number of this attempt. It is 0 if no answer is due.
     pub transaction_id: u16,
     /// The unit that the request is for.
     pub unit_id: u8,
@@ -140,7 +141,8 @@ impl Outgoing<'_> {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Counters {
-    /// Answers with a number that no request has. They came late, or twice.
+    /// Answers with a number that no request has. They came late, or twice, or somebody
+    /// answered a broadcast.
     pub unknown_answers: u32,
 }
 
@@ -221,6 +223,14 @@ impl<const N: usize> TcpClient<N> {
         self.connection == Connection::Open
     }
 
+    /// Whether [`submit`](Self::submit) would take a request now, if the request itself is
+    /// good. A request that its caller gave up during sending keeps its place until the frame
+    /// has left.
+    #[must_use]
+    pub fn has_place(&self) -> bool {
+        self.is_open() && self.free_place().is_some()
+    }
+
     /// Takes the counts and sets them to zero.
     #[must_use]
     pub fn take_counters(&mut self) -> Counters {
@@ -245,17 +255,9 @@ impl<const N: usize> TcpClient<N> {
             return Err(SubmitError::Closed);
         }
 
-        let mut taken = 0;
-        let mut free = None;
-        for (index, place) in (0..).zip(&mut self.places) {
-            if !place.is_free() {
-                taken += 1;
-            } else if free.is_none() {
-                free = Some((index, place));
-            }
-        }
+        let free = self.free_place();
         let (index, place) = free
-            .filter(|_| taken < self.config.limit.max(1))
+            .and_then(|free| (0..).zip(&mut self.places).nth(free))
             .ok_or(SubmitError::Full)?;
 
         self.now = self.now.max(now);
@@ -331,14 +333,18 @@ impl<const N: usize> TcpClient<N> {
         }
         match find_frame(input) {
             Ok(Found::Incomplete { .. }) => Received::nothing(0),
-            Ok(Found::Frame(frame)) => Received {
-                used: frame.header.adu_length(),
-                answer: self.take_frame(&frame).map(|request| Answer {
-                    request,
-                    start: frame.header.adu_length() - frame.pdu.len(),
-                    pdu: frame.pdu,
-                }),
-            },
+            Ok(Found::Frame(frame)) => {
+                let answered = self.take_frame(&frame);
+                Received {
+                    used: frame.header.adu_length(),
+                    answer: answered.ok().flatten().map(|request| Answer {
+                        request,
+                        start: frame.header.adu_length() - frame.pdu.len(),
+                        pdu: frame.pdu,
+                    }),
+                    unknown: answered.err(),
+                }
+            }
             Err(error) => {
                 self.close(CloseReason::Header(error));
                 Received::nothing(input.len())
@@ -437,11 +443,16 @@ impl<const N: usize> TcpClient<N> {
         let Some(index) = self.next_to_send() else {
             return Action::Idle;
         };
-        let transaction_id = self.next_transaction_id();
+        let next_id = self.next_transaction_id();
         let Some((id, place)) = (0..).zip(&mut self.places).nth(index) else {
             return Action::Idle;
         };
-        self.last_transaction_id = transaction_id;
+        let transaction_id = if place.expects_answer() {
+            self.last_transaction_id = next_id;
+            next_id
+        } else {
+            0
+        };
         self.sending = Some(Sending {
             deadline: self.now.saturating_add(self.config.send_timeout),
             place: index,
@@ -456,8 +467,16 @@ impl<const N: usize> TcpClient<N> {
         })
     }
 
-    /// Gives a frame to its request. Returns the request if this is its answer.
-    fn take_frame(&mut self, frame: &Frame<'_>) -> Option<RequestId> {
+    /// The first free place, if the limit allows another request.
+    fn free_place(&self) -> Option<usize> {
+        let taken = self.places.iter().filter(|place| !place.is_free()).count();
+        let free = self.places.iter().position(Place::is_free);
+        free.filter(|_| taken < self.config.limit.max(1))
+    }
+
+    /// Gives a frame to its request. Returns the request if this is its answer, and an error
+    /// if there is no request with its number.
+    fn take_frame(&mut self, frame: &Frame<'_>) -> Result<Option<RequestId>, UnknownAnswer> {
         let transaction_id = frame.header.transaction_id.get();
         // An answer can come before the host reports the end of sending.
         let Some((id, place)) = (0..)
@@ -468,7 +487,10 @@ impl<const N: usize> TcpClient<N> {
             .find(|(_, place)| place.transaction_id == transaction_id)
         else {
             count(&mut self.counters.unknown_answers);
-            return None;
+            return Err(UnknownAnswer {
+                transaction_id,
+                unit_id: frame.header.unit_id,
+            });
         };
 
         let (expected, actual) = (place.unit_id(), frame.header.unit_id);
@@ -488,7 +510,7 @@ impl<const N: usize> TcpClient<N> {
         if does_not_fit && self.config.strict {
             self.close(CloseReason::WrongAnswer);
         }
-        result.is_ok().then_some(request)
+        Ok(result.is_ok().then_some(request))
     }
 
     /// The request whose turn it is now, if it came in time. The oldest is first.
@@ -505,7 +527,8 @@ impl<const N: usize> TcpClient<N> {
         waiting.min().map(|(_, _, index)| index)
     }
 
-    /// The number after the last one that is not in use. 0 is never used.
+    /// The number after the last one that is not in use. It is never 0, which is for requests
+    /// that get no answer.
     fn next_transaction_id(&self) -> u16 {
         let mut id = self.last_transaction_id;
         loop {

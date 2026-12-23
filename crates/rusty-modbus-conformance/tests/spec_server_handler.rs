@@ -13,9 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rusty_modbus_client::{
-    ClientConfig, ModbusClient, SessionRetirementReason, SessionReuseVerdict,
-};
+use rusty_modbus_client::{ClientConfig, ModbusClient, SessionReuseVerdict};
 use rusty_modbus_server::config::ServerConfig;
 use rusty_modbus_server::store::memory::{InMemoryStore, StoreConfig};
 use rusty_modbus_server::{
@@ -367,10 +365,10 @@ async fn a_client_write_to_unit_0_is_run_and_answered() {
     assert_eq!(read.unwrap(), [0x1234]);
     assert_eq!(store.holding_register(5), Ok(0x1234));
 
-    // The client did not expect the answer to the write, so a pool does not take this
-    // connection back.
+    // The client knows what the answer to the write is, so a pool takes this connection back.
+    client.shutdown().await;
     assert_eq!(
         client.session_reuse_verdict(),
-        SessionReuseVerdict::Retire(SessionRetirementReason::UnknownOrDuplicateResponse)
+        SessionReuseVerdict::ReuseEligible
     );
 }

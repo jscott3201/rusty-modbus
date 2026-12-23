@@ -751,6 +751,121 @@ fn an_unknown_number_is_dropped_and_counted_and_changes_nothing() {
     }
 }
 
+#[test]
+fn the_host_learns_the_number_and_the_unit_of_an_unknown_answer() {
+    let mut host = Host::<2>::new(config());
+    let (_, transaction_id) = host.send(ms(0), READ);
+    let broadcast = host.0.submit(ms(0), &Request::new(0, WRITE)).unwrap();
+    let broadcast = host.take_send(broadcast);
+    host.0.on_sent(ms(0));
+    host.events();
+
+    for (number, unit_id) in [(broadcast, 0), (77, 3)] {
+        let input = adu(number, unit_id, WRITE);
+        let unknown = host.0.on_bytes(ms(1), &input).unknown.unwrap();
+        assert_eq!((unknown.transaction_id, unknown.unit_id), (number, unit_id));
+    }
+    // The answer to a request, right or wrong, is not unknown.
+    let answer = adu(transaction_id, 1, &value(1));
+    assert_eq!(host.0.on_bytes(ms(1), &answer).unknown, None);
+    host.events();
+    let (_, transaction_id) = host.send(ms(2), READ);
+    let wrong = adu(transaction_id, 9, &value(1));
+    assert_eq!(host.0.on_bytes(ms(2), &wrong).unknown, None);
+    assert_eq!(host.0.on_bytes(ms(2), &answer[..9]).unknown, None);
+}
+
+#[test]
+fn a_client_has_a_place_when_it_would_take_a_request() {
+    let mut host = Host::<2>::new(with(config(), |config| {
+        config.limit = 1;
+    }));
+    assert!(host.0.has_place());
+    let given_up = host.submit(ms(0), READ);
+    assert!(!host.0.has_place());
+    let transaction_id = host.take_send(given_up);
+    host.0.cancel(ms(1), given_up);
+    host.events();
+    // Its frame is still being sent.
+    assert!(!host.0.has_place());
+    host.0.on_sent(ms(2));
+    assert!(host.0.has_place());
+    host.receive(ms(3), transaction_id, 1, &value(1));
+
+    let (_, transaction_id) = host.send(ms(4), READ);
+    host.receive(ms(5), transaction_id, 1, &value(1));
+    // The host does not have the result yet.
+    assert!(!host.0.has_place());
+    host.events();
+    assert!(host.0.has_place());
+    host.0.on_closed(ms(6));
+    assert!(!host.0.has_place());
+}
+
+/// Whether the error says that the request may be sent again.
+fn repeatable(host: &mut Host<1>) -> bool {
+    loop {
+        match host.0.poll_action() {
+            Action::Done { result, .. } => return result.unwrap_err().repeatable,
+            Action::Idle => panic!("the request is not done"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn an_error_says_whether_the_request_may_be_sent_again() {
+    // Without a retry left, as here, it is not sent again.
+    for (pdu, answer, expected) in [
+        (READ, None, true),
+        (WRITE, None, false),
+        (READ, Some(BUSY), true),
+        (WRITE, Some(&[0x86, 6][..]), true),
+        (READ, Some(&[0x83, 2]), false),
+        (READ, Some(&[0x04, 2, 0, 1]), false),
+    ] {
+        let mut host = Host::<1>::new(config());
+        let (_, transaction_id) = host.send(ms(0), pdu);
+        match answer {
+            Some(answer) => _ = host.receive(ms(1), transaction_id, 1, answer),
+            None => host.wait_until(ms(1_000)),
+        }
+        assert_eq!(repeatable(&mut host), expected, "{pdu:X?} {answer:X?}");
+    }
+
+    let with_retry = || {
+        let mut host = Host::<1>::new(with(config(), |config| {
+            config.retries = retries(1, 50);
+        }));
+        let (request, transaction_id) = host.send(ms(0), READ);
+        host.receive(ms(1), transaction_id, 1, BUSY);
+        host.events();
+        (host, request)
+    };
+    // The connection ends during the delay. The error is that of the attempt.
+    let (mut host, _) = with_retry();
+    host.0.on_closed(ms(2));
+    assert!(repeatable(&mut host));
+    // The caller gives up then, or the repeat fails for another reason.
+    let (mut host, request) = with_retry();
+    host.0.cancel(ms(2), request);
+    assert!(!repeatable(&mut host));
+    let (mut host, request) = with_retry();
+    host.wait_until(ms(51));
+    host.take_send(request);
+    host.0.on_closed(ms(52));
+    assert!(!repeatable(&mut host));
+
+    // The next request in the place starts anew.
+    let mut host = Host::<1>::new(config());
+    host.send(ms(0), READ);
+    host.wait_until(ms(1_000));
+    assert!(repeatable(&mut host));
+    host.submit(ms(1_000), READ);
+    host.0.on_closed(ms(1_001));
+    assert!(!repeatable(&mut host));
+}
+
 /// What one fault does while one request waits for its answer, one is being sent, and one
 /// waits for its turn.
 #[test]
@@ -1158,6 +1273,26 @@ fn numbers_in_use_are_skipped_over_a_full_cycle() {
         let answered = host.receive(ms(0), transaction_id, 1, &value(1));
         assert_eq!(answered, Some(request));
     }
+}
+
+#[test]
+fn only_requests_that_get_no_answer_have_number_0() {
+    const LISTEN_ONLY: &[u8] = &[0x08, 0, 4, 0, 0];
+    let mut host = Host::<3>::new(config());
+    let (first, _) = host.send(ms(0), READ);
+    for (unit_id, pdu) in [(0, WRITE), (0, WRITE), (1, LISTEN_ONLY)] {
+        let request = host.0.submit(ms(0), &Request::new(unit_id, pdu)).unwrap();
+        assert_eq!(host.take_send(request), 0);
+        host.0.on_sent(ms(0));
+        host.assert_done(&[(request, Ok(()))]);
+        // Whoever waits, this is not for them.
+        assert_eq!(host.receive(ms(0), 0, unit_id, pdu), None);
+    }
+    assert_eq!(host.receive(ms(1), 1, 1, &value(1)), Some(first));
+    host.assert_done(&[(first, Ok(()))]);
+    // The numbers of the others go on where they were.
+    let (_, number) = host.send(ms(1), READ);
+    assert_eq!(number, 2);
 }
 
 // Requests.

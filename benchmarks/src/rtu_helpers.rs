@@ -4,11 +4,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use futures_util::{SinkExt, StreamExt};
+use rusty_modbus_client::{ClientConfig, ModbusClient};
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
-use rusty_modbus_rtu::{RtuOverTcpTransport, RtuTcpRecvStream, RtuTcpSink};
 use rusty_modbus_server::{AsyncStore, Destination};
-use rusty_modbus_tcp::TcpConfig;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_util::codec::Framed;
@@ -55,9 +54,9 @@ pub async fn make_rtu_tcp_server<S: AsyncStore + 'static>(
     (handle, addr)
 }
 
-/// Connect an RTU-over-TCP client, returning raw split halves.
-pub async fn make_rtu_tcp_client(addr: SocketAddr) -> (RtuTcpSink, RtuTcpRecvStream) {
-    RtuOverTcpTransport::connect(addr, TcpConfig::default())
+/// Connect an RTU-over-TCP client.
+pub async fn make_rtu_tcp_client(addr: SocketAddr) -> ModbusClient {
+    ModbusClient::connect_rtu_over_tcp(addr, ClientConfig::default())
         .await
         .unwrap()
 }

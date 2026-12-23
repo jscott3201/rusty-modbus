@@ -1,7 +1,7 @@
 //! Transport split traits for concurrent pipelining.
 //!
-//! Transports expose independent read/write halves so the client can send
-//! requests while concurrently reading responses. Uses native async fn in
+//! Transports expose independent read/write halves, so that one side can send while the
+//! other one receives. Uses native async fn in
 //! traits (RPITIT, Rust 1.85+) — no `async_trait` crate.
 
 use std::future::Future;
@@ -15,8 +15,7 @@ pub trait TransportSink: Send {
     /// Send a complete frame to the remote peer.
     ///
     /// An error or cancellation may occur after part or all of the frame was
-    /// written. Callers must not infer zero transmitted bytes from the result. The one
-    /// exception is [`TransportError::LineBusy`], which means that nothing was sent.
+    /// written. Callers must not infer zero transmitted bytes from the result.
     fn send(&mut self, frame: Frame) -> impl Future<Output = Result<(), TransportError>> + Send;
 
     /// Tell the peer that nothing more comes. The other direction stays open.
@@ -42,9 +41,7 @@ pub trait TransportStream: Send {
     /// Receive the next complete frame from the remote peer.
     ///
     /// Returns `Err(TransportError::Disconnected)` when the connection is closed.
-    /// After [`TransportError::Timeout`] and [`TransportError::FrameDropped`] the
-    /// transport still works. After [`TransportError::NoAnswer`] it may, and the next call
-    /// tells. Any other error ends it.
+    /// After [`TransportError::Timeout`] the transport still works. Any other error ends it.
     fn recv(&mut self) -> impl Future<Output = Result<Frame, TransportError>> + Send;
 }
 

@@ -1,6 +1,6 @@
 # rusty-modbus-client
 
-Pipelined async Modbus client
+Asynchronous Modbus client for Modbus/TCP, TLS, serial lines and RTU over TCP
 
 Client evidence is transport-specific: [TCP client](../../docs/conformance/ledger.md#profile-tcp-client),
 [physical RTU client](../../docs/conformance/ledger.md#profile-physical-rtu-client),
@@ -11,82 +11,177 @@ Each profile lists its evidence level and compatibility deviations.
 - 📖 [API documentation](https://docs.rs/rusty-modbus-client)
 - 📦 [Workspace & examples](https://github.com/jscott3201/rusty-modbus)
 
-## Retry and deadline behavior
+```rust,no_run
+use rusty_modbus_client::{ClientConfig, ModbusClient};
+use rusty_modbus_types::UnitId;
 
-`ClientConfig::timeout` bounds each request attempt after semaphore admission.
-Waiting for admission is not timed; the bounded logical-request envelope starts
-when a permit is acquired. The client retries response timeouts and transport
-timeouts only for replay-safe reads. Typed writes are not replayed after an
-ambiguous timeout or transport failure; either error may occur after the server
-applied the write. A configured Server Device Busy (`0x06`) response remains
-retryable for reads and writes.
+# async fn example() -> Result<(), Box<dyn std::error::Error>> {
+let client = ModbusClient::connect("127.0.0.1:502".parse()?, ClientConfig::default()).await?;
+let values = client.read_holding_registers(UnitId(1), 0, 10).await?;
+client.shutdown().await;
+# Ok(())
+# }
+```
 
-Acknowledge (`0x05`) is terminal. It is returned as
-`ClientError::Exception(ExceptionResponse)` to show that the server accepted the
-request and is still processing it. The application owns any completion check;
-the client does not report Acknowledge as success or replay the request.
+`ModbusClient` is one type for every kind of connection, so clients of all kinds fit into one
+`Vec`:
+
+| Connection | Constructor |
+|---|---|
+| Modbus/TCP | `connect` |
+| Modbus/TCP over TLS, or over another stream | `from_stream` |
+| Serial port | `from_serial_port` |
+| RTU over TCP | `connect_rtu_over_tcp` |
+| RTU over another stream | `from_rtu_stream` |
+
+It is a handle: a clone uses the same connection. What is sent and when, which answer belongs
+to which request, and what is sent again is decided by the client in
+[`rusty-modbus-core`](../rusty-modbus-core/README.md). The rules are in
+[ADR 0014](../../docs/adr/0014-client-core.md).
+
+## Settings
+
+`ClientConfig` has the settings of a client, and `RequestOptions` those of single requests.
+`with` returns a handle to the same connection whose requests have these options:
+
+```rust,no_run
+# use std::time::Duration;
+# use rusty_modbus_client::{ClientError, ModbusClient, RequestOptions};
+# use rusty_modbus_types::UnitId;
+# async fn example(client: ModbusClient) -> Result<(), ClientError> {
+// This device needs up to 20 s for its answer.
+let slow = client.with(RequestOptions::new().timeout(Duration::from_secs(20)));
+let values = slow.read_holding_registers(UnitId(7), 0, 10).await?;
+# Ok(())
+# }
+```
+
+`request` sends a PDU of your own, for custom functions and for programs that pass requests
+on. On RTU, a custom function needs `RequestOptions::answer_length`.
+
+## Time limits
+
+| Limit | Setting | What happens after it |
+|---|---|---|
+| For one of the `max_in_flight` places | None | The request waits, in the order of the calls |
+| For its turn to be sent | `ClientConfig::turn_timeout` | `ClientError::NotSent`; nothing was sent |
+| For sending | `ClientConfig::send_timeout` | `ClientError::Timeout`; on TCP the connection closes |
+| For the answer, from the end of sending | `ClientConfig::timeout`, `RequestOptions::timeout` | `ClientError::Timeout`, or the request is sent again |
+
+Without a value of their own, the second and the third are `ClientConfig::timeout`. On RTU, a
+request waits for its turn for the time of one answer and the quiet time together. On a serial
+port, the answer has `RtuConfig::response_timeout`, and sending has the time of the longest
+frame on top.
+
+## What is sent again
+
+`ClientConfig::retry` allows three retries, 100 ms apart, unless you change it. `max_retries: 0`
+turns them off.
+
+- A read is sent again if no answer comes in time, and on serial after a wrong CRC or a frame
+  without a length.
+- A read or a write is sent again after exception 0x06, with which the device says that it is
+  busy and has not done it.
+- Nothing else is sent again. Exception 0x05 (Acknowledge) means that the device has accepted
+  the request and is still at work, so you get it as an error, and check later.
+
+`RequestOptions::repeat` changes this: `Repeat::Never` for a read that has an effect, such as
+one that empties a queue, and `Repeat::AsRead` for a custom function that has none.
+
+## Errors
+
+`ClientError::sending_began` tells after every failure whether sending had begun. If it returns
+`false`, nothing was sent. If it returns `true`, the result of a write is unknown. It may have been
+carried out, and it can still arrive after the connection has closed, because the operating system
+goes on sending what it has taken over. So check before you repeat it, and do not take one look at
+the device as proof that the write will not come.
+
+`RetriesExhausted` has the number of attempts and the last error. It comes only if retries are
+on and the error is one after which the request may be sent again. All other errors are plain.
+`BadAnswer` has what was expected and what came.
+
+## Faults on Modbus/TCP
+
+| What happened | The request | The connection |
+|---|---|---|
+| No answer in time | Fails, or is sent again | Goes on |
+| An answer that does not fit its request | Fails | Goes on |
+| An answer with an unknown number, such as a late one | Not affected | Goes on |
+| Sending fails or takes too long | Fails | Closes |
+| A header that cannot be right | All fail | Closes |
+
+With `ClientConfig::strict`, it also closes in the first two cases.
+
+After a close, `is_connected` returns `false`, new requests fail with
+`ClientError::NotConnected`, and you make a new client.
+
+If the caller drops a request, the client forgets it. A frame that is being sent still goes
+out to its end, because the peer would take what follows for the rest of it.
+
+## Unit 0
+
+Unit 0 is a broadcast: the request is done once it is sent, and only writes and FC 0x08 can go
+there. A server on Modbus/TCP may take unit 0 for itself and answer. The client drops that
+answer, and a pool can still use the connection again. All requests that get no answer have
+transaction number 0, so a late answer to one of them does not match a request of the next
+client on the connection.
+
+With `ClientConfig::unit_zero` set to `UnitZero::Device`, unit 0 is the device at the other end
+of a Modbus/TCP connection. Then the client waits for its answer.
 
 ## RTU
 
-`ModbusClient::from_rtu_transport` sends one request at a time, because an RTU frame has
-no transaction number.
+RTU has no request number, so one request is on its way at a time. An answer from another unit
+is passed over. The end of an answer comes from its function code, its counts and the request,
+so it can arrive in any number of pieces.
 
-On a serial port, a fault fails only the request that waits for an answer, and the client
-stays connected:
+| | Serial | RTU over TCP |
+|---|---|---|
+| No answer in time | The request fails or is sent again, then wait for quiet | The request fails, and the connection closes |
+| Wrong CRC, or no valid length | The same | The same |
+| An answer that does not fit | The request fails, then wait for quiet | The same |
+| Sending fails or takes too long | The request fails, then wait for quiet | The same |
+| Bytes with no request on its way | Dropped, then wait for quiet | The connection closes |
+| The caller gives up after sending has begun | The next request waits until that one is over | The next request closes the connection, unless the whole answer has come |
+| Before any other request | t3.5 of silence since the last byte sent or received | No wait |
+| After a broadcast | The turnaround time, from the end of sending | No wait |
+| Units | 0 to 247 | 0 to 255 |
 
-- No answer in time gives `ClientError::Timeout`.
-- A bad frame, or an answer that does not fit the request, gives `ClientError::Transport`
-  with `TransportError::FrameDropped`. The client does not retry the request.
+**Wait for quiet** means that no request goes out until the line has been silent for the quiet
+time. The silence counts from the last byte, or from the end of the failed request's time if
+that is later, because the real answer can still come until then. What arrives is dropped.
+`RtuConfig` has these times, see the [`rusty-modbus-rtu` README](../rusty-modbus-rtu/README.md).
 
-The next request then waits until the line is quiet. If that takes too long, it fails with
-`TransportError::LineBusy`, and nothing was sent. The client does not retry it.
+A request whose answer has no known length is not sent, and fails with `ClientError::Refused`.
+These are custom, reserved and unknown functions, FC 0x2B types other than 0x0E, and FC 0x08
+sub-functions other than 0x0000 to 0x0004, 0x000A to 0x0012 and 0x0014.
 
-Over RTU-over-TCP each of these faults ends the client, and later calls return
-`ClientError::NotConnected`. If no answer comes in time and retries are on, no retry can go
-out. A read then returns `ClientError::RetriesExhausted` with the timeout in it.
+Three limits remain:
 
-A request also ends the client if the caller gave up the one before it, unless the whole
-answer to that one has come. This request returns `ClientError::Transport` with
-`TransportError::Disconnected`, and only later ones return `NotConnected`.
+- An answer that comes after the quiet time can still be taken for the answer to the next
+  request.
+- After a fault, a new client does not know that an old answer can still come. Wait at least as
+  long as your slowest device takes to answer before you make one, on RTU over TCP and when you
+  open a serial port again.
+- Some adapters return the bytes that the client sends. The answer to many writes is a copy of
+  the request, so such a write looks answered even if no device is there.
 
-A request that ends by `ClientConfig::timeout` counts as given up, and `is_connected()` can
-stay true after it. Over RTU-over-TCP, set `TcpConfig::read_timeout` below that timeout.
+## The end of a client
 
-`ClientConfig::timeout` limits a whole attempt, with the wait for the line. Set it above two
-response timeouts and the quiet time of the line.
+`shutdown().await` takes no new requests and lets those on their way finish, with their
+retries. A caller that still waits for a place gets `ClientError::ShuttingDown`, and so do those
+that are not done after `ClientConfig::shutdown_timeout`. When it returns, the task of the client
+has ended and the connection is closed. If you drop the future, the shutdown goes on and still
+closes the connection.
 
-The [`rusty-modbus-rtu` README](../rusty-modbus-rtu/README.md) has the rules for the
-answers.
+`abort()` ends every request at once and closes the connection, also in the middle of a frame.
+It does not wait, and needs no Tokio runtime. Dropping the last handle does the same.
 
-## Client lifecycle
+Device Identification asks for one page at a time, so a shutdown can come between two of them.
 
-`shutdown().await` seals admission before draining. Operations admitted before
-the seal keep the reader and deadline scheduler available and retain their retry
-policy. A caller already waiting for admission receives
-`ClientError::ShuttingDown`; a new call after the seal receives
-`ClientError::NotConnected`. When `ClientConfig::shutdown_timeout` expires, the
-client cancels remaining operations with `ShuttingDown`, stops the reader and
-deadline scheduler, and joins both tasks before returning. Concurrent shutdown
-callers wait for the same coordinator, so dropping one shutdown future does not
-cancel shutdown.
-
-`abort()` seals admission and requests cancellation immediately. It is
-synchronous, idempotent, and can be called without a running Tokio runtime. It
-does not wait for task termination; call `shutdown().await` later when a join is
-required. Dropping the final client owner uses this immediate path. If a client
-is stored in an `Arc`, dropping a non-final handle leaves the shared client
-running.
-
-Shutdown completes the client-owned logical lifecycle; it does not guarantee a
-transport flush or physical close. The client does not call `TransportSink::close`,
-and retains the generic sink until the client itself is dropped. Cancellation
-can race a transport send after some or all request bytes were accepted, so
-mutating requests retain the same ambiguous-write warning as transport errors
-and timeouts.
-
-Device Identification pagination admits each page separately. A shutdown seal
-between pages rejects the next page instead of treating the full page chain as
-one admitted operation.
+`shutdown_and_take` returns the stream if it can be used again, and `session_reuse_verdict` says
+why not. Call it in place of `shutdown`, because a client that has ended has no connection any
+more.
 
 ## License
 

@@ -9,6 +9,7 @@ use rustls::pki_types::ServerName;
 use rusty_modbus_frame::error::FrameError;
 use rusty_modbus_frame::frame::Frame;
 use rusty_modbus_frame::mbap::MbapCodec;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
@@ -30,11 +31,31 @@ impl TlsTransport {
     /// # Errors
     ///
     /// Returns [`TlsError`] on handshake failure, certificate issues, or I/O errors.
-    #[tracing::instrument(level = "debug", skip(config), fields(addr = %addr, server_name = ?config.server_name))]
     pub async fn connect(
         addr: SocketAddr,
         config: &TlsClientConfig,
     ) -> Result<(TlsSink, TlsRecvStream), TlsError> {
+        let stream = Self::connect_stream(addr, config).await?;
+        let (sink, stream) = Framed::new(stream, MbapCodec).split();
+        Ok((
+            TlsSink::new(sink, config.write_timeout),
+            TlsRecvStream::new(stream, config.read_timeout),
+        ))
+    }
+
+    /// Like [`connect`](Self::connect), but puts no frames on the connection. The client of
+    /// `rusty-modbus-client` takes the result as it is.
+    ///
+    /// The read and write timeouts of `config` are not used.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TlsError`] on handshake failure, certificate issues, or I/O errors.
+    #[tracing::instrument(level = "debug", skip(config), fields(addr = %addr, server_name = ?config.server_name))]
+    pub async fn connect_stream(
+        addr: SocketAddr,
+        config: &TlsClientConfig,
+    ) -> Result<impl AsyncRead + AsyncWrite + Send + Unpin + use<>, TlsError> {
         debug!("building TLS client configuration");
         let rustls_config = tls_config::build_client_config(config)?;
         let connector = TlsConnector::from(Arc::new(rustls_config));
@@ -60,14 +81,7 @@ impl TlsTransport {
             .await
             .map_err(|e| TlsError::Handshake(e.to_string()))?;
         debug!("TLS client handshake complete");
-
-        let framed = Framed::new(tls_stream, MbapCodec);
-        let (sink, stream) = framed.split();
-
-        Ok((
-            TlsSink::new(sink, config.write_timeout),
-            TlsRecvStream::new(stream, config.read_timeout),
-        ))
+        Ok(tls_stream)
     }
 }
 

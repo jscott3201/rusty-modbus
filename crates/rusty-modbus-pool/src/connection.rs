@@ -4,19 +4,18 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
-use rusty_modbus_tcp::{TcpRecvStream, TcpSink};
+use rusty_modbus_tcp::{TcpRecvStream, TcpSink, TcpTransport};
 
 #[cfg(feature = "client")]
 use rusty_modbus_client::{ClientConfig, ModbusClient};
-#[cfg(feature = "client")]
-use rusty_modbus_tcp::transport::TransportSink;
 
 use crate::pool::{PoolEntry, PoolInner};
 
 #[cfg(feature = "client")]
-use crate::client_handoff::PooledClientSession;
+use crate::client_handoff::{ActiveCharge, LeasedStream, PooledClientSession};
 #[cfg(feature = "client")]
 use crate::error::ReusableClientHandoffError;
 
@@ -53,8 +52,8 @@ impl LeaseInvalidationReason {
     /// `None` means that no recommendation can be made from that error variant;
     /// it does not prove that the lease is healthy, synchronized, or safe to
     /// reuse. Access and authorization denials describe policy rather than raw
-    /// lease synchronization, and a busy line means that nothing was sent. A TLS
-    /// handshake failure is not produced by an established pool-owned raw TCP lease.
+    /// lease synchronization. A TLS handshake failure is not produced by an
+    /// established pool-owned raw TCP lease.
     ///
     /// Frame errors are deliberately treated conservatively because
     /// [`rusty_modbus_tcp::TransportError`] erases their direction. A local
@@ -67,17 +66,33 @@ impl LeaseInvalidationReason {
     #[must_use]
     pub fn suggested_for_transport_error(error: &rusty_modbus_tcp::TransportError) -> Option<Self> {
         match error {
-            rusty_modbus_tcp::TransportError::Timeout
-            | rusty_modbus_tcp::TransportError::NoAnswer { .. } => Some(Self::Timeout),
-            rusty_modbus_tcp::TransportError::Frame(_)
-            | rusty_modbus_tcp::TransportError::FrameDropped { .. } => Some(Self::Protocol),
+            rusty_modbus_tcp::TransportError::Timeout => Some(Self::Timeout),
+            rusty_modbus_tcp::TransportError::Frame(_) => Some(Self::Protocol),
             rusty_modbus_tcp::TransportError::AccessDenied
-            | rusty_modbus_tcp::TransportError::LineBusy
             | rusty_modbus_tcp::TransportError::TlsHandshake(_)
             | rusty_modbus_tcp::TransportError::AuthorizationDenied { .. } => None,
             // `Io`, `Disconnected`, and variants that are newer than this code.
             _ => Some(Self::Transport),
         }
+    }
+}
+
+/// The connection of a lease.
+struct Lease {
+    addr: SocketAddr,
+    is_priority: bool,
+    /// `None` once the caller has asked for one of the halves.
+    stream: Option<TcpStream>,
+    halves: Option<(TcpSink, TcpRecvStream)>,
+}
+
+impl Lease {
+    #[cfg(feature = "client")]
+    fn into_stream(self) -> Option<TcpStream> {
+        self.stream.or_else(|| {
+            let (sink, stream) = self.halves?;
+            TcpTransport::unsplit(sink, stream)
+        })
     }
 }
 
@@ -91,7 +106,7 @@ impl LeaseInvalidationReason {
 /// [`sink`](Self::sink) or [`stream`](Self::stream) permanently disqualifies that
 /// lease from reusable handoff. [`addr`](Self::addr) does not.
 pub struct PooledConnection {
-    entry: Option<PoolEntry>,
+    lease: Option<Lease>,
     pool: Arc<Mutex<PoolInner>>,
     capacity_changed: Arc<Notify>,
     invalidation_reason: Option<LeaseInvalidationReason>,
@@ -105,7 +120,12 @@ impl PooledConnection {
         capacity_changed: Arc<Notify>,
     ) -> Self {
         Self {
-            entry: Some(entry),
+            lease: Some(Lease {
+                addr: entry.addr,
+                is_priority: entry.is_priority,
+                stream: Some(entry.stream),
+                halves: None,
+            }),
             pool,
             capacity_changed,
             invalidation_reason: None,
@@ -115,53 +135,47 @@ impl PooledConnection {
 
     /// Hand this raw TCP lease to a high-level client that always retires it.
     ///
-    /// This opt-in safety fence transfers both TCP halves and the active pool
-    /// capacity charge to the returned [`ModbusClient`]. The charge is released
-    /// exactly once, after both client-owned transport halves are gone. The TCP
-    /// connection is never inserted into the idle pool, including after a
-    /// healthy session or a concurrent pool shutdown, and capacity waiters are
-    /// notified after retirement.
+    /// The returned [`ModbusClient`] owns the TCP connection and its charge
+    /// against the capacity of the pool. The charge is released exactly once,
+    /// when the client has dropped the connection, and that wakes the callers
+    /// that wait for capacity. The connection never goes back to idle, also not
+    /// after a healthy session.
     ///
-    /// Always retiring prevents a timed-out, cancelled, or delayed response from
-    /// this client session from crossing a pool borrower boundary. It does not
-    /// probe liveness, prove protocol synchronization, make a healthy client
-    /// session reusable, or close the tracked F-017/F-018 recovery gaps.
+    /// So a late response of this session can never reach another borrower. This
+    /// does not check that the peer is there.
     ///
-    /// This method remains available after direct raw-half access because its
-    /// transport can never return to idle. Prior raw access does not establish
-    /// that starting a new operation is semantically safe.
+    /// It also works after direct access to a raw half. If a half then holds bytes
+    /// that were received but not used, or a frame that was sent only in part, the
+    /// connection is out of step. It is closed here, and the client that is
+    /// returned is not connected.
     ///
     /// # Panics
     ///
-    /// Panics if this lease was already invalidated, or if called without an
-    /// active Tokio runtime in which to start the client-owned tasks. Unwinding
-    /// either case still retires any transport and releases its active charge.
+    /// Panics if this lease was already invalidated, or if there is no Tokio
+    /// runtime for the task of the client. The connection is retired in both cases.
     #[cfg(feature = "client")]
-    pub fn into_retiring_client(
-        mut self,
-        config: ClientConfig,
-    ) -> ModbusClient<impl TransportSink + 'static> {
-        let entry = self
-            .entry
+    #[must_use]
+    pub fn into_retiring_client(mut self, config: ClientConfig) -> ModbusClient {
+        let lease = self
+            .lease
             .take()
             .expect("connection already returned or invalidated");
-        crate::client_handoff::into_client(
-            entry,
-            Arc::clone(&self.pool),
-            Arc::clone(&self.capacity_changed),
-            config,
-        )
+        match self.leased_stream(lease) {
+            Some(stream) => ModbusClient::from_stream(stream, config),
+            None => ModbusClient::from_stream(tokio::io::empty(), config),
+        }
     }
 
     /// Hand this raw TCP lease to an opt-in verdict-gated client session.
     ///
-    /// The returned wrapper owns both TCP halves and the active pool capacity
-    /// charge. Borrow its high-level client through [`PooledClientSession::client`]
-    /// and consume it with [`PooledClientSession::shutdown_and_return`]. Only a
-    /// completed graceful shutdown whose final local verdict is exactly
+    /// The returned wrapper owns the TCP connection and its charge against the
+    /// capacity of the pool. Borrow its high-level client through
+    /// [`PooledClientSession::client`] and consume it with
+    /// [`PooledClientSession::shutdown_and_return`]. Only a completed graceful
+    /// shutdown whose final local verdict is exactly
     /// [`rusty_modbus_client::SessionReuseVerdict::ReuseEligible`] can return the
-    /// connection to idle. Drop, abort, cancellation, ambiguity, recovery failure,
-    /// and pool shutdown all retire it instead.
+    /// connection to idle. Drop, abort, cancellation, ambiguity, and pool shutdown
+    /// all retire it instead.
     ///
     /// This local synchronization-safety contract assumes a conforming peer does
     /// not invent future duplicate traffic after all valid requests complete. It
@@ -169,7 +183,7 @@ impl PooledConnection {
     /// does not close the tracked F-017/F-018 recovery gaps.
     ///
     /// Calling [`Self::sink`] or [`Self::stream`] before this method permanently
-    /// disqualifies the lease. On rejection the transport retires and its active
+    /// disqualifies the lease. On rejection the connection retires and its active
     /// capacity charge is released exactly once. Calling [`Self::addr`] does not
     /// disqualify the handoff.
     ///
@@ -181,28 +195,36 @@ impl PooledConnection {
     ///
     /// # Panics
     ///
-    /// Panics if called without an active Tokio runtime in which to start the
-    /// client-owned tasks. Unwinding still retires the transport and releases its
-    /// active charge.
+    /// Panics if there is no Tokio runtime for the task of the client. The
+    /// connection is retired in that case.
     #[cfg(feature = "client")]
     pub fn into_reusable_client(
         mut self,
         config: ClientConfig,
     ) -> Result<PooledClientSession, ReusableClientHandoffError> {
         if self.raw_accessed {
-            let _ = self.retire_entry();
+            let _ = self.retire_lease();
             return Err(ReusableClientHandoffError::RawTransportAccessed);
         }
 
-        let Some(entry) = self.entry.take() else {
-            return Err(ReusableClientHandoffError::LeaseUnavailable);
-        };
-        Ok(crate::client_handoff::into_reusable_session(
-            entry,
+        let lease = self.lease.take();
+        lease
+            .and_then(|lease| self.leased_stream(lease))
+            .map(|stream| PooledClientSession::new(stream, config))
+            .ok_or(ReusableClientHandoffError::LeaseUnavailable)
+    }
+
+    /// Moves the charge of this lease to its connection.
+    #[cfg(feature = "client")]
+    fn leased_stream(&self, lease: Lease) -> Option<LeasedStream> {
+        let charge = ActiveCharge::new(
             Arc::clone(&self.pool),
             Arc::clone(&self.capacity_changed),
-            config,
-        ))
+            lease.addr,
+            lease.is_priority,
+        );
+        // Without a connection, the charge is released here.
+        Some(LeasedStream::new(lease.into_stream()?, charge))
     }
 
     /// Immediately retire this connection and record a caller classification.
@@ -226,11 +248,11 @@ impl PooledConnection {
             return;
         }
 
-        if self.entry.is_none() {
+        if self.lease.is_none() {
             return;
         }
         self.invalidation_reason = Some(reason);
-        let _ = self.retire_entry();
+        let _ = self.retire_lease();
     }
 
     /// The caller's first invalidation reason, or `None` if none was recorded.
@@ -247,12 +269,7 @@ impl PooledConnection {
     ///
     /// Panics if the connection has already been returned to the pool or invalidated.
     pub fn sink(&mut self) -> &mut TcpSink {
-        self.raw_accessed = true;
-        &mut self
-            .entry
-            .as_mut()
-            .expect("connection already returned or invalidated")
-            .sink
+        &mut self.halves().0
     }
 
     /// Mutable access to the read half of the transport.
@@ -261,12 +278,22 @@ impl PooledConnection {
     ///
     /// Panics if the connection has already been returned to the pool or invalidated.
     pub fn stream(&mut self) -> &mut TcpRecvStream {
+        &mut self.halves().1
+    }
+
+    /// Splits the connection when a raw half is asked for the first time.
+    fn halves(&mut self) -> &mut (TcpSink, TcpRecvStream) {
         self.raw_accessed = true;
-        &mut self
-            .entry
+        let lease = self
+            .lease
             .as_mut()
-            .expect("connection already returned or invalidated")
-            .stream
+            .expect("connection already returned or invalidated");
+        if let Some(stream) = lease.stream.take() {
+            let halves = TcpTransport::split(stream, &self.pool.lock().tcp_config);
+            lease.halves = Some(halves);
+        }
+        let halves = lease.halves.as_mut();
+        halves.expect("a lease has its connection or the halves of it")
     }
 
     /// The remote address this connection is connected to.
@@ -276,24 +303,24 @@ impl PooledConnection {
     /// Panics if the connection has already been returned to the pool or invalidated.
     #[must_use]
     pub fn addr(&self) -> SocketAddr {
-        self.entry
+        self.lease
             .as_ref()
             .expect("connection already returned or invalidated")
             .addr
     }
 
-    /// Retire one exact checked-out entry and release its active charge.
-    fn retire_entry(&mut self) -> Option<bool> {
-        let entry = self.entry.take()?;
-        let is_priority = entry.is_priority;
-        let addr = entry.addr;
+    /// Retire the connection and release its active charge.
+    fn retire_lease(&mut self) -> Option<bool> {
+        let lease = self.lease.take()?;
+        let is_priority = lease.is_priority;
+        let addr = lease.addr;
         {
             let mut inner = self.pool.lock();
             inner.retire_active(is_priority, addr);
         }
 
-        // Retire the TCP halves only after releasing the pool mutex.
-        drop(entry);
+        // Close the connection only after releasing the pool mutex.
+        drop(lease);
         self.capacity_changed.notify_waiters();
         Some(is_priority)
     }
@@ -301,7 +328,7 @@ impl PooledConnection {
 
 impl Drop for PooledConnection {
     fn drop(&mut self) {
-        if let Some(is_priority) = self.retire_entry() {
+        if let Some(is_priority) = self.retire_lease() {
             tracing::debug!(
                 target: "rusty_modbus_pool::raw_lease",
                 trigger = "drop",
@@ -316,7 +343,7 @@ impl Drop for PooledConnection {
 impl std::fmt::Debug for PooledConnection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PooledConnection")
-            .field("addr", &self.entry.as_ref().map(|e| e.addr))
+            .field("addr", &self.lease.as_ref().map(|lease| lease.addr))
             .field("invalidation_reason", &self.invalidation_reason)
             .field("raw_accessed", &self.raw_accessed)
             .finish_non_exhaustive()

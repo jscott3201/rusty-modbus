@@ -34,9 +34,9 @@ smaller API when they only need codec, transport, server, or simulator pieces.
 | `rusty-modbus-core` | `no_std` MBAP and RTU framing, CRC-16, RTU timing, the timed RTU assembler, the handling of server requests and the client core, without I/O. |
 | `rusty-modbus-frame` | Tokio codecs for MBAP, RTU and RTU-over-TCP, and owned `Bytes` response types. |
 | `rusty-modbus-tcp` | TCP transport traits and Modbus/TCP transport implementation. |
-| `rusty-modbus-rtu` | Serial RTU and RTU-over-TCP transports. |
+| `rusty-modbus-rtu` | Settings of an RTU line, and serial ports for them. |
 | `rusty-modbus-tls` | Modbus/TCP Security TLS transport and role primitives using rustls; not a composed secured server. |
-| `rusty-modbus-client` | Pipelined async client with typed function-code methods. |
+| `rusty-modbus-client` | Async client for Modbus/TCP, TLS, serial lines and RTU over TCP, with typed function-code methods. |
 | `rusty-modbus-server` | TCP server, `AsyncStore` and the units behind one address; optional bounded identity-only TLS foundation, not role authorization. |
 | `rusty-modbus-pool` | Connection pooling for client workloads. |
 | `rusty-modbus-gateway` | TCP frontend with RTU-over-TCP backend routing and frame translation; not a physical serial gateway. |
@@ -50,8 +50,8 @@ by the GitHub release pipeline instead of crates.io.
 | Feature | Default | API exposed |
 |---|---:|---|
 | `tcp` | yes | `rusty_modbus::tcp`, `rusty_modbus::client`, `rusty_modbus::Client` |
-| `rtu` | no | `rusty_modbus::rtu` configuration and RTU-over-TCP support, without physical serial dependencies |
-| `rtu-serial` | no | Physical serial support in `rusty_modbus::rtu`, in addition to `rtu` |
+| `rtu` | no | `rusty_modbus::rtu`, `rusty_modbus::client`, `rusty_modbus::Client`, without physical serial dependencies |
+| `rtu-serial` | no | `rusty_modbus::rtu::SerialTransport`, which opens serial ports, in addition to `rtu` |
 | `rtu-tcp` | no | Alias for `rtu`, without physical serial dependencies |
 | `tls` | no | `rusty_modbus::tls`; with `server`, identity-only TLS server types and `TlsServer` alias |
 | `server` | no | `rusty_modbus::server`, `rusty_modbus::Server` |
@@ -131,12 +131,11 @@ authorization policy. See [ADR 0010](adr/0010-identity-only-tls-server.md).
 
 ## Physical RTU configuration
 
-`SerialTransport::open` takes a path and an `RtuConfig`, and returns the two halves of a
-transport for `ModbusClient::from_rtu_transport`. `RtuConfig::new` needs a baud rate, a
-character format and a response timeout, and refuses a baud rate of zero. None of these has
-a default. The formats are 8E1, 8O1, 8N2 and 8N1. 8N1 is not in the serial guide, but many
-devices use it. `SerialTransport::from_stream` takes a byte stream that is already open
-instead of a path. It never flushes the stream.
+`SerialTransport::open` takes a path and an `RtuConfig`, and returns the port.
+`ModbusClient::from_serial_port` takes that port, or any other byte stream, and the same
+`RtuConfig`. It never flushes the stream. `RtuConfig::new` needs a baud rate, a character
+format and a response timeout, and refuses a baud rate of zero. None of these has a default.
+The formats are 8E1, 8O1, 8N2 and 8N1. 8N1 is not in the serial guide, but many devices use it.
 
 `RtuConfig::with_quiet_time` sets how long the line must be silent after a fault. The
 default is 200 ms, or t3.5 if that is longer, and a time below t3.5 is refused. It must be
@@ -148,79 +147,22 @@ how long the next request waits after a request that gets no answer. The default
 three times above, the character time, t1.5, t3.5 and the timing mode. Through 19,200
 bit/s the timers are computed from the real character length, 10 bits for 8N1 and 11 for
 the others, and each is rounded up to whole nanoseconds. Above that they are fixed at 750
-microseconds and 1.75 milliseconds. Both halves return the snapshot that the port was
-opened with. `ResolvedRtuConfig::timing` returns t1.5 and t3.5 as the timed assembler
-takes them.
+microseconds and 1.75 milliseconds. `ResolvedRtuConfig::timing` returns t1.5 and t3.5 as the
+timed assembler takes them.
 
 A serial client sends to units 0 to 247 only. An answer from any other unit than the one
 asked is dropped, and that includes 0 and 248 to 255. There is no physical RTU responder.
 
 ## RTU requests and answers
 
-The serial and RTU-over-TCP clients work alike, on one request at a time. The request is
-pending from the moment its sending starts until its answer has come or the time for it has
-ended. That time is `RtuConfig::response_timeout` or `TcpConfig::read_timeout`, and it
-counts from the end of sending. With no request pending, `recv` waits without a limit. The
-end of an answer comes from its function code, its counts and the request, and the CRC is
-checked once at that length, so an answer can arrive in any number of pieces. The answer has
-the header that its request was sent with, and `TransportError::FrameDropped` and `NoAnswer`
-name that header too. `ModbusClient` uses the transaction number in it to fail or answer the
-right request.
+RTU has no request number, so the client sends one request at a time, on a serial line and on
+RTU over TCP. After a fault, a serial line has to be silent for the quiet time, and RTU over TCP
+closes. The [README of the client](../crates/rusty-modbus-client/README.md#rtu) has the table of
+faults, the times, and the limits that remain.
 
-| Event | Serial | RTU-over-TCP |
-|---|---|---|
-| A request whose answer has no known length | `TransportError::Frame`; nothing is sent | The same |
-| An answer from another unit | Dropped; the wait goes on | The same |
-| No answer in time | `TransportError::NoAnswer`; wait for quiet | `TransportError::NoAnswer`; the connection closes |
-| A wrong CRC, no valid length, or an answer that does not fit the request | `TransportError::FrameDropped`; wait for quiet | `TransportError::Frame`; the connection closes |
-| Sending stops partway | The error of the request; wait for quiet | The error of the request; the connection closes |
-| Bytes with no request pending | Dropped; wait for quiet | The connection closes |
-| A new request while another one is pending | It waits | `TransportError::Disconnected`; the connection closes |
-| A request that gets no answer | The next one waits for the turnaround time | The next one can go out at once |
-
-`send_with_answer_length` on `SerialSink` and `RtuTcpSink` takes a `LengthRule` for a
-custom function or an FC 0x2B type other than 0x0E. `ModbusClient` has no call for these.
-
-A connection that closes does so at once, also while both halves still exist. It stays
-closed: `ModbusClient` then returns `ClientError::NotConnected`. If it closed because no
-answer came in time, a retry cannot go out, and the caller gets
-`ClientError::RetriesExhausted` with the timeout. The client has ended then too, so check
-`is_connected()` after this error.
-
-After a fault, wait at least as long as the slowest device takes to answer before you open a
-new client. A bridge can pass a late answer from its serial side to the new connection, and
-the first request there can take it for its own. The same can happen when a serial port is
-opened again.
-
-On serial a request goes out after t3.5 of silence since the last byte sent or received. To
-wait for quiet means to wait until the line has been silent for the quiet time. That counts
-from the last byte, or from the end of the failed request's response timeout if that is
-later, because the real answer can still come until then. The client drops what arrives.
-
-A request waits for the line no longer than the response timeout and the quiet time
-together, or than the turnaround time if that is longer. Then it fails with
-`TransportError::LineBusy`. Nothing was sent, so this does not make the next request wait
-longer, does not retire the session, and is not retried. A request can also fail like this
-just before the line is free, if the caller before it gave up while its bytes were still
-leaving.
-
-Writing may take the response timeout and the time that the bytes need to leave. After that
-it gives `TransportError::Timeout`, and the request counts as sent in part.
-
-Sending returns when the last byte has left. That is worked out as the time of writing plus
-one character time for each byte, because asking the driver would block the thread. A USB
-adapter may hold the bytes longer than that.
-
-`ModbusClient` reports `NoAnswer` as `ClientError::Timeout`. Its own `ClientConfig::timeout`
-limits a whole attempt: the wait for the line, the sending and the answer. If it ends first,
-the caller gets its timeout, but the request stays pending in the transport. Set it above
-two response timeouts and the quiet time, or a request that follows a fault can time out
-before it is sent. For RTU-over-TCP, set `TcpConfig::read_timeout` below it. The defaults are
-30 s and 5 s, and `is_connected()` can stay true if the timeout of the client ends first.
-
-RTU has no request number. An answer that comes after the quiet time can still be taken for
-the answer to the next request. And if a port returns the client's own bytes, a write whose
-answer repeats the request looks answered.
+A request whose answer has no known length is not sent, and fails with `ClientError::Refused`.
+For a custom function, or an FC 0x2B type other than 0x0E, `RequestOptions::answer_length` takes a
+`LengthRule`, and `ModbusClient::request` sends it.
 
 ## Protocol core
 
@@ -296,7 +238,7 @@ the frame, so the answer needs no second buffer.
 
 `client::tcp::TcpClient` and `client::rtu::RtuClient` decide when a request is sent, which
 answer belongs to it, when it has failed, and whether it is sent again.
-[ADR 0014](adr/0014-client-core.md) has their rules. `ModbusClient` does not use them yet.
+[ADR 0014](adr/0014-client-core.md) has their rules. `ModbusClient` runs on them.
 
 The host calls `submit` with a `Request`, and then `poll_action` until it returns `Idle`. It
 does so again after each call that passes something in:
@@ -322,8 +264,9 @@ repeats for one request, and `Repeat::AsRead` states that a custom function only
 
 ## Rust Client
 
-`rusty_modbus_client::ModbusClient` is async and transport-generic. The default
-constructor connects over Modbus/TCP:
+`rusty_modbus_client::ModbusClient` is async. One type serves every kind of connection:
+`connect` is for Modbus/TCP, `from_stream` for TLS or any other stream, `from_serial_port` for a
+serial port, and `connect_rtu_over_tcp` and `from_rtu_stream` for RTU over TCP.
 
 ```rust
 use rusty_modbus::client::{ClientConfig, ModbusClient};
@@ -341,30 +284,32 @@ The client supports typed methods for the public client function-code surface:
 - File records and FIFO: FC 0x14, 0x15, 0x18.
 - Device identification: FC 0x2B / MEI 0x0E.
 
-Modbus/TCP supports up to 16 concurrent in-flight transactions. RTU transports
-force one in-flight request because RTU frames have no transaction ID.
-`ClientConfig::timeout` applies to each attempt after semaphore admission.
-Waiting for admission is not timed; the bounded logical-request envelope starts
-when a permit is acquired. Response and transport timeouts are retried only for
-replay-safe reads; typed writes are not replayed because a timeout or send
-failure does not prove non-execution. A configured Server Device Busy (`0x06`)
-response can retry either request kind. Acknowledge (`0x05`) is returned as
-`ClientError::Exception` to report accepted, still-processing work; the
-application owns any completion check.
+`request` sends a request PDU of your own and returns the PDU of the answer.
 
-`shutdown().await` atomically seals request admission, lets admitted operations
-drain with response and deadline processing still active, and cancels remaining
-work at `ClientConfig::shutdown_timeout`. It joins the reader and deadline tasks
-before returning. Concurrent calls share one shutdown coordinator. `abort()` is
-the synchronous alternative: it seals and cancels immediately without waiting
-or requiring a live Tokio runtime. A later `shutdown().await` joins the tasks.
-Dropping the final client owner follows the abort path; dropping a non-final
-`Arc` handle does not stop shared work.
+`ClientConfig` has the settings of a client: the time limits, the number of requests at a time
+(up to 16 on Modbus/TCP, 1 on RTU), the retries, the strict mode and the meaning of unit 0.
+`with` takes `RequestOptions` and returns a handle to the same connection whose requests have
+them: a time for the answer, whether a request may be sent again, and the length of the answer to
+a custom function. All methods work on both handles.
 
-These lifecycle operations do not guarantee a flush or physical close while the
-generic sink remains owned. The client does not call `TransportSink::close`, and cancellation
-may happen after some or all request bytes were written. Device Identification
-admits one page at a time, so a shutdown between pages rejects the next page.
+The time for an answer counts from the end of sending. The turn of a request and its sending have
+limits of their own. A read is sent again after a lost answer, and any request after exception 0x06
+(Server Device Busy). A write is never sent again after a lost answer, because the device may have
+carried it out. Acknowledge (0x05) is returned as `ClientError::Exception`, and the application
+checks later whether the work is done.
+
+`ClientError::sending_began` tells whether sending a request that failed had begun. If it had, the
+result of a write is unknown: it may have been carried out, and it can still arrive after the
+connection has closed. `RetriesExhausted` comes only if retries are on. A send that fails or takes
+too long closes the connection, because the rest of the frame would otherwise go out with the next
+request. The [README of the client](../crates/rusty-modbus-client/README.md) has the time limits,
+retries and faults in tables.
+
+`shutdown().await` lets the requests on their way finish, within `ClientConfig::shutdown_timeout`,
+ends the task of the client and closes the connection, also if you drop its future.
+`shutdown_and_take` does the same, but returns the connection if it can be used again. `abort()` ends
+everything at once, does not wait and needs no Tokio runtime. Dropping the last handle does the same.
+Device Identification asks for one page at a time, so a shutdown between two pages ends it.
 
 These surfaces map to the [TCP client](conformance/ledger.md#profile-tcp-client),
 [physical RTU client](conformance/ledger.md#profile-physical-rtu-client),
@@ -476,10 +421,10 @@ let server = ModbusServer::start(ServerConfig::default(), units).await?;
 - All units have the same type of store. An enum that implements `AsyncStore` can hold
   different ones. It passes on `run` and `respond`, and can leave out the optional methods.
 
-The client in this workspace still sends a write to unit 0 as a broadcast, and does not
-expect the answer. The write returns and the connection still works, but the answer makes it
-unfit for reuse, so a pool closes it when it comes back. Use unit id 255 to talk to the
-device itself.
+`ModbusClient` sends a write to unit 0 as a broadcast unless `ClientConfig::unit_zero` is
+`UnitZero::Device`. The write returns once it is sent. The client drops the answer of such a server,
+also a late one, and a pool can still use the connection again. To get the answer, use unit id 255 or
+that setting.
 
 ### Connections
 
@@ -588,8 +533,8 @@ response. The lengths are those of `request_length` and `response_length` in
 It rejects FC 0x08 Return Query Data, Force Listen Only Mode, unknown diagnostic
 sub-functions, custom/reserved functions, exception-marked requests, and non-0x0E
 MEI forms rather than guessing. It does not know the pending request, which gives the
-length of some of these. `rusty_modbus_frame::rtu::decode_response` takes the request,
-and `RtuOverTcpTransport::connect` uses that. Framing uses only length fields;
+length of some of these. `rusty_modbus_frame::rtu::decode_response` takes the request, and so does
+the client. Framing uses only length fields;
 length-correct semantic errors remain for typed decode and validation. Any
 framing error is terminal for that connection, and malformed input at the
 256-byte ADU bound errors without waiting for byte 257. See
@@ -659,7 +604,7 @@ of the configuration.
   in a device starts again. A device that has lost its power closes nothing. A silence of all
   units is the nearest to that.
 - `connect_in_memory` returns the client's end of a new connection as a
-  `tokio::io::DuplexStream`, for tests with a paused clock. `MbapCodec` frames it.
+  `tokio::io::DuplexStream`, for tests with a paused clock. `ModbusClient::from_stream` takes it.
 
 The simulator runs the requests of one connection one after the other, so a delay of one unit
 holds up the others on that connection. Other connections go on, also with requests to that

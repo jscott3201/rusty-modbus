@@ -106,9 +106,9 @@ pub async fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> 
                     let repeat = may_repeat(&cmd, &error);
                     if !repeat {
                         eprintln!("Error: {error}");
-                        // The other error, `RetriesExhausted`, means for a write that the
-                        // device refused every attempt as busy.
-                        if matches!(error, ClientError::Transport(_)) {
+                        // `RetriesExhausted` means for a write that the device refused every
+                        // attempt as busy.
+                        if !matches!(error, ClientError::RetriesExhausted { .. }) {
                             eprintln!(
                                 "The write may have been carried out. Check before you repeat it."
                             );
@@ -143,22 +143,25 @@ pub async fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> 
 
 /// Whether the shell has to reconnect.
 ///
-/// A read that timed out may have found the connection closed when it was tried again.
+/// An error that has nothing to do with the connection is only shown.
 fn connection_lost(error: &ClientError, connected: bool) -> bool {
-    match error {
-        ClientError::Transport(_) | ClientError::NotConnected => true,
-        ClientError::RetriesExhausted { .. } => !connected,
-        _ => false,
-    }
+    let is_about_connection = matches!(
+        error,
+        ClientError::Closed { .. }
+            | ClientError::NotConnected
+            | ClientError::RetriesExhausted { .. }
+            | ClientError::SendFailed(_)
+            | ClientError::Timeout
+    );
+    is_about_connection && !connected
 }
 
 /// Whether the shell runs the command again after it has reconnected.
 ///
-/// The device may have carried out a write before the connection was lost, so only the
-/// user can repeat it. After [`ClientError::NotConnected`] it cannot have done so: nothing
-/// was sent, or the device refused every earlier attempt as busy.
+/// If sending had begun, the device may have carried out a write, so only the user can
+/// repeat it.
 fn may_repeat(command: &ShellCommand, error: &ClientError) -> bool {
-    matches!(error, ClientError::NotConnected)
+    !error.sending_began()
         || matches!(
             command,
             ShellCommand::ReadCoils { .. }
@@ -252,6 +255,10 @@ fn print_help() {
 
 #[cfg(test)]
 mod tests {
+    use rusty_modbus::codec::response::ExceptionResponse;
+    use rusty_modbus_client::CloseReason;
+    use rusty_modbus_types::{ExceptionCode, FunctionCode};
+
     use super::*;
 
     #[test]
@@ -278,18 +285,44 @@ mod tests {
                 values: vec![1],
             },
         ];
-        let lost = ClientError::RetriesExhausted {
+        let closed = |sending_began| ClientError::Closed {
+            reason: CloseReason::Ended,
+            sending_began,
+        };
+        let retried = ClientError::RetriesExhausted {
             attempts: 2,
             last_error: Box::new(ClientError::Timeout),
         };
+        let failed = ClientError::SendFailed(std::io::ErrorKind::BrokenPipe.into());
+        for (error, was_sent) in [
+            (closed(true), true),
+            (retried, true),
+            (failed, true),
+            (ClientError::Timeout, true),
+            (closed(false), false),
+            (ClientError::NotConnected, false),
+        ] {
+            assert!(connection_lost(&error, false), "{error:?}");
+            assert!(!connection_lost(&error, true), "{error:?}");
+            for read in &reads {
+                assert!(may_repeat(read, &error), "{read:?} after {error:?}");
+            }
+            for write in &writes {
+                assert_eq!(
+                    may_repeat(write, &error),
+                    !was_sent,
+                    "{write:?} after {error:?}"
+                );
+            }
+        }
+    }
 
-        for read in &reads {
-            assert!(may_repeat(read, &lost), "{read:?}");
-            assert!(may_repeat(read, &ClientError::NotConnected), "{read:?}");
-        }
-        for write in &writes {
-            assert!(!may_repeat(write, &lost), "{write:?}");
-            assert!(may_repeat(write, &ClientError::NotConnected), "{write:?}");
-        }
+    #[test]
+    fn an_exception_is_an_answer_even_if_the_connection_ends_after_it() {
+        let exception = ClientError::Exception(ExceptionResponse {
+            function_code: FunctionCode::from_exception_raw(0x03),
+            exception_code: ExceptionCode::IllegalDataAddress,
+        });
+        assert!(!connection_lost(&exception, false));
     }
 }

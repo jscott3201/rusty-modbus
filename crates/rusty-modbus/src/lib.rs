@@ -8,8 +8,8 @@
 //! | Feature   | Default | Description |
 //! |-----------|---------|-------------|
 //! | `tcp`     | yes     | TCP transport + client |
-//! | `rtu`     | no      | RTU configuration, framing integration, and RTU-over-TCP transport |
-//! | `rtu-serial` | no   | Physical serial transport in addition to `rtu` |
+//! | `rtu`     | no      | Client for RTU over TCP and for serial ports, and the settings of a line |
+//! | `rtu-serial` | no   | Opens serial ports, in addition to `rtu` |
 //! | `rtu-tcp` | no      | Alias for `rtu` without physical serial dependencies |
 //! | `server`  | no      | Modbus server with pluggable data store |
 //! | `gateway` | no      | TCP ↔ RTU bridge gateway |
@@ -33,18 +33,19 @@ pub use rusty_modbus_types as types;
 #[cfg(feature = "registers")]
 pub use rusty_modbus_registers as registers;
 
-// TCP transport + client (default feature).
+// TCP transport (default feature).
 #[cfg(feature = "tcp")]
 pub use rusty_modbus_tcp as tcp;
 
-#[cfg(feature = "tcp")]
+// One client for Modbus/TCP and RTU.
+#[cfg(any(feature = "tcp", feature = "rtu"))]
 pub use rusty_modbus_client as client;
 
 /// Convenience alias for [`rusty_modbus_client::ModbusClient`].
-#[cfg(feature = "tcp")]
+#[cfg(any(feature = "tcp", feature = "rtu"))]
 pub type Client = rusty_modbus_client::ModbusClient;
 
-// RTU transport.
+// Settings of an RTU line, and serial ports.
 #[cfg(feature = "rtu")]
 pub use rusty_modbus_rtu as rtu;
 

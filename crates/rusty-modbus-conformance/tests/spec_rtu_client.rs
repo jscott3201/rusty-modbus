@@ -1,9 +1,7 @@
-//! Spec: RTU over the pipelined `ModbusClient`.
+//! Spec: RTU over the `ModbusClient`.
 //!
 //! RTU frames carry no transaction ID, so the client must be single-in-flight
-//! and match each response to the one outstanding request. Before the fix the
-//! reader dispatched every RTU response to `TransactionId(0)`, which never
-//! matched a registered transaction, so every request timed out.
+//! and match each response to the one outstanding request.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -14,8 +12,6 @@ use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient};
 use rusty_modbus_core::crc::crc16;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_frame::rtu_tcp::{RtuOverTcpCodec, RtuOverTcpDirection};
-use rusty_modbus_rtu::RtuOverTcpTransport;
-use rusty_modbus_tcp::config::TcpConfig;
 use rusty_modbus_types::UnitId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -95,17 +91,15 @@ async fn start_rtu_tcp_device_with_foreign_response() -> SocketAddr {
 #[tokio::test]
 async fn rtu_client_matches_sequential_requests() {
     let addr = start_rtu_tcp_device(vec![0x1234, 0x5678]).await;
-    let (sink, stream) = RtuOverTcpTransport::connect(addr, TcpConfig::default())
-        .await
-        .unwrap();
     let config = ClientConfig {
         timeout: Duration::from_secs(2),
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_rtu_transport(sink, stream, config);
+    let client = ModbusClient::connect_rtu_over_tcp(addr, config)
+        .await
+        .unwrap();
 
-    // Each sequential request must be matched to its response. Before the fix
-    // these all timed out (responses went to TransactionId(0)).
+    // Each sequential request must be matched to its response.
     for _ in 0..5 {
         let regs = client
             .read_holding_registers(UnitId(1), 0, 2)
@@ -124,15 +118,16 @@ async fn rtu_client_forces_single_in_flight() {
     // directly, but a burst of concurrent calls must all still succeed (they are
     // serialized by the single permit and matched FIFO).
     let addr = start_rtu_tcp_device(vec![0x00AA]).await;
-    let (sink, stream) = RtuOverTcpTransport::connect(addr, TcpConfig::default())
-        .await
-        .unwrap();
     let config = ClientConfig {
         timeout: Duration::from_secs(2),
         max_in_flight: 16,
         ..ClientConfig::default()
     };
-    let client = std::sync::Arc::new(ModbusClient::from_rtu_transport(sink, stream, config));
+    let client = std::sync::Arc::new(
+        ModbusClient::connect_rtu_over_tcp(addr, config)
+            .await
+            .unwrap(),
+    );
 
     let mut handles = Vec::new();
     for _ in 0..8 {
@@ -149,14 +144,13 @@ async fn rtu_client_forces_single_in_flight() {
 #[tokio::test]
 async fn rtu_client_ignores_other_unit_before_matching_response() {
     let addr = start_rtu_tcp_device_with_foreign_response().await;
-    let (sink, stream) = RtuOverTcpTransport::connect(addr, TcpConfig::default())
-        .await
-        .unwrap();
     let config = ClientConfig {
         timeout: Duration::from_secs(2),
         ..ClientConfig::default()
     };
-    let client = ModbusClient::from_rtu_transport(sink, stream, config);
+    let client = ModbusClient::connect_rtu_over_tcp(addr, config)
+        .await
+        .unwrap();
 
     let registers = client
         .read_holding_registers(UnitId(1), 0, 1)
@@ -188,15 +182,14 @@ async fn a_bad_frame_closes_rtu_over_tcp() {
         stream.read(&mut request).await.unwrap()
     });
 
-    let (sink, stream) = RtuOverTcpTransport::connect(addr, TcpConfig::default())
-        .await
-        .unwrap();
     let mut config = ClientConfig {
         timeout: Duration::from_secs(2),
         ..ClientConfig::default()
     };
     config.retry.max_retries = 0;
-    let client = ModbusClient::from_rtu_transport(sink, stream, config);
+    let client = ModbusClient::connect_rtu_over_tcp(addr, config)
+        .await
+        .unwrap();
 
     let error = client
         .read_holding_registers(UnitId(1), 0, 1)

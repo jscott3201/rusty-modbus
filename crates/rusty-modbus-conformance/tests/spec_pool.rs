@@ -3,10 +3,15 @@
 //! Verifies the two-pool model and raw-lease retirement safety floor.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
-use rusty_modbus_pool::{BackoffConfig, ConnectionPool, PoolConfig};
+use rusty_modbus_pool::{
+    BackoffConfig, ClientConfig, ConnectionPool, PoolConfig, PooledClientReturnOutcome,
+};
+use rusty_modbus_server::{InMemoryStore, ModbusServer, ServerConfig, StoreConfig};
 use rusty_modbus_tcp::config::TcpConfig;
+use rusty_modbus_types::UnitId;
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 
@@ -110,3 +115,37 @@ async fn raw_pool_lease_drop_retires_and_next_checkout_connects_fresh() {
 // - Verdict-gated idle connection reuse ✓
 // - Shutdown rejects new requests ✓
 // These are conformance-verified by the existing tests.
+
+/// To a client, unit 0 is a broadcast, which nobody answers. To a server on Modbus/TCP it is
+/// the device itself (messaging guide V1.0b, §4.4.1.2), which does answer.
+#[tokio::test]
+async fn the_answer_to_a_broadcast_does_not_cost_the_connection() {
+    let config = ServerConfig {
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        ..ServerConfig::default()
+    };
+    let store = Arc::new(InMemoryStore::new(StoreConfig::default()));
+    let server = ModbusServer::start(config, store).await.unwrap();
+    let pool = ConnectionPool::new(PoolConfig {
+        pre_connect: false,
+        ..PoolConfig::default()
+    });
+
+    for value in 1..=3 {
+        let lease = pool.get(server.local_addr()).await.unwrap();
+        let session = lease.into_reusable_client(ClientConfig::default()).unwrap();
+        let client = session.client();
+        client
+            .write_single_register(UnitId(0), 7, value)
+            .await
+            .unwrap();
+        // The answer to the write comes before this one.
+        let read = client.read_holding_registers(UnitId(1), 7, 1).await;
+        assert_eq!(read.unwrap(), [value]);
+        assert_eq!(
+            session.shutdown_and_return().await,
+            PooledClientReturnOutcome::ReturnedToIdle
+        );
+    }
+    assert_eq!(pool.metrics().connections_created, 1);
+}

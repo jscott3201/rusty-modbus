@@ -9,7 +9,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use bytes::Bytes;
-use rusty_modbus_client::{SessionRetirementReason, SessionReuseVerdict};
+use rusty_modbus_client::{SessionRetirementReason, SessionReuseVerdict, UnitZero};
 use rusty_modbus_frame::{Frame, FrameHeader};
 use rusty_modbus_pool::{
     ClientConfig, ClientError, ConnectionPool, LeaseInvalidationReason, PoolConfig, PoolError,
@@ -18,7 +18,8 @@ use rusty_modbus_pool::{
 use rusty_modbus_tcp::config::{TcpConfig, TcpServerConfig};
 use rusty_modbus_tcp::listener::TcpServerListener;
 use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
-use rusty_modbus_types::{MbapHeader, UnitId};
+use rusty_modbus_types::{ExceptionCode, MbapHeader, UnitId};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Barrier, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tracing::field::{Field, Visit};
@@ -820,7 +821,7 @@ async fn reusable_timeout_retires_and_forces_a_fresh_accept() {
         .read_holding_registers(UnitId(1), 0, 1)
         .await
         .unwrap_err();
-    assert!(matches!(error, ClientError::RetriesExhausted { .. }));
+    assert!(matches!(error, ClientError::Timeout), "{error:?}");
     expect_event(&mut events, ServerEvent::Accepted(1)).await;
     expect_event(
         &mut events,
@@ -947,7 +948,7 @@ async fn typed_validation_failure_retires_and_forces_a_fresh_accept() {
 
     assert!(matches!(
         session.client().read_coils(UnitId(1), 0, 64).await,
-        Err(ClientError::ShortResponse { .. })
+        Err(ClientError::BadAnswer(_))
     ));
     expect_event(&mut events, ServerEvent::Accepted(1)).await;
     expect_event(
@@ -1329,13 +1330,7 @@ async fn timed_out_late_response_cannot_cross_borrowers_and_healthy_sessions_ret
         .read_holding_registers(UnitId(1), 0, 1)
         .await
         .unwrap_err();
-    match error {
-        ClientError::RetriesExhausted {
-            attempts: 1,
-            last_error,
-        } => assert!(matches!(*last_error, ClientError::Timeout)),
-        other => panic!("expected one timed-out attempt, got {other:?}"),
-    }
+    assert!(matches!(error, ClientError::Timeout), "{error:?}");
     expect_event(&mut events, ServerEvent::Accepted(1)).await;
     expect_event(
         &mut events,
@@ -1346,16 +1341,7 @@ async fn timed_out_late_response_cannot_cross_borrowers_and_healthy_sessions_ret
     )
     .await;
 
-    client_a.shutdown().await;
-    assert_eq!(
-        client_a.session_reuse_verdict(),
-        SessionReuseVerdict::Retire(SessionRetirementReason::RequestTimedOut)
-    );
-    assert_eq!(
-        pool.active_count(),
-        1,
-        "the surviving sink retains capacity"
-    );
+    assert_eq!(pool.active_count(), 1, "the connection is still open");
     assert_eq!(pool.idle_count(), 0);
     assert!(matches!(
         pool.get_with_acquisition_timeout(addr, Duration::from_millis(20))
@@ -1363,6 +1349,12 @@ async fn timed_out_late_response_cannot_cross_borrowers_and_healthy_sessions_ret
         Err(PoolError::Timeout)
     ));
 
+    client_a.shutdown().await;
+    assert_eq!(
+        client_a.session_reuse_verdict(),
+        SessionReuseVerdict::Retire(SessionRetirementReason::RequestTimedOut)
+    );
+    assert_eq!(pool.active_count(), 0, "the connection is closed");
     drop(client_a);
     assert_eq!(pool.active_count(), 0);
     assert_eq!(pool.idle_count(), 0);
@@ -1393,11 +1385,7 @@ async fn timed_out_late_response_cannot_cross_borrowers_and_healthy_sessions_ret
         client_b.session_reuse_verdict(),
         SessionReuseVerdict::ReuseEligible
     );
-    assert_eq!(
-        pool.active_count(),
-        1,
-        "healthy client sink still owns capacity"
-    );
+    assert_eq!(pool.active_count(), 0, "a healthy connection closes too");
     drop(client_b);
     assert_eq!(pool.active_count(), 0);
     assert_eq!(pool.idle_count(), 0, "healthy handoffs also retire");
@@ -1441,7 +1429,7 @@ async fn cancelled_request_after_send_never_returns_connection_to_idle() {
     assert_eq!(pool.idle_count(), 0);
 
     client.shutdown().await;
-    assert_eq!(pool.active_count(), 1);
+    assert_eq!(pool.active_count(), 0);
     drop(client);
     assert_eq!(pool.active_count(), 0);
     assert_eq!(pool.idle_count(), 0);
@@ -1472,7 +1460,7 @@ async fn pool_shutdown_then_client_teardown_releases_once_without_idle_resurrect
     assert_eq!(pool.active_count(), 1);
     assert_eq!(pool.idle_count(), 0);
     client.shutdown().await;
-    assert_eq!(pool.active_count(), 1);
+    assert_eq!(pool.active_count(), 0);
     drop(client);
     assert_eq!(pool.active_count(), 0);
     assert_eq!(pool.idle_count(), 0);
@@ -1513,8 +1501,8 @@ fn runtime_drop_then_reusable_session_drop_retires_without_panicking_or_leaking_
         drop(runtime);
         assert_eq!(
             pool.active_count(),
-            1,
-            "the session survives runtime teardown"
+            0,
+            "the connection closes with the runtime of its client"
         );
         drop(session);
         assert_eq!(pool.active_count(), 0);
@@ -1522,4 +1510,157 @@ fn runtime_drop_then_reusable_session_drop_retires_without_panicking_or_leaking_
     }));
 
     assert!(result.is_ok());
+}
+
+#[tokio::test]
+async fn a_client_that_was_shut_down_before_has_no_connection_to_return() {
+    let (addr, _events, server) = withholding_server().await;
+    let pool = ConnectionPool::new(pool_config());
+    let lease = pool.get(addr).await.unwrap();
+    let session = lease
+        .into_reusable_client(client_config(Duration::from_secs(1)))
+        .unwrap();
+
+    session.client().shutdown().await;
+    assert_eq!(pool.active_count(), 0);
+    assert_eq!(
+        session.shutdown_and_return().await,
+        PooledClientReturnOutcome::TransportRecoveryFailed
+    );
+    assert_eq!(pool.active_count(), 0);
+    assert_eq!(pool.idle_count(), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_returned_session_gives_back_its_own_charge_only() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut config = pool_config();
+    config.max_connections = 2;
+    let pool = ConnectionPool::new(config);
+    let first = pool.get(addr).await.unwrap();
+    let _second = pool.get(addr).await.unwrap();
+    assert_eq!(pool.active_count(), 2);
+
+    let session = first
+        .into_reusable_client(client_config(Duration::from_secs(1)))
+        .unwrap();
+    assert_eq!(
+        session.shutdown_and_return().await,
+        PooledClientReturnOutcome::ReturnedToIdle
+    );
+    assert_eq!((pool.active_count(), pool.idle_count()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_clone_of_the_client_ends_with_its_session() {
+    let (addr, _events, server) = withholding_server().await;
+    let pool = ConnectionPool::new(pool_config());
+
+    for is_returned in [true, false] {
+        let lease = pool.get(addr).await.unwrap();
+        let session = lease
+            .into_reusable_client(client_config(Duration::from_secs(1)))
+            .unwrap();
+        let clone = session.client().clone();
+        if is_returned {
+            assert_eq!(
+                session.shutdown_and_return().await,
+                PooledClientReturnOutcome::ReturnedToIdle
+            );
+        } else {
+            drop(session);
+        }
+
+        assert_eq!(pool.active_count(), 0);
+        assert_eq!(pool.idle_count(), usize::from(is_returned));
+        assert!(matches!(
+            clone.read_holding_registers(UnitId(1), 0, 1).await,
+            Err(ClientError::NotConnected)
+        ));
+    }
+    server.abort();
+}
+
+/// Nobody should answer a broadcast. A device that takes unit 0 for itself does, and its answer
+/// can come when the next session has the connection.
+#[tokio::test]
+async fn a_late_answer_to_a_broadcast_does_not_reach_the_next_session() {
+    for (unit_zero, unit_id) in [
+        (UnitZero::Device, UnitId(0)),
+        (UnitZero::Broadcast, UnitId(1)),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut stream = listener.accept().await.unwrap().0;
+            let (mut broadcast, mut request) = ([0; 12], [0; 12]);
+            stream.read_exact(&mut broadcast).await.unwrap();
+            stream.read_exact(&mut request).await.unwrap();
+            // The answer to a write is a copy of it. The second write then fails.
+            stream.write_all(&broadcast).await.unwrap();
+            let failed = [request[0], request[1], 0, 0, 0, 3, request[6], 0x86, 4];
+            stream.write_all(&failed).await.unwrap();
+            stream
+        });
+
+        let pool = ConnectionPool::new(pool_config());
+        let config = client_config(Duration::from_secs(10));
+        let lease = pool.get(addr).await.unwrap();
+        let session = lease.into_reusable_client(config.clone()).unwrap();
+        let broadcast = session.client().write_single_register(UnitId(0), 7, 1);
+        broadcast.await.unwrap();
+        assert_eq!(
+            session.shutdown_and_return().await,
+            PooledClientReturnOutcome::ReturnedToIdle
+        );
+
+        let config = ClientConfig {
+            unit_zero,
+            ..config
+        };
+        let lease = pool.get(addr).await.unwrap();
+        let session = lease.into_reusable_client(config).unwrap();
+        let write = session.client().write_single_register(unit_id, 7, 1).await;
+        assert!(
+            matches!(
+                &write,
+                Err(ClientError::Exception(answer))
+                    if answer.exception_code == ExceptionCode::ServerDeviceFailure
+            ),
+            "{unit_zero:?}: {write:?}"
+        );
+        assert_eq!(
+            session.shutdown_and_return().await,
+            PooledClientReturnOutcome::ReturnedToIdle
+        );
+        drop(server.await.unwrap());
+        assert_eq!(pool.metrics().connections_created, 1);
+    }
+}
+
+#[tokio::test]
+async fn raw_halves_that_are_out_of_step_give_a_client_without_connection() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut config = pool_config();
+    config.tcp_config.read_timeout = Some(Duration::from_millis(20));
+    let pool = ConnectionPool::new(config);
+    let (lease, accepted) = tokio::join!(pool.get(addr), listener.accept());
+    let mut lease = lease.unwrap();
+    let mut peer = accepted.unwrap().0;
+
+    // The start of a frame is in the read half, and the rest would follow.
+    peer.write_all(&[0, 1, 0]).await.unwrap();
+    lease.stream().recv().await.unwrap_err();
+
+    let client = lease.into_retiring_client(client_config(Duration::from_secs(1)));
+    assert_eq!(pool.active_count(), 0);
+    assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
+    client
+        .read_holding_registers(UnitId(1), 0, 1)
+        .await
+        .unwrap_err();
+    assert!(!client.is_connected());
 }

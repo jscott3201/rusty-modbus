@@ -1,794 +1,328 @@
-//! `ModbusClient` — high-level async Modbus client.
+//! `ModbusClient`, the asynchronous Modbus client.
 
-use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
-use rusty_modbus_frame::FrameError;
-use rusty_modbus_frame::OwnedResponsePdu;
-use rusty_modbus_frame::frame::{Frame, FrameHeader};
-use rusty_modbus_tcp::transport::{TransportConnect, TransportSink, TransportStream};
-use rusty_modbus_tcp::{TcpConfig, TcpSink, TcpTransport, TransportError};
-use rusty_modbus_types::{ExceptionCode, FunctionCode, MAX_PDU_SIZE, MbapHeader, UnitId};
-use tokio::time::{self, Duration};
-use tracing::{debug, trace, warn};
+use rusty_modbus_core::client::tcp::UnitZero;
+use rusty_modbus_core::client::{Request, rtu};
+use rusty_modbus_rtu::RtuConfig;
+use rusty_modbus_tcp::{TcpConfig, TcpTransport};
+use rusty_modbus_types::{MAX_RTU_ADU_SIZE, UnitId};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::task::JoinHandle;
+use tracing::debug;
 
-use crate::config::ClientConfig;
+use crate::config::{ClientConfig, RequestOptions};
 use crate::error::ClientError;
-use crate::lifecycle::{ClientLifecycle, OperationGuard};
-use crate::reader;
-use crate::session::{
-    DispatchGuard, SessionRetirementReason, SessionReuseSafety, SessionReuseVerdict,
-};
-use crate::transaction::{self, TransactionManager};
+use crate::host::{self, Connection, Host, Port};
+use crate::protocol::{Protocol, core_time};
+use crate::session::{SessionRetirementReason, SessionReuseVerdict};
 
-/// Whether replaying a request after an ambiguous local failure is safe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RequestKind {
-    ReplaySafe,
-    Mutating,
-}
-
-impl RequestKind {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::ReplaySafe => "replay_safe",
-            Self::Mutating => "mutating",
-        }
-    }
-}
-
-enum AttemptDisposition {
-    Complete(Result<OwnedResponsePdu, ClientError>),
-    Retry {
-        reason: &'static str,
-        error: ClientError,
-    },
-}
-
-enum PollOutcome<T> {
-    Ready(T),
-    Deadline,
-    Cancelled,
-}
-
-/// High-level async Modbus client with transaction pipelining.
+/// An asynchronous Modbus client for one connection.
 ///
-/// [`shutdown`](Self::shutdown) seals admission, drains admitted operations up
-/// to [`ClientConfig::shutdown_timeout`], and joins the client-owned tasks.
-/// [`abort`](Self::abort) requests immediate cancellation without waiting.
-/// Dropping the final owner uses the same immediate cancellation path; dropping
-/// another `Arc<ModbusClient<_>>` handle does not affect the shared client.
+/// The same type serves Modbus/TCP with or without TLS, a serial line, and RTU over TCP.
 ///
-/// Lifecycle completion is logical. The client does not call [`TransportSink::close`],
-/// so shutdown does not promise a transport flush or physical socket close
-/// while the sink remains owned. Cancellation of a send may occur after the
-/// transport accepted some or all frame bytes.
-pub struct ModbusClient<S: TransportSink + Send + 'static = TcpSink> {
-    sink: tokio::sync::Mutex<S>,
-    txn_mgr: Arc<TransactionManager>,
+/// | Connection | Constructor |
+/// |---|---|
+/// | Modbus/TCP | [`connect`](Self::connect) |
+/// | Modbus/TCP over TLS, or over any other stream | [`from_stream`](Self::from_stream) |
+/// | A serial port | [`from_serial_port`](Self::from_serial_port) |
+/// | RTU over TCP | [`connect_rtu_over_tcp`](Self::connect_rtu_over_tcp) |
+/// | RTU over any other stream | [`from_rtu_stream`](Self::from_rtu_stream) |
+///
+/// The value is a handle. A clone, or the result of [`with`](Self::with), is another handle to
+/// the same connection, and costs little.
+///
+/// A request that is dropped before its result is cancelled. A frame that is being sent then
+/// still goes out to its end, because the peer would take what follows for the rest of it.
+///
+/// [`shutdown`](Self::shutdown) lets the requests on their way finish.
+/// [`abort`](Self::abort) ends them at once, and so does dropping the last handle.
+#[derive(Clone)]
+pub struct ModbusClient {
+    owner: Arc<Owner>,
+    options: RequestOptions,
+}
+
+/// What all handles share. If it is dropped, the client ends.
+struct Owner {
+    host: Arc<Host>,
     config: ClientConfig,
-    connected: Arc<AtomicBool>,
-    lifecycle: Arc<ClientLifecycle>,
-    reuse_safety: Arc<SessionReuseSafety>,
+    /// Whether unit 0 is a broadcast. If not, a device answers it.
+    has_broadcasts: bool,
+    task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
-fn checked_pdu_length(pdu_len: usize) -> Result<u16, ClientError> {
-    if pdu_len == 0 {
-        return Err(ClientError::Transport(TransportError::Frame(
-            FrameError::InvalidPduLength {
-                length: pdu_len,
-                minimum: 1,
-            },
-        )));
-    }
-    if pdu_len > MAX_PDU_SIZE {
-        return Err(ClientError::Transport(TransportError::Frame(
-            FrameError::PduLengthOverflow {
-                length: pdu_len,
-                maximum: MAX_PDU_SIZE,
-            },
-        )));
-    }
-
-    Ok(u16::try_from(pdu_len).expect("MAX_PDU_SIZE fits in u16"))
-}
-
-fn operation_budget(timeout: Duration, retry_delay: Duration, max_retries: u32) -> Duration {
-    timeout
-        .saturating_mul(max_retries)
-        .saturating_add(timeout)
-        .saturating_add(retry_delay.saturating_mul(max_retries))
-}
-
-fn saturating_instant_add(start: time::Instant, duration: Duration) -> time::Instant {
-    if let Some(deadline) = start.checked_add(duration) {
-        return deadline;
-    }
-
-    let mut lower = Duration::ZERO;
-    let mut upper = duration;
-    while upper.saturating_sub(lower) > Duration::from_nanos(1) {
-        let midpoint = lower.saturating_add(upper.saturating_sub(lower) / 2);
-        if start.checked_add(midpoint).is_some() {
-            lower = midpoint;
-        } else {
-            upper = midpoint;
-        }
-    }
-    start.checked_add(lower).unwrap_or(start)
-}
-
-async fn poll_before_deadline_or_cancel<F: Future>(
-    deadline: time::Instant,
-    operation: &mut OperationGuard,
-    future: F,
-) -> PollOutcome<F::Output> {
-    let sleep = time::sleep_until(deadline);
-    tokio::pin!(sleep);
-    tokio::pin!(future);
-    tokio::select! {
-        biased;
-        () = operation.cancelled() => PollOutcome::Cancelled,
-        () = &mut sleep => PollOutcome::Deadline,
-        output = &mut future => PollOutcome::Ready(output),
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.host.abort(SessionRetirementReason::FinalOwnerDropped);
     }
 }
 
 impl ModbusClient {
-    /// Connect to a Modbus/TCP server.
-    ///
-    /// Establishes the TCP connection, spawns the background reader task
-    /// and the request-deadline task.
+    /// Connects to a Modbus/TCP server, within [`ClientConfig::timeout`].
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Transport`] if the connection fails.
-    #[tracing::instrument(level = "debug", skip(config), fields(addr = %addr, timeout = ?config.timeout))]
+    /// Returns [`ClientError::Connect`] if that fails.
     pub async fn connect(addr: SocketAddr, config: ClientConfig) -> Result<Self, ClientError> {
-        let tcp_config = TcpConfig {
-            connect_timeout: config.timeout,
-            read_timeout: Some(config.timeout),
-            write_timeout: Some(config.timeout),
-            ..TcpConfig::default()
-        };
-
-        debug!("connecting Modbus/TCP client");
-        let (sink, stream) = TcpTransport::connect(tcp_config, addr).await?;
-        debug!("Modbus/TCP client connected");
-
-        Ok(Self::from_transport(sink, stream, config))
+        let stream = TcpTransport::connect_stream(&tcp_config(&config), addr).await?;
+        Ok(Self::from_stream(stream, config))
     }
-}
 
-impl<S: TransportSink + Send + 'static> ModbusClient<S> {
-    /// Create a client from pre-connected transport halves.
+    /// Makes a client for Modbus/TCP on a connection that is open, such as one with TLS.
     ///
-    /// This is the generic constructor used by [`connect()`](ModbusClient::connect)
-    /// and by TLS transports that establish their own connection.
+    /// # Panics
     ///
-    /// `max_in_flight` is clamped to `1..=16` to match the fixed-size
-    /// transaction ring.
-    pub fn from_transport<R: TransportStream + Send + 'static>(
-        sink: S,
-        stream: R,
+    /// Panics if there is no Tokio runtime, because the client has a task.
+    #[must_use]
+    pub fn from_stream<T>(stream: T, config: ClientConfig) -> Self
+    where
+        T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let has_broadcasts = config.unit_zero == UnitZero::Broadcast;
+        let protocol = Protocol::tcp(&config);
+        Self::new(Box::new(stream), None, protocol, has_broadcasts, config)
+    }
+
+    /// Connects to a device or a gateway that speaks RTU over TCP, within
+    /// [`ClientConfig::timeout`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError::Connect`] if that fails.
+    pub async fn connect_rtu_over_tcp(
+        addr: SocketAddr,
+        config: ClientConfig,
+    ) -> Result<Self, ClientError> {
+        let stream = TcpTransport::connect_stream(&tcp_config(&config), addr).await?;
+        Ok(Self::from_rtu_stream(stream, config))
+    }
+
+    /// Makes a client for RTU on a connection that is open and delivers bytes at once, such as
+    /// one of TCP.
+    ///
+    /// One request is on its way at a time, because RTU has no request number. For the same
+    /// reason a fault closes the connection: no answer in time, a damaged frame, an answer that
+    /// does not fit, or bytes that no request has asked for. So does a request that follows one
+    /// whose caller gave up, unless the answer to that one has come.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is no Tokio runtime, because the client has a task.
+    #[must_use]
+    pub fn from_rtu_stream<T>(stream: T, config: ClientConfig) -> Self
+    where
+        T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let timeout = core_time(config.timeout);
+        let mut settings = rtu::Config::over_tcp(timeout);
+        settings.send_timeout = config.send_timeout.map_or(timeout, core_time);
+        let protocol = Protocol::rtu(settings, &config);
+        Self::new(Box::new(stream), None, protocol, true, config)
+    }
+
+    /// Makes a client for RTU on a serial port, such as one that `SerialTransport::open` of
+    /// `rusty-modbus-rtu` has opened.
+    ///
+    /// `line` has the speed of the port and its times. The answer has
+    /// [`RtuConfig::response_timeout`], and not [`ClientConfig::timeout`].
+    ///
+    /// One request is on the line at a time. After a fault, the next one waits until the line
+    /// has been silent for [`RtuConfig::quiet_time`], and the client goes on.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is no Tokio runtime, because the client has a task.
+    #[must_use]
+    pub fn from_serial_port<T>(stream: T, line: &RtuConfig, config: ClientConfig) -> Self
+    where
+        T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let line = line.resolve();
+        let port = Port::new(line.character_time(), line.quiet_time());
+        let mut settings = rtu::Config::serial(line.timing(), core_time(line.response_timeout()));
+        settings.line = rtu::Line::Serial {
+            silence: line.timing().t3_5(),
+            quiet: core_time(line.quiet_time()),
+            turnaround: core_time(line.turnaround_time()),
+        };
+        // The port takes the bytes quickly, but sending ends when they have left.
+        let leaving = port.time_for(MAX_RTU_ADU_SIZE);
+        let send_timeout = config.send_timeout.unwrap_or(config.timeout);
+        settings.send_timeout = core_time(send_timeout.saturating_add(leaving));
+        let protocol = Protocol::rtu(settings, &config);
+        Self::new(Box::new(stream), Some(port), protocol, true, config)
+    }
+
+    fn new(
+        connection: Box<dyn Connection>,
+        port: Option<Port>,
+        protocol: Protocol,
+        has_broadcasts: bool,
         config: ClientConfig,
     ) -> Self {
-        let txn_mgr = Arc::new(TransactionManager::new());
-        let max_in_flight = config.max_in_flight.clamp(1, transaction::MAX_SLOTS);
-        let connected = Arc::new(AtomicBool::new(true));
-        let reuse_safety = txn_mgr.reuse_safety();
-        let lifecycle = ClientLifecycle::new(
-            max_in_flight,
-            Arc::clone(&txn_mgr),
-            Arc::clone(&connected),
-            Arc::clone(&reuse_safety),
-        );
-
-        debug!(
-            max_in_flight,
-            timeout = ?config.timeout,
-            shutdown_timeout = ?config.shutdown_timeout,
-            "initializing Modbus client transport"
-        );
-
-        let reader_handle = reader::spawn_reader(
-            stream,
-            Arc::clone(&txn_mgr),
-            Arc::clone(&connected),
-            Arc::clone(&reuse_safety),
-            lifecycle.task_stop_receiver(),
-        );
-
-        let deadline_txn_mgr = Arc::clone(&txn_mgr);
-        let deadline_handle = tokio::spawn(async move {
-            deadline_txn_mgr.run_deadline_scheduler().await;
-        });
-        lifecycle.install_tasks(reader_handle, deadline_handle);
-
+        debug!(?config, "starting a Modbus client");
+        let has_retries = config.retry.max_retries > 0;
+        let host = Host::new(connection, port, protocol, has_retries);
+        let task = tokio::spawn(host::run(Arc::clone(&host)));
         Self {
-            sink: tokio::sync::Mutex::new(sink),
-            txn_mgr,
-            config,
-            connected,
-            lifecycle,
-            reuse_safety,
+            owner: Arc::new(Owner {
+                host,
+                config,
+                has_broadcasts,
+                task: tokio::sync::Mutex::new(Some(task)),
+            }),
+            options: RequestOptions::new(),
         }
     }
 
-    /// Create a client over an RTU transport (RTU-over-TCP or serial).
+    /// Returns a handle whose requests have these options. It replaces those of this handle.
     ///
-    /// RTU is half-duplex: exactly one request may be outstanding at a time. This
-    /// constructor therefore forces `max_in_flight = 1`. Use
-    /// [`from_transport`](Self::from_transport) for Modbus/TCP, which supports full
-    /// 16-slot pipelining.
+    /// ```no_run
+    /// # async fn example(client: rusty_modbus_client::ModbusClient)
+    /// # -> Result<(), rusty_modbus_client::ClientError> {
+    /// use std::time::Duration;
+    /// use rusty_modbus_client::RequestOptions;
     ///
-    /// The transport finds the end of each response, and keeps a request back until the
-    /// line is free for it. Its errors have these results:
-    ///
-    /// - [`TransportError::FrameDropped`] fails the request that it names, and the client
-    ///   goes on.
-    /// - [`TransportError::NoAnswer`] fails the request that it names with
-    ///   [`ClientError::Timeout`]. The client goes on if the transport does. If not, no
-    ///   retry can go out, and the caller gets the timeout.
-    /// - [`TransportError::LineBusy`] fails the request that was not sent. It does not
-    ///   retire the session and is not retried.
-    /// - Any other error, except a timeout, ends the client.
-    ///
-    /// The transport has a time limit of its own for each answer. If
-    /// [`ClientConfig::timeout`] ends first, the caller gets its timeout, but the
-    /// transport still waits for that answer. On a serial port the next request then
-    /// waits too, and over TCP it closes the connection. The time that a request waits
-    /// for the line counts towards [`ClientConfig::timeout`].
-    ///
-    /// An RTU frame carries no transaction ID, so only the transport knows which request
-    /// a response belongs to. It has to return the response with the header that the
-    /// request was sent with, as the transports of `rusty-modbus-rtu` do. A response
-    /// with [`FrameHeader::Rtu`] goes to the request that is outstanding when the client
-    /// sees it, which can be a later one. An error that names such a header fails no
-    /// request, so the request waits for its timeout.
-    pub fn from_rtu_transport<R: TransportStream + Send + 'static>(
-        sink: S,
-        stream: R,
-        mut config: ClientConfig,
-    ) -> Self {
-        config.max_in_flight = 1;
-        Self::from_transport(sink, stream, config)
+    /// // This device needs up to 20 s for its answer.
+    /// let slow = client.with(RequestOptions::new().timeout(Duration::from_secs(20)));
+    /// let values = slow.read_holding_registers(client.unit_id(), 0, 10).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with(&self, options: RequestOptions) -> Self {
+        Self {
+            owner: Arc::clone(&self.owner),
+            options,
+        }
     }
 
-    /// Whether the client is currently connected.
+    /// Whether requests can still go out.
     ///
-    /// Reflects graceful close (peer FIN) and errors that end the transport, seen by the
-    /// background reader — it is **not** an active liveness probe. A benign idle
-    /// read timeout does not flip this to `false`, so a silently half-open
-    /// socket (e.g. a peer crash without RST) may report connected until TCP
-    /// keepalive probes fail. In-flight requests still fail with
-    /// [`ClientError::Timeout`] via the transaction deadline regardless.
+    /// This is what the client has seen of the connection. It does not ask the peer, so a peer
+    /// that vanished without a word can count as connected until TCP notices.
     #[must_use]
     pub fn is_connected(&self) -> bool {
-        self.lifecycle.is_running() && self.connected.load(Ordering::Acquire)
+        self.owner.host.is_connected()
     }
 
-    /// The default unit ID for this client.
+    /// The unit in the configuration. The client itself does not use it.
     #[must_use]
     pub fn unit_id(&self) -> UnitId {
-        self.config.unit_id
+        self.owner.config.unit_id
     }
 
-    /// Return the sticky local session reuse-safety verdict.
+    /// Whether the connection could be used again after this client.
     ///
-    /// A running client that has not observed a retirement condition reports
-    /// [`SessionReuseVerdict::NotQuiescent`].
-    /// [`SessionReuseVerdict::ReuseEligible`] is published only after graceful
-    /// shutdown has sealed admission, drained logical operations and transactions,
-    /// and joined the reader and deadline tasks. Any retirement reason is sticky,
-    /// with the first observed reason retained.
-    ///
-    /// This is not a peer health or liveness check and does not recover, return,
-    /// or reinsert either transport half.
+    /// This is [`SessionReuseVerdict::ReuseEligible`] only after a [`shutdown`](Self::shutdown)
+    /// in which every request was done and nothing was in doubt. The first reason against it
+    /// stays.
     #[must_use]
     pub fn session_reuse_verdict(&self) -> SessionReuseVerdict {
-        self.reuse_safety.verdict()
+        self.owner.host.verdict()
     }
 
-    /// Retire on validation errors produced only after a correlated typed response.
-    pub(crate) fn finish_typed_response<T>(
-        &self,
-        result: Result<T, ClientError>,
-    ) -> Result<T, ClientError> {
-        let reason = match result.as_ref().err() {
-            Some(ClientError::UnexpectedResponseEcho { .. }) => {
-                Some(SessionRetirementReason::TypedResponseEchoMismatch)
-            }
-            Some(
-                ClientError::Codec(_)
-                | ClientError::ShortResponse { .. }
-                | ClientError::UnexpectedResponseLength { .. }
-                | ClientError::UnexpectedResponsePadding { .. }
-                | ClientError::UnexpectedFileRecordSubResponseCount { .. }
-                | ClientError::InvalidDeviceIdentificationContinuation { .. }
-                | ClientError::DeviceIdentificationPaginationLimit { .. },
-            ) => Some(SessionRetirementReason::TypedResponseDataInvalid),
-            _ => None,
-        };
-        if let Some(reason) = reason {
-            self.reuse_safety.retire(reason);
-        }
-        result
+    /// Notes what a method found out about an answer that the core let through.
+    pub(crate) fn retire(&self, reason: SessionRetirementReason) {
+        self.owner.host.retire(reason);
     }
 
-    /// Gracefully seal admission and drain already-admitted operations.
+    /// Whether requests to unit 0 get no answer.
+    pub(crate) fn is_broadcast(&self, unit_id: UnitId) -> bool {
+        unit_id.is_broadcast() && self.owner.has_broadcasts
+    }
+
+    /// Sends a request PDU, and returns the PDU of the answer.
     ///
-    /// The configured [`ClientConfig::shutdown_timeout`] starts when admission
-    /// is sealed. If the deadline expires, remaining operations receive
-    /// [`ClientError::ShuttingDown`]. This method returns only after the
-    /// client-owned reader and deadline tasks have terminated.
+    /// This is for custom functions, and for programs that pass requests on. Every typed method
+    /// uses it. The answer comes from the right unit, has the function code of the request, and
+    /// fits what the request asks for, as far as the function is known. It is empty if no answer
+    /// is due, as after a broadcast.
+    ///
+    /// On RTU, a custom function needs [`RequestOptions::answer_length`]. A custom function is
+    /// sent again only after exception 0x06, unless [`RequestOptions::repeat`] says that it
+    /// changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError`] if the request cannot be sent, if no good answer comes, or if the
+    /// answer is an exception.
+    pub async fn request(&self, unit_id: UnitId, pdu: &[u8]) -> Result<Bytes, ClientError> {
+        let mut request = Request::new(unit_id.0, pdu);
+        request.answer_timeout = self.options.timeout.map(core_time);
+        request.repeat = self.options.repeat;
+        request.answer_length = self.options.answer_length;
+        request.accept_unused_bits = self.options.accept_unused_bits;
+        self.owner.host.exchange(request).await
+    }
+
+    /// Lets the requests on their way finish, and closes the connection.
+    ///
+    /// New requests fail with [`ClientError::NotConnected`], and those that still wait for one
+    /// of the [`max_in_flight`](ClientConfig::max_in_flight) places with
+    /// [`ClientError::ShuttingDown`]. The others have [`ClientConfig::shutdown_timeout`] from
+    /// the first call, and end with [`ClientError::ShuttingDown`] after that.
+    ///
+    /// When this returns, the task of the client has ended. If the future is dropped, the
+    /// shutdown goes on and still closes the connection, and another call waits for it.
     pub async fn shutdown(&self) {
-        debug!(
-            active = self.lifecycle.active_count(),
-            "shutting down Modbus client"
-        );
-        let deadline = saturating_instant_add(time::Instant::now(), self.config.shutdown_timeout);
-        self.lifecycle.shutdown(deadline).await;
+        self.end().await;
     }
 
-    /// Immediately cancel client work without waiting for task termination.
+    /// Like [`shutdown`](Self::shutdown), but returns the connection if it can be used again.
     ///
-    /// This operation is synchronous, idempotent, and does not require an
-    /// active Tokio runtime. A later [`shutdown`](Self::shutdown) call may be
-    /// used to join the client-owned tasks. It does not flush or close the
-    /// generic transport sink, and a cancelled send may already have written
-    /// some or all request bytes.
+    /// That is the case if [`session_reuse_verdict`](Self::session_reuse_verdict) is
+    /// [`SessionReuseVerdict::ReuseEligible`], if the client had not ended before this call, if
+    /// no other call has taken the connection, and if it is a `T`. If the future is dropped,
+    /// the connection closes.
+    pub async fn shutdown_and_take<T: 'static>(&self) -> Option<T> {
+        let taker = self.owner.host.taker();
+        self.end().await;
+        let connection: Box<dyn std::any::Any> = taker.take()?;
+        connection.downcast().ok().map(|connection| *connection)
+    }
+
+    /// Lets the client end, and waits for that.
+    async fn end(&self) {
+        let host = &self.owner.host;
+        host.seal(self.owner.config.shutdown_timeout);
+        let mut task = self.owner.task.lock().await;
+        if let Some(handle) = task.as_mut() {
+            let result = handle.await;
+            *task = None;
+            if result.is_err() {
+                host.retire(SessionRetirementReason::BackgroundTaskFailed);
+            }
+        }
+    }
+
+    /// Ends every request with [`ClientError::ShuttingDown`], and drops the connection.
+    ///
+    /// This does not wait, and needs no Tokio runtime. A frame that is being sent stops where
+    /// it is. [`shutdown`](Self::shutdown) can be called afterwards to wait for the end of the
+    /// task.
     pub fn abort(&self) {
-        debug!(
-            active = self.lifecycle.active_count(),
-            "aborting Modbus client"
-        );
-        self.lifecycle.abort(SessionRetirementReason::Aborted);
-    }
-
-    /// Send a raw request PDU and await the owned response.
-    ///
-    /// This is the core method used by all typed request methods.
-    #[tracing::instrument(
-        level = "debug",
-        skip(self, pdu_data, operation),
-        fields(
-            unit_id = unit_id.0,
-            function_code = function_code.code(),
-            pdu_len = pdu_data.len(),
-            txn_id = tracing::field::Empty,
-        )
-    )]
-    pub(crate) async fn send_request(
-        &self,
-        unit_id: UnitId,
-        function_code: FunctionCode,
-        pdu_data: &[u8],
-        pdu_len: u16,
-        attempt_deadline: time::Instant,
-        operation: &mut OperationGuard,
-    ) -> Result<OwnedResponsePdu, ClientError> {
-        if !self.connected.load(Ordering::Acquire) {
-            warn!("request rejected because client is disconnected");
-            return Err(ClientError::NotConnected);
-        }
-
-        // Lock before registration so a request cannot expire while queued for
-        // the sink and then be transmitted as an orphan.
-        let mut sink =
-            match poll_before_deadline_or_cancel(attempt_deadline, operation, self.sink.lock())
-                .await
-            {
-                PollOutcome::Ready(sink) => sink,
-                PollOutcome::Deadline => {
-                    warn!("request deadline elapsed while waiting for the transport sink");
-                    return Err(ClientError::Timeout);
-                }
-                PollOutcome::Cancelled => return Err(ClientError::ShuttingDown),
-            };
-
-        // Register transaction.
-        let (registration, mut rx) =
-            self.txn_mgr
-                .register_guarded(unit_id, function_code, attempt_deadline)?;
-        let txn_id = registration.transaction_id();
-        tracing::Span::current().record("txn_id", txn_id.0);
-        trace!(txn_id = txn_id.0, "registered Modbus transaction");
-
-        // Build MBAP frame.
-        let header = MbapHeader::new(txn_id.0, unit_id.0, pdu_len);
-        let frame = Frame {
-            header: FrameHeader::Mbap(header),
-            pdu: Bytes::copy_from_slice(pdu_data),
-        };
-
-        // If sending fails or reaches the deadline, remove the registration so
-        // the slot is not retained until a later scheduler pass.
-        let mut dispatch = DispatchGuard::armed(&self.reuse_safety);
-        match poll_before_deadline_or_cancel(attempt_deadline, operation, sink.send(frame)).await {
-            PollOutcome::Ready(Ok(())) => {}
-            PollOutcome::Ready(Err(e)) => {
-                warn!(txn_id = txn_id.0, error = %e, "failed to send Modbus request");
-                return Err(self.send_failed(e, &mut dispatch));
-            }
-            PollOutcome::Deadline => {
-                self.reuse_safety
-                    .retire(SessionRetirementReason::RequestTimedOut);
-                warn!(
-                    txn_id = txn_id.0,
-                    "Modbus request send reached its deadline"
-                );
-                return Err(ClientError::Timeout);
-            }
-            PollOutcome::Cancelled => {
-                return match rx.try_recv() {
-                    Ok(Ok(response)) => {
-                        dispatch.disarm();
-                        Ok(response)
-                    }
-                    Ok(Err(error)) => Err(error),
-                    Err(
-                        tokio::sync::oneshot::error::TryRecvError::Empty
-                        | tokio::sync::oneshot::error::TryRecvError::Closed,
-                    ) => Err(ClientError::ShuttingDown),
-                };
-            }
-        }
-        drop(sink);
-        trace!(txn_id = txn_id.0, "sent Modbus request frame");
-
-        // Await response via oneshot channel.
-        let response = match rx.await {
-            Ok(Ok(response)) => {
-                dispatch.disarm();
-                response
-            }
-            Ok(Err(error)) => return Err(error),
-            Err(_) => {
-                self.reuse_safety
-                    .retire(SessionRetirementReason::ResponseChannelClosed);
-                warn!(
-                    txn_id = txn_id.0,
-                    "response channel closed before completion"
-                );
-                return Err(ClientError::ShuttingDown);
-            }
-        };
-
-        let got = response.function_code();
-
-        debug!(
-            txn_id = txn_id.0,
-            response_function_code = got,
-            "received Modbus response"
-        );
-        Ok(response)
-    }
-
-    /// Send a broadcast write (Unit ID 0x00) — no response expected.
-    #[tracing::instrument(
-        level = "debug",
-        skip(self, pdu_data),
-        fields(unit_id = 0u8, pdu_len = pdu_data.len())
-    )]
-    pub(crate) async fn send_broadcast(&self, pdu_data: &[u8]) -> Result<(), ClientError> {
-        if !self.connected.load(Ordering::Acquire) {
-            warn!("broadcast rejected because client is disconnected");
-            return Err(ClientError::NotConnected);
-        }
-        let pdu_len = checked_pdu_length(pdu_data.len())?;
-
-        let mut operation = self.lifecycle.admit().await?;
-        if operation.is_cancelled() {
-            return Err(ClientError::ShuttingDown);
-        }
-
-        let header = MbapHeader::new(
-            0, // Transaction ID doesn't matter for broadcast.
-            0x00, pdu_len,
-        );
-        let frame = Frame {
-            header: FrameHeader::Mbap(header),
-            pdu: Bytes::copy_from_slice(pdu_data),
-        };
-
-        let mut sink = tokio::select! {
-            biased;
-            () = operation.cancelled() => return Err(ClientError::ShuttingDown),
-            sink = self.sink.lock() => sink,
-        };
-        let mut dispatch = DispatchGuard::armed(&self.reuse_safety);
-        let result = tokio::select! {
-            biased;
-            () = operation.cancelled() => return Err(ClientError::ShuttingDown),
-            result = sink.send(frame) => result,
-        };
-        match result {
-            Ok(()) => dispatch.disarm(),
-            Err(error) => return Err(self.send_failed(error, &mut dispatch)),
-        }
-        debug!("sent Modbus broadcast frame");
-
-        Ok(())
-    }
-
-    /// Retires the session after a failed send, unless nothing was sent.
-    fn send_failed(&self, error: TransportError, dispatch: &mut DispatchGuard<'_>) -> ClientError {
-        match error {
-            TransportError::LineBusy => dispatch.disarm(),
-            TransportError::Timeout => self
-                .reuse_safety
-                .retire(SessionRetirementReason::RequestTimedOut),
-            _ => self
-                .reuse_safety
-                .retire(SessionRetirementReason::SendFailed),
-        }
-        ClientError::Transport(error)
-    }
-
-    fn classify_attempt(
-        &self,
-        request_kind: RequestKind,
-        attempt: u32,
-        result: Result<OwnedResponsePdu, ClientError>,
-    ) -> AttemptDisposition {
-        match result {
-            Ok(OwnedResponsePdu::Exception(exc))
-                if exc.exception_code == ExceptionCode::Acknowledge =>
-            {
-                warn!(
-                    attempt,
-                    retry_suppression = "acknowledge_is_terminal",
-                    "returning terminal Modbus Acknowledge exception"
-                );
-                AttemptDisposition::Complete(Ok(OwnedResponsePdu::Exception(exc)))
-            }
-            Ok(OwnedResponsePdu::Exception(exc))
-                if exc.exception_code == ExceptionCode::ServerDeviceBusy
-                    && self.config.retry.is_retryable(exc.exception_code) =>
-            {
-                AttemptDisposition::Retry {
-                    reason: "server_device_busy",
-                    error: ClientError::Exception(exc),
-                }
-            }
-            Ok(response) => AttemptDisposition::Complete(Ok(response)),
-            Err(ClientError::Timeout) if request_kind == RequestKind::ReplaySafe => {
-                AttemptDisposition::Retry {
-                    reason: "attempt_timeout",
-                    error: ClientError::Timeout,
-                }
-            }
-            Err(ClientError::Transport(TransportError::Timeout))
-                if request_kind == RequestKind::ReplaySafe =>
-            {
-                AttemptDisposition::Retry {
-                    reason: "transport_timeout",
-                    error: ClientError::Transport(TransportError::Timeout),
-                }
-            }
-            Err(error @ ClientError::Timeout) => {
-                warn!(
-                    attempt,
-                    request_kind = request_kind.as_str(),
-                    retry_suppression = "ambiguous_mutation",
-                    "not retrying timed-out Modbus mutation"
-                );
-                AttemptDisposition::Complete(Err(error))
-            }
-            Err(error @ ClientError::Transport(TransportError::Timeout)) => {
-                warn!(
-                    attempt,
-                    request_kind = request_kind.as_str(),
-                    retry_suppression = "ambiguous_mutation",
-                    "not retrying transport timeout for Modbus mutation"
-                );
-                AttemptDisposition::Complete(Err(error))
-            }
-            Err(error) => AttemptDisposition::Complete(Err(error)),
-        }
-    }
-
-    /// Send a request with retry logic.
-    #[tracing::instrument(
-        level = "debug",
-        skip(self, pdu_data),
-        fields(
-            unit_id = unit_id.0,
-            function_code = function_code.code(),
-            request_kind = request_kind.as_str(),
-            max_retries = self.config.retry.max_retries
-        )
-    )]
-    pub(crate) async fn send_with_retry(
-        &self,
-        unit_id: UnitId,
-        function_code: FunctionCode,
-        pdu_data: &[u8],
-        request_kind: RequestKind,
-    ) -> Result<OwnedResponsePdu, ClientError> {
-        if !self.connected.load(Ordering::Acquire) {
-            warn!("request rejected because client is disconnected");
-            return Err(ClientError::NotConnected);
-        }
-        let pdu_len = checked_pdu_length(pdu_data.len())?;
-
-        // Admit one logical operation and retain the permit across all attempts
-        // and backoff sleeps.
-        let mut operation = self.lifecycle.admit().await?;
-
-        let operation_start = time::Instant::now();
-        let budget = operation_budget(
-            self.config.timeout,
-            self.config.retry.retry_delay,
-            self.config.retry.max_retries,
-        );
-        let operation_deadline = saturating_instant_add(operation_start, budget);
-        debug!(
-            request_kind = request_kind.as_str(),
-            operation_budget = ?budget,
-            operation_deadline = ?operation_deadline,
-            "admitted Modbus operation"
-        );
-
-        let mut attempts_made = 0u32;
-        let mut last_error = None;
-        loop {
-            if operation.is_cancelled() {
-                return Err(ClientError::ShuttingDown);
-            }
-            if time::Instant::now() >= operation_deadline {
-                return Err(ClientError::RetriesExhausted {
-                    attempts: attempts_made,
-                    last_error: Box::new(last_error.unwrap_or(ClientError::Timeout)),
-                });
-            }
-
-            let attempt_start = time::Instant::now();
-            let attempt_deadline =
-                saturating_instant_add(attempt_start, self.config.timeout).min(operation_deadline);
-            attempts_made = attempts_made.saturating_add(1);
-            debug!(
-                attempt = attempts_made,
-                request_kind = request_kind.as_str(),
-                attempt_deadline = ?attempt_deadline,
-                "starting Modbus request attempt"
-            );
-
-            let result = self
-                .send_request(
-                    unit_id,
-                    function_code,
-                    pdu_data,
-                    pdu_len,
-                    attempt_deadline,
-                    &mut operation,
-                )
-                .await;
-
-            // Without a request number (RTU-over-TCP), the connection closes after a
-            // timeout, and a retry cannot go out. The device is still what failed.
-            if let Err(
-                ClientError::NotConnected | ClientError::Transport(TransportError::Disconnected),
-            ) = result
-                && let Some(
-                    timeout @ (ClientError::Timeout
-                    | ClientError::Transport(TransportError::Timeout)),
-                ) = last_error
-            {
-                return Err(ClientError::RetriesExhausted {
-                    attempts: attempts_made,
-                    last_error: Box::new(timeout),
-                });
-            }
-
-            let (retry_reason, error) =
-                match self.classify_attempt(request_kind, attempts_made, result) {
-                    AttemptDisposition::Complete(result) => return result,
-                    AttemptDisposition::Retry { reason, error } => (reason, error),
-                };
-
-            warn!(
-                attempt = attempts_made,
-                request_kind = request_kind.as_str(),
-                retry_reason,
-                "Modbus request attempt is retryable"
-            );
-            last_error = Some(error);
-
-            if attempts_made > self.config.retry.max_retries || attempts_made == u32::MAX {
-                return Err(ClientError::RetriesExhausted {
-                    attempts: attempts_made,
-                    last_error: Box::new(last_error.expect("retryable attempt recorded an error")),
-                });
-            }
-
-            let backoff_deadline =
-                saturating_instant_add(time::Instant::now(), self.config.retry.retry_delay)
-                    .min(operation_deadline);
-            debug!(
-                attempt = attempts_made,
-                retry_reason,
-                backoff_deadline = ?backoff_deadline,
-                "waiting before Modbus request retry"
-            );
-            tokio::select! {
-                biased;
-                () = operation.cancelled() => return Err(ClientError::ShuttingDown),
-                () = time::sleep_until(backoff_deadline) => {}
-            }
-        }
+        self.owner.host.abort(SessionRetirementReason::Aborted);
     }
 }
 
-impl<S: TransportSink + Send + 'static> Drop for ModbusClient<S> {
-    fn drop(&mut self) {
-        self.lifecycle
-            .abort(SessionRetirementReason::FinalOwnerDropped);
-        self.lifecycle.abort_coordinator();
+fn tcp_config(config: &ClientConfig) -> TcpConfig {
+    TcpConfig {
+        connect_timeout: config.timeout,
+        ..TcpConfig::default()
     }
 }
 
-impl<S: TransportSink + Send + 'static> std::fmt::Debug for ModbusClient<S> {
+impl std::fmt::Debug for ModbusClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ModbusClient")
-            .field("unit_id", &self.config.unit_id)
+            .field("unit_id", &self.unit_id())
             .field("connected", &self.is_connected())
-            .field("lifecycle", &self.lifecycle.phase_name())
-            .field("active", &self.lifecycle.active_count())
-            .field("pending", &self.txn_mgr.pending_count())
+            .field("active", &self.owner.host.active())
             .field("session_reuse_verdict", &self.session_reuse_verdict())
             .finish_non_exhaustive()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn checked_pdu_length_accepts_modbus_bounds() {
-        assert_eq!(checked_pdu_length(1).unwrap(), 1);
-        assert_eq!(checked_pdu_length(MAX_PDU_SIZE).unwrap(), 253);
-    }
-
-    #[test]
-    fn checked_pdu_length_rejects_empty_pdu() {
-        assert!(matches!(
-            checked_pdu_length(0),
-            Err(ClientError::Transport(TransportError::Frame(
-                FrameError::InvalidPduLength {
-                    length: 0,
-                    minimum: 1,
-                }
-            )))
-        ));
-    }
-
-    #[test]
-    fn checked_pdu_length_rejects_oversized_pdu() {
-        assert!(matches!(
-            checked_pdu_length(MAX_PDU_SIZE + 1),
-            Err(ClientError::Transport(TransportError::Frame(
-                FrameError::PduLengthOverflow {
-                    length,
-                    maximum: MAX_PDU_SIZE,
-                }
-            ))) if length == MAX_PDU_SIZE + 1
-        ));
-    }
-
-    #[test]
-    fn operation_budget_and_deadline_arithmetic_saturate_without_panicking() {
-        assert_eq!(
-            operation_budget(Duration::MAX, Duration::MAX, u32::MAX),
-            Duration::MAX
-        );
-
-        let start = time::Instant::now();
-        assert!(saturating_instant_add(start, Duration::MAX) >= start);
     }
 }

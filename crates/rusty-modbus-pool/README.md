@@ -95,8 +95,8 @@ exit and rollback of any reservation owned by a stopped priority-maintenance
 task, whether it is connecting, backing off, or waiting on the standing-policy
 fallback. It also includes a blocked pool-owned priority probe: cooperative stop
 cancels the read, aborts its client, and then waits without further cancellation
-selection for reusable-session shutdown to join the client reader and deadline
-tasks before maintenance is considered quiescent.
+selection for reusable-session shutdown to join the task of the client before
+maintenance is considered quiescent.
 
 The wait boundary deliberately excludes caller-owned checked-out raw leases,
 reusable client sessions, and pending demand connector futures. Pool-owned probe
@@ -255,11 +255,9 @@ This opt-in behavior does not close TCP-013, PR-403, or F-018.
 
 Before checkout charges an idle entry active, the pool passively inspects each
 same-address candidate. The periodic health sweep performs the same inspection
-for every idle priority and non-priority entry. It checks bytes already buffered
-by the framed decoder, then performs one non-consuming `poll_peek` on the socket.
-Queued input is adverse even when it could decode as a valid Modbus frame. Peer
-EOF, a socket error, and defensively mismatched transport halves are also
-adverse. The exact idle connection is retired without consuming or logging its
+for every idle priority and non-priority entry. It performs one non-consuming
+`poll_peek` on the socket. Queued input is adverse even when it could decode as a
+valid Modbus frame. Peer EOF and a socket error are also adverse. The exact idle connection is retired without consuming or logging its
 bytes; checkout continues to another candidate or a normal new reservation.
 
 Priority connections remain protected from age and capacity eviction, but a
@@ -289,7 +287,7 @@ not close TCP-013, F-018, or PR-403.
 Each passive retirement emits one `DEBUG` event with target
 `rusty_modbus_pool::idle_validation` and message
 `idle_tcp_connection_passively_retired`. Its bounded fields are `reason`
-(`queued_input`, `peer_closed`, `socket_error`, `mismatched_halves`, or `other`),
+(`queued_input`, `peer_closed`, `socket_error`, or `other`),
 `trigger` (`checkout`, `health_sweep`, or feature-gated `priority_probe`), and
 boolean `is_priority`. Addresses, payload bytes, Unit IDs, and error text are not
 recorded.
@@ -367,13 +365,11 @@ let client = pool
 # }
 ```
 
-`PooledConnection::into_retiring_client` transfers both TCP halves and the
-active capacity charge to the existing `ModbusClient` transaction engine. This
-is a conservative borrower-isolation fence: after both client-owned halves are
-gone, capacity is released exactly once, waiters are notified, and the
-connection is retired instead of inserted into idle. It always retires,
-including after a healthy session and during pool shutdown. Safe reuse of a
-healthy client session is intentionally not provided.
+`PooledConnection::into_retiring_client` moves the connection and its active capacity
+charge into a `ModbusClient`. When the client closes the connection, the capacity is
+released exactly once and waiters are notified. That can be earlier than the last handle
+of the client goes. The connection always retires, also after a healthy session and
+during pool shutdown.
 
 The fence prevents a timed-out, cancelled, or delayed response from one handed-
 off session from reaching a later pool borrower on the same TCP connection. It
@@ -384,7 +380,8 @@ mitigated and TCP-013 remains open. Without the `client` feature, the optional
 client dependency and both handoff APIs are absent. Raw drop retirement still
 applies. This handoff remains available after direct raw-half access because it
 can never return idle; prior raw access does not make starting another operation
-semantically safe. The facade crate's `pool` feature enables the handoffs.
+semantically safe. If the raw halves hold bytes that nobody has taken, the client
+starts without a connection. The facade crate's `pool` feature enables the handoffs.
 
 ## Verdict-gated reusable client handoff
 
@@ -421,12 +418,17 @@ lease is retired. `addr()` does not disqualify it. An already-retired lease
 returns `ReusableClientHandoffError::LeaseUnavailable` rather than panicking.
 
 Only consuming `shutdown_and_return` can reinsert the TCP connection, and only
-after graceful shutdown joins all client tasks and the final local
+after graceful shutdown joins the task of the client and the final local
 `SessionReuseVerdict` is exactly `ReuseEligible`. Timeout, post-dispatch
 cancellation, malformed, mismatched, unknown, duplicate, or typed-invalid
-responses, reader failure, abort, an incomplete shutdown, wrapper drop, recovery
+responses, read failure, abort, an incomplete shutdown, wrapper drop, recovery
 failure, and pool shutdown all retire the connection and release capacity
 without inserting it into idle.
+
+A server on Modbus/TCP may answer a write to unit 0, which this client sends as a
+broadcast. That answer is no reason to retire the connection, also if it comes when
+the next session has it. Dropping the wrapper ends its client, also if a clone of it
+is still held.
 
 This is a local synchronization-safety contract, not a peer-health guarantee. It
 assumes a conforming peer does not invent a future duplicate after all valid
@@ -446,8 +448,9 @@ the wrapper with `shutdown_and_return`. Raw drop always retires.
 
 Each `PooledClientSession` lifecycle emits exactly one structured tracing event
 with target `rusty_modbus_pool::client_handoff` and message
-`pooled_client_session_completed`. Expected outcomes use `DEBUG`; an internal
-`transport_recovery_failed` outcome uses `WARN`. For example, an application can
+`pooled_client_session_completed`. Expected outcomes use `DEBUG`;
+`transport_recovery_failed` uses `WARN`. It means that the session was clean, but its
+client had already been shut down, which closes the connection. For example, an application can
 enable these events with an `EnvFilter` directive such as
 `rusty_modbus_pool::client_handoff=debug`.
 

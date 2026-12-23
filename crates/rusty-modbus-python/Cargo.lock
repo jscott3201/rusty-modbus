@@ -573,7 +573,9 @@ dependencies = [
  "bytes",
  "parking_lot",
  "rusty-modbus-codec",
+ "rusty-modbus-core",
  "rusty-modbus-frame",
+ "rusty-modbus-rtu",
  "rusty-modbus-tcp",
  "rusty-modbus-types",
  "thiserror",
@@ -620,10 +622,17 @@ dependencies = [
  "rusty-modbus-client",
  "rusty-modbus-frame",
  "rusty-modbus-server",
- "rusty-modbus-tcp",
  "rusty-modbus-tls",
  "rusty-modbus-types",
  "tokio",
+]
+
+[[package]]
+name = "rusty-modbus-rtu"
+version = "0.2.0"
+dependencies = [
+ "rusty-modbus-core",
+ "thiserror",
 ]
 
 [[package]]

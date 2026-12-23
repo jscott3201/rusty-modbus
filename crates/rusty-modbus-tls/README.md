@@ -8,6 +8,12 @@ records evidence for TLS transport, the authentication modes, and role parsing.
 These primitives do not by themselves provide a composed secured server or
 interoperability evidence.
 
+`TlsTransport::connect_stream` opens a connection for `ModbusClient::from_stream` of
+[`rusty-modbus-client`](../rusty-modbus-client/README.md). `TlsTransport::connect` returns two
+halves that send and receive frames. `TlsClientConfig::connect_timeout` limits the TCP
+connection, and not the TLS handshake after it. `read_timeout` and `write_timeout` count for the
+two halves only, because the client has its own limits.
+
 `TlsServerAcceptor::new(&TlsServerConfig)` reuses the existing TLS 1.3 and
 512-byte fragment configuration. Its `accept(admitted_tcp_socket, read_timeout,
 write_timeout)` consumes a caller-owned socket, preserves socket options and

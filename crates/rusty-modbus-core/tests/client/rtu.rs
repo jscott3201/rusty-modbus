@@ -604,6 +604,27 @@ fn a_request_that_was_given_up_keeps_the_line_until_its_own_answer_comes() {
     }
 }
 
+#[test]
+fn a_client_has_a_place_when_it_would_take_a_request() {
+    let mut host = Host::new(serial());
+    assert!(host.0.has_place());
+    let given_up = host.submit(ms(0), READ);
+    assert!(!host.0.has_place());
+    host.take_send(given_up);
+    host.0.cancel(ms(1), given_up);
+    host.events();
+    // Its frame is still being sent.
+    assert!(!host.0.has_place());
+    host.0.on_sent(ms(2));
+    // The line stays taken, but the next request can wait for it in the client.
+    assert!(host.0.has_place());
+    host.submit(ms(3), READ);
+    assert!(!host.0.has_place());
+    host.0.on_closed(ms(4));
+    host.events();
+    assert!(!host.0.has_place());
+}
+
 /// A times out. B is sent and given up. The late answer to A arrives, and has another
 /// length. If it freed the line, the answer to B would be taken for the one to C.
 #[test]
@@ -1034,6 +1055,19 @@ fn unused_bits_fail_the_request_and_leave_the_line_free() {
             100 + SILENCE
         };
         assert_eq!(host.time_to_send(ms(100)), ms(free));
+    }
+}
+
+#[test]
+fn a_request_can_accept_unused_bits() {
+    for config in [serial(), over_tcp()] {
+        let mut host = Host::new(config);
+        let mut request = Request::new(1, &[0x01, 0, 0, 0, 3]);
+        request.accept_unused_bits = true;
+        let id = host.send_with(ms(0), &request);
+        let answered = host.receive(ms(1), &adu(1, &[0x01, 1, 0x0A]));
+        assert_eq!(answered, Some(id));
+        host.assert_done(&[(id, Ok(()))]);
     }
 }
 

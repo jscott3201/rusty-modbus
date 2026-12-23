@@ -5,13 +5,11 @@
 
 use std::time::Duration;
 
-use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use rusty_modbus_client::{ClientConfig, ClientError, ModbusClient, RetryConfig};
 use rusty_modbus_frame::frame::FrameHeader;
 use rusty_modbus_frame::{Frame, MbapCodec};
 use rusty_modbus_sim::ModbusSimulator;
-use rusty_modbus_tcp::{TransportError, TransportSink, TransportStream};
 use rusty_modbus_types::{ExceptionCode, MbapHeader, UnitId};
 use tokio::io::DuplexStream;
 use tokio::time::{Instant, timeout};
@@ -29,31 +27,10 @@ pub const fn ms(time: u64) -> Duration {
     Duration::from_millis(time)
 }
 
-type InMemory = Framed<DuplexStream, MbapCodec>;
-
-pub struct Sink(SplitSink<InMemory, Frame>);
-
-impl TransportSink for Sink {
-    async fn send(&mut self, frame: Frame) -> Result<(), TransportError> {
-        Ok(self.0.send(frame).await?)
-    }
-}
-
-struct Stream(SplitStream<InMemory>);
-
-impl TransportStream for Stream {
-    async fn recv(&mut self) -> Result<Frame, TransportError> {
-        Ok(self.0.next().await.ok_or(TransportError::Disconnected)??)
-    }
-}
-
-pub type Client = ModbusClient<Sink>;
-
 /// A client that tries each request once.
-pub fn client(simulator: &ModbusSimulator) -> Client {
+pub fn client(simulator: &ModbusSimulator) -> ModbusClient {
     let end = simulator.connect_in_memory().unwrap();
-    let (sink, stream) = Framed::new(end, MbapCodec).split();
-    ModbusClient::from_transport(Sink(sink), Stream(stream), client_config())
+    ModbusClient::from_stream(end, client_config())
 }
 
 pub fn client_config() -> ClientConfig {
@@ -71,9 +48,6 @@ pub fn client_config() -> ClientConfig {
 pub fn timed_out<T: std::fmt::Debug>(result: Result<T, ClientError>) -> bool {
     match result {
         Err(ClientError::Timeout) => true,
-        Err(ClientError::RetriesExhausted { last_error, .. }) => {
-            matches!(*last_error, ClientError::Timeout)
-        }
         other => panic!("expected no answer, and got {other:?}"),
     }
 }
@@ -82,7 +56,6 @@ pub fn timed_out<T: std::fmt::Debug>(result: Result<T, ClientError>) -> bool {
 pub fn exception<T: std::fmt::Debug>(result: Result<T, ClientError>) -> ExceptionCode {
     match result {
         Err(ClientError::Exception(answer)) => answer.exception_code,
-        Err(ClientError::RetriesExhausted { last_error, .. }) => exception::<T>(Err(*last_error)),
         other => panic!("expected an exception, and got {other:?}"),
     }
 }
@@ -95,7 +68,7 @@ pub async fn timed<T>(future: impl Future<Output = T>) -> (Duration, T) {
 }
 
 /// A connection for requests that a client does not send, and to see each answer.
-pub struct Wire(InMemory);
+pub struct Wire(Framed<DuplexStream, MbapCodec>);
 
 impl Wire {
     pub fn new(simulator: &ModbusSimulator) -> Self {

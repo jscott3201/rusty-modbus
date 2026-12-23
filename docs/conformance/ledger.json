@@ -7,7 +7,7 @@
     "as_of": "2026-09-09",
     "review_seed": "Externally supplied, gitignored forward-plan review matrix read from the local planning bundle on 2026-08-23; historical seed only and not a clean-checkout dependency",
     "requirement_count": 70,
-    "test_count": 58
+    "test_count": 59
   },
   "certification_notice": "This ledger reports repository-scoped evidence for named profiles. It does not state or imply Modbus Organization conformance testing or certification.",
   "documents": [
@@ -833,10 +833,13 @@
           "path": "crates/rusty-modbus-core/src/server/bits.rs"
         },
         {
-          "path": "crates/rusty-modbus-client/src/methods/mod.rs"
+          "path": "crates/rusty-modbus-core/src/client/place.rs"
         },
         {
           "path": "crates/rusty-modbus-client/src/methods/coils.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/answer.rs"
         }
       ],
       "test_ids": [
@@ -846,7 +849,7 @@
         "spec_response_encode"
       ],
       "evidence_gap": {
-        "detail": "Gateway raw forwarding does not use typed client methods, so it does not validate response padding against the initiating request quantity.",
+        "detail": "The gateway forwards an answer in which unused bits are set, so that the client that asked can check them.",
         "owner": "maintainers",
         "follow_up": "PR-402",
         "profiles": [
@@ -879,7 +882,7 @@
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "Gateway raw forwarding validates response envelope identity but does not invoke typed request-aware padding validation."
+          "reason": "The gateway checks an answer against its request, but forwards one in which unused bits are set."
         },
         {
           "profile": "simulator",
@@ -925,6 +928,9 @@
         },
         {
           "path": "crates/rusty-modbus-client/src/methods/registers.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/answer.rs"
         }
       ],
       "test_ids": [
@@ -935,7 +941,7 @@
         "spec_response_encode"
       ],
       "evidence_gap": {
-        "detail": "The RTU-over-TCP transport checks the byte count of a register response against its request before the gateway forwards it. No conformance test shows this for the gateway.",
+        "detail": "The client of the gateway checks the byte count of a register response against its request before the gateway forwards it. No conformance test shows this for the gateway.",
         "owner": "maintainers",
         "follow_up": "PR-402",
         "profiles": [
@@ -968,7 +974,7 @@
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The transport checks the quantity of a response before the gateway forwards it, but no conformance test shows this."
+          "reason": "The client of the gateway checks the quantity of a response before the gateway forwards it, but no conformance test shows this."
         },
         {
           "profile": "simulator",
@@ -1004,13 +1010,16 @@
           "path": "crates/rusty-modbus-core/src/server/answer.rs"
         },
         {
-          "path": "crates/rusty-modbus-client/src/methods/mod.rs"
+          "path": "crates/rusty-modbus-core/src/client/place.rs"
         },
         {
           "path": "crates/rusty-modbus-client/src/methods/coils.rs"
         },
         {
           "path": "crates/rusty-modbus-client/src/methods/registers.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/rtu/answer.rs"
         }
       ],
       "test_ids": [
@@ -1022,7 +1031,7 @@
         "spec_owned_response"
       ],
       "evidence_gap": {
-        "detail": "The RTU-over-TCP transport checks the quantity of a response against its request before the gateway forwards it. No conformance test shows this for the gateway.",
+        "detail": "The client of the gateway checks the quantity of a response against its request before the gateway forwards it. No conformance test shows this for the gateway.",
         "owner": "maintainers",
         "follow_up": "PR-402",
         "profiles": [
@@ -1044,7 +1053,7 @@
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The transport checks the quantity of a response before the gateway forwards it, but no conformance test shows this."
+          "reason": "The client of the gateway checks the quantity of a response before the gateway forwards it, but no conformance test shows this."
         },
         {
           "profile": "rtu-over-tcp-extension",
@@ -1347,7 +1356,7 @@
           "path": "crates/rusty-modbus-gateway/src/translator.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/rtu_tcp.rs"
+          "path": "crates/rusty-modbus-core/src/client/request.rs"
         }
       ],
       "test_ids": [
@@ -1370,13 +1379,13 @@
           "profile": "gateway",
           "disposition": "supported",
           "evidence": "implemented",
-          "reason": "The gateway forwards raw response PDUs and has no retryable exception set."
+          "reason": "The gateway passes the exception on, and sends the request once."
         },
         {
           "profile": "rtu-over-tcp-extension",
           "disposition": "supported",
           "evidence": "implemented",
-          "reason": "The RTU-over-TCP layer provides transport framing and has no retryable exception set."
+          "reason": "The client returns the exception, and does not send the request again."
         }
       ]
     },
@@ -1643,7 +1652,7 @@
           "path": "crates/rusty-modbus-tcp/src/transport.rs"
         },
         {
-          "path": "crates/rusty-modbus-client/src/transaction.rs"
+          "path": "crates/rusty-modbus-core/src/client/tcp.rs"
         }
       ],
       "test_ids": [
@@ -1697,7 +1706,7 @@
           "path": "crates/rusty-modbus-tcp/src/transport.rs"
         },
         {
-          "path": "crates/rusty-modbus-client/src/transaction.rs"
+          "path": "crates/rusty-modbus-core/src/client/tcp.rs"
         }
       ],
       "test_ids": [
@@ -1751,7 +1760,7 @@
           "path": "crates/rusty-modbus-tcp/src/transport.rs"
         },
         {
-          "path": "crates/rusty-modbus-client/src/transaction.rs"
+          "path": "crates/rusty-modbus-core/src/client/tcp.rs"
         }
       ],
       "test_ids": [
@@ -1805,7 +1814,7 @@
           "path": "crates/rusty-modbus-tcp/src/transport.rs"
         },
         {
-          "path": "crates/rusty-modbus-client/src/transaction.rs"
+          "path": "crates/rusty-modbus-core/src/client/tcp.rs"
         }
       ],
       "test_ids": [
@@ -1895,7 +1904,7 @@
       "owner": "maintainers",
       "implementation_refs": [
         {
-          "path": "crates/rusty-modbus-client/src/transaction.rs"
+          "path": "crates/rusty-modbus-core/src/client/tcp.rs"
         }
       ],
       "test_ids": [
@@ -1935,10 +1944,10 @@
           "path": "crates/rusty-modbus-client/src/error.rs"
         },
         {
-          "path": "crates/rusty-modbus-client/src/reader.rs"
+          "path": "crates/rusty-modbus-core/src/rtu/answer.rs"
         },
         {
-          "path": "crates/rusty-modbus-client/src/transaction.rs"
+          "path": "crates/rusty-modbus-core/src/client/tcp.rs"
         }
       ],
       "test_ids": [
@@ -1975,10 +1984,17 @@
         },
         {
           "path": "crates/rusty-modbus-gateway/src/gateway.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/client/tcp.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-client/src/config.rs"
         }
       ],
       "test_ids": [
         "spec_gateway",
+        "spec_pool",
         "spec_unit_id"
       ],
       "evidence_gap": null,
@@ -2108,10 +2124,10 @@
           "path": "crates/rusty-modbus-client/src/client.rs"
         },
         {
-          "path": "crates/rusty-modbus-client/src/lifecycle.rs"
+          "path": "crates/rusty-modbus-client/src/host.rs"
         },
         {
-          "path": "crates/rusty-modbus-client/src/transaction.rs"
+          "path": "crates/rusty-modbus-core/src/client/tcp.rs"
         },
         {
           "path": "crates/rusty-modbus-python/src/client.rs"
@@ -2245,10 +2261,10 @@
           "path": "crates/rusty-modbus-client/src/session.rs"
         },
         {
-          "path": "crates/rusty-modbus-client/src/lifecycle.rs"
+          "path": "crates/rusty-modbus-client/src/host.rs"
         },
         {
-          "path": "crates/rusty-modbus-client/src/transaction.rs"
+          "path": "crates/rusty-modbus-core/src/client/tcp.rs"
         }
       ],
       "test_ids": [
@@ -2327,10 +2343,7 @@
           "path": "crates/rusty-modbus-rtu/src/config.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/serial.rs"
-        },
-        {
-          "path": "crates/rusty-modbus-rtu/src/unit_id.rs"
+          "path": "crates/rusty-modbus-core/src/client/rtu.rs"
         }
       ],
       "test_ids": [
@@ -2502,10 +2515,10 @@
           "path": "crates/rusty-modbus-rtu/src/config.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/serial.rs"
+          "path": "crates/rusty-modbus-client/src/host.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/link.rs"
+          "path": "crates/rusty-modbus-core/src/client/rtu.rs"
         }
       ],
       "test_ids": [
@@ -2717,10 +2730,10 @@
           "path": "crates/rusty-modbus-rtu/src/config.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/serial.rs"
+          "path": "crates/rusty-modbus-client/src/host.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/link.rs"
+          "path": "crates/rusty-modbus-core/src/client/rtu.rs"
         },
         {
           "path": "crates/rusty-modbus-core/src/rtu/length.rs"
@@ -2773,10 +2786,10 @@
           "path": "crates/rusty-modbus-rtu/src/config.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/serial.rs"
+          "path": "crates/rusty-modbus-client/src/host.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/link.rs"
+          "path": "crates/rusty-modbus-core/src/client/rtu.rs"
         },
         {
           "path": "crates/rusty-modbus-core/src/rtu/length.rs"
@@ -2834,10 +2847,10 @@
           "path": "crates/rusty-modbus-rtu/src/config.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/serial.rs"
+          "path": "crates/rusty-modbus-client/src/host.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/link.rs"
+          "path": "crates/rusty-modbus-core/src/client/rtu.rs"
         }
       ],
       "test_ids": [
@@ -2883,7 +2896,7 @@
           "path": "crates/rusty-modbus-rtu/src/config.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/serial.rs"
+          "path": "crates/rusty-modbus-core/src/client/rtu.rs"
         }
       ],
       "test_ids": [
@@ -2954,7 +2967,7 @@
           "path": "crates/rusty-modbus-frame/src/rtu_tcp.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/rtu_tcp.rs"
+          "path": "crates/rusty-modbus-core/src/client/rtu.rs"
         },
         {
           "path": "docs/adr/0004-rtu-over-tcp-framing-policy.md"
@@ -2994,7 +3007,7 @@
           "path": "crates/rusty-modbus-frame/src/rtu_tcp.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/rtu_tcp.rs"
+          "path": "crates/rusty-modbus-core/src/client/rtu.rs"
         }
       ],
       "test_ids": [
@@ -3030,7 +3043,7 @@
           "path": "crates/rusty-modbus-frame/src/rtu_tcp.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/rtu_tcp.rs"
+          "path": "crates/rusty-modbus-core/src/client/rtu.rs"
         }
       ],
       "test_ids": [
@@ -3065,7 +3078,7 @@
           "path": "crates/rusty-modbus-frame/src/rtu_tcp.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/rtu_tcp.rs"
+          "path": "crates/rusty-modbus-core/src/client/rtu.rs"
         }
       ],
       "test_ids": [
@@ -3490,6 +3503,7 @@
         }
       ],
       "test_ids": [
+        "spec_client_connections",
         "spec_client_server",
         "spec_server_function_codes"
       ],
@@ -3776,10 +3790,10 @@
           "path": "crates/rusty-modbus-core/src/rtu/assembler.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/serial.rs"
+          "path": "crates/rusty-modbus-client/src/host.rs"
         },
         {
-          "path": "crates/rusty-modbus-rtu/src/link.rs"
+          "path": "crates/rusty-modbus-core/src/client/rtu.rs"
         }
       ],
       "test_ids": [
@@ -4116,6 +4130,14 @@
         "APP-012",
         "APP-013",
         "APP-020"
+      ],
+      "category": null
+    },
+    {
+      "id": "spec_client_connections",
+      "path": "crates/rusty-modbus-conformance/tests/spec_client_connections.rs",
+      "requirement_ids": [
+        "CONF-001"
       ],
       "category": null
     },
@@ -4475,6 +4497,7 @@
       "id": "spec_pool",
       "path": "crates/rusty-modbus-conformance/tests/spec_pool.rs",
       "requirement_ids": [
+        "TCP-008",
         "TCP-013",
         "TCP-014"
       ],
@@ -5138,7 +5161,7 @@
       "priority": "P1",
       "confidence": "Verified source finding / normative gap",
       "status": "closed",
-      "status_reason": "Closed for typed TCP and RTU client methods by exact request-aware response-shape validation and intrinsic even-byte register decoding. Gateway raw forwarding remains a gateway-owned gap assigned to PR-402.",
+      "status_reason": "Closed for all methods of the client by a check of every answer against its request in the client core, and by register decoding that needs an even number of bytes. The gateway uses the same check, but forwards an answer in which unused bits are set. The rest is assigned to PR-402.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-202"
@@ -5155,7 +5178,7 @@
       "priority": "P1",
       "confidence": "Verified source finding / safety gap",
       "status": "closed",
-      "status_reason": "Closed for typed TCP and physical RTU clients by explicit replay-safe versus mutating request classification. Response and transport timeouts can replay reads but are terminal for writes; spec_client_retry_policy and client_tests cover dropped responses, transport timeouts, FC15, and write-before-read FC17.",
+      "status_reason": "Closed by a client core that knows which functions only read. A lost answer can repeat a read but not a write, and a send that fails or takes too long closes the connection. spec_client_retry_policy and client_tests cover dropped responses, sends that take too long, FC15, and write-before-read FC17.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-203"
@@ -5171,7 +5194,7 @@
       "priority": "P1",
       "confidence": "Verified source finding / normative gap",
       "status": "closed",
-      "status_reason": "Closed by removing Acknowledge from the default retry set and making exception 0x05 terminal even when configured manually. The typed exception remains available for application-owned completion handling, with direct evidence in spec_client_retry_policy.",
+      "status_reason": "Closed by sending a request again only after exception 0x06. No setting changes that for exception 0x05. The typed exception remains available for application-owned completion handling, with direct evidence in spec_client_retry_policy.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-203"
@@ -5186,7 +5209,7 @@
       "priority": "P2",
       "confidence": "Verified source finding",
       "status": "closed",
-      "status_reason": "Closed by storing absolute attempt deadlines in the fixed 16-slot ring and scheduling the nearest deadline through race-safe notifications. Client unit tests cover exact expiry, earlier registration wakeup, idle waiting, response races, late responses, and ring wrap behavior.",
+      "status_reason": "Closed by a client core that knows the next deadline, and one task that sleeps until then. Tests of the core and of the client cover exact expiry, earlier deadlines of later requests, idle waiting, answers that come at the deadline, and late answers.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-203"
@@ -5201,7 +5224,7 @@
       "priority": "P1",
       "confidence": "Verified source finding / API-contract gap",
       "status": "closed",
-      "status_reason": "Closed by a monotonic client lifecycle that seals admission before drain, keeps response and deadline processing active for admitted operations, cancels at the configured absolute shutdown deadline, reclaims dropped transaction slots, and joins client-owned tasks. Client and conformance tests cover admission races, broadcasts, retry backoff, task joins, abort, and Drop.",
+      "status_reason": "Closed by a monotonic client lifecycle that seals admission before drain, keeps response and deadline processing active for admitted operations, cancels at the configured absolute shutdown deadline, frees the places of dropped requests, and joins the task of the client. Client and conformance tests cover admission races, broadcasts, retry backoff, the join, abort, and Drop.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-204"

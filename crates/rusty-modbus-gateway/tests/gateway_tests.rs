@@ -386,3 +386,58 @@ async fn gateway_forwards_a_repeated_value_that_does_not_decode() {
     let (responses, _) = exchange_raw(requests, requests).await;
     assert_eq!(responses, requests);
 }
+
+/// The client that asked decides whether to ask again.
+#[tokio::test]
+async fn gateway_passes_on_that_a_device_is_busy() {
+    const BUSY: &[u8] = &[0x83, 6];
+    let (responses, received) = exchange_raw(&[&[0x03, 0, 0, 0, 1]], &[BUSY]).await;
+    assert_eq!(responses, [BUSY]);
+    assert_eq!(received.len(), 1);
+}
+
+/// Only the client that asked can say what the bits are worth.
+#[tokio::test]
+async fn gateway_forwards_bits_that_were_not_asked_for() {
+    const ANSWER: &[u8] = &[0x01, 1, 0xFF];
+    let (responses, _) = exchange_raw(&[&[0x01, 0, 0, 0, 3]], &[ANSWER]).await;
+    assert_eq!(responses, [ANSWER]);
+}
+
+#[tokio::test]
+async fn gateway_sends_what_goes_to_unit_0_to_every_backend() {
+    const REQUESTS: [&[u8]; 2] = [&[0x06, 0, 1, 0, 7], &[0x03, 0, 0, 0, 1]];
+    let mut listeners = Vec::new();
+    let mut routes = Vec::new();
+    for unit_id in [1, 2] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        routes.push(RouteEntry::new(unit_id..=unit_id, address));
+        listeners.push(listener);
+    }
+    let gateway = ModbusGateway::start(GatewayConfig {
+        tcp_listen: "127.0.0.1:0".parse().unwrap(),
+        routes,
+        ..GatewayConfig::default()
+    })
+    .await
+    .unwrap();
+    let (mut sink, _stream) = TcpTransport::connect(TcpConfig::default(), gateway.local_addr())
+        .await
+        .unwrap();
+
+    for (number, request) in (1..).zip(REQUESTS) {
+        let frame = Frame {
+            header: FrameHeader::Mbap(MbapHeader::new(number, 0, request.len() as u16)),
+            pdu: Bytes::from_static(request),
+        };
+        sink.send(frame).await.unwrap();
+        for listener in &listeners {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut received = Vec::new();
+            stream.read_to_end(&mut received).await.unwrap();
+            assert_eq!(received[0], 0);
+            assert_eq!(received[1..received.len() - 2], *request);
+        }
+    }
+}

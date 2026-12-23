@@ -14,9 +14,11 @@ readme = "README.md"
 [dependencies]
 rusty-modbus-types = { path = "../rusty-modbus-types", version = "0.2.0" }
 rusty-modbus-codec = { path = "../rusty-modbus-codec", version = "0.2.0" }
+rusty-modbus-core = { path = "../rusty-modbus-core", version = "0.2.0" }
 rusty-modbus-frame = { path = "../rusty-modbus-frame", version = "0.2.0" }
 rusty-modbus-tcp = { path = "../rusty-modbus-tcp", version = "0.2.0" }
-tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
+rusty-modbus-rtu = { path = "../rusty-modbus-rtu", version = "0.2.0", default-features = false }
+tokio = { version = "1", features = ["sync", "time", "rt", "io-util"] }
 bytes = "1"
 thiserror = "2"
 parking_lot = "0.13"
@@ -27,9 +29,10 @@ default = ["tcp"]
 tcp = []
 
 [dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["async-await", "sink", "std"] }
+rusty-modbus-frame = { path = "../rusty-modbus-frame", features = ["rtu"] }
 tokio = { version = "1", features = ["full", "test-util"] }
-bytes = "1"
-rusty-modbus-types = { path = "../rusty-modbus-types" }
+tokio-util = { version = "0.7", features = ["codec"] }
 zerocopy = "0.8"
 
 [package.metadata.docs.rs]
