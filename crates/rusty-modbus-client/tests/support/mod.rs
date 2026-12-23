@@ -164,7 +164,7 @@ impl AsyncWrite for ControlledStream {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        panic!("the client drops a connection, and does not shut it down")
+        Poll::Ready(Ok(()))
     }
 }
 

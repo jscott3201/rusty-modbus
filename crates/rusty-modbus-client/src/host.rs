@@ -15,7 +15,7 @@ use std::future::{Future, poll_fn};
 use std::io;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
 use bytes::{Buf, Bytes, BytesMut};
@@ -256,6 +256,8 @@ struct State {
     queue: VecDeque<Queued>,
     next_ticket: u64,
     late_writes: LateWrites,
+    /// The peer has been told that nothing more comes, or is being told.
+    is_ending: bool,
     /// What the write returned that ended the connection.
     send_error: Option<io::Error>,
     task: Option<Waker>,
@@ -294,6 +296,7 @@ impl Host {
                 queue: VecDeque::new(),
                 next_ticket: 0,
                 late_writes: LateWrites::default(),
+                is_ending: false,
                 send_error: None,
                 task: None,
                 alarm: None,
@@ -714,7 +717,7 @@ impl State {
         }
         self.act(now, afterwards);
         if let Phase::Draining(until) = self.phase {
-            self.drain(until, now, afterwards);
+            self.drain(until, now, cx, afterwards);
         }
         self.wake_first(afterwards);
         // The buffer was full, so nothing was read. Now there is room again.
@@ -775,18 +778,28 @@ impl State {
     }
 
     /// Ends the client once every request is done, or when the time for that is over.
-    fn drain(&mut self, until: Instant, now: Instant, afterwards: &mut Afterwards) {
+    fn drain(
+        &mut self,
+        until: Instant,
+        now: Instant,
+        cx: &mut Context<'_>,
+        afterwards: &mut Afterwards,
+    ) {
         if self.waiting().next().is_none() && matches!(self.sending, Sending::No) {
-            debug!("every request is done, and the client ends");
-            self.phase = Phase::Ended { by_host: true };
             if !self.input.is_empty() {
                 self.retire(SessionRetirementReason::UnknownOrDuplicateResponse);
             }
             let is_clean = self.verdict == SessionReuseVerdict::NotQuiescent;
+            let is_wanted = is_clean && self.takers > 0 && !self.is_ending;
+            if !is_wanted && self.end_stream(cx).is_pending() && until > now {
+                return;
+            }
+            debug!("every request is done, and the client ends");
+            self.phase = Phase::Ended { by_host: true };
             if is_clean {
                 self.verdict = SessionReuseVerdict::ReuseEligible;
             }
-            if !is_clean || self.takers == 0 {
+            if !is_wanted {
                 self.close(true, afterwards);
             }
         } else if until <= now {
@@ -802,6 +815,23 @@ impl State {
 
 // What both do.
 impl State {
+    /// Tells the peer that nothing more comes. TLS has a message for that.
+    fn end_stream(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        // A serial line has no end. And a write that failed must not leave with the message.
+        if self.port.is_some() || self.late_writes.is_set {
+            return Poll::Ready(());
+        }
+        let Some(connection) = &mut self.connection else {
+            return Poll::Ready(());
+        };
+        self.is_ending = true;
+        let result = ready!(Pin::new(&mut **connection).poll_shutdown(cx));
+        if let Err(error) = result {
+            debug!(%error, "the stream did not end in order");
+        }
+        Poll::Ready(())
+    }
+
     /// The requests that have no result yet.
     fn waiting(&self) -> impl Iterator<Item = &Call> {
         self.calls

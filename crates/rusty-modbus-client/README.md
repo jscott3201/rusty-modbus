@@ -192,7 +192,8 @@ Three limits remain:
 retries. A caller that still waits for a place gets `ClientError::ShuttingDown`, and so do those
 that are not done after `ClientConfig::shutdown_timeout`. When it returns, the task of the client
 has ended and the connection is closed. If you drop the future, the shutdown goes on and still
-closes the connection.
+closes the connection. The stream ends in order, which over TLS sends `close_notify`, except if a
+[write that failed](#a-write-that-failed-can-still-be-on-its-way) may still be on this machine.
 
 `abort()` ends every request at once and closes the connection, also in the middle of a frame.
 It does not wait, and needs no Tokio runtime. Dropping the last handle does the same.

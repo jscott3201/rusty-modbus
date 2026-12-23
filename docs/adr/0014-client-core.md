@@ -101,7 +101,9 @@ with 0 attempts.
 
 **Sending that stops partway** closes, because the rest of the frame would otherwise go out
 with the next request, after the caller was told that this one failed. The host drops the
-stream and does not shut it down in order, which could still send what TLS holds.
+stream and does not shut it down in order, which could still send what TLS holds. It ends a
+stream in order only after a shutdown that let every request finish. Over TLS the peer then gets
+`close_notify` (RFC 8446, section 6.1).
 
 **A write without an answer** must not leave after the close either. An operating system goes on
 sending what it has taken, also after an ordinary close and after the end of the process. So a host
