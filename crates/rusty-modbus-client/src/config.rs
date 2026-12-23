@@ -100,7 +100,11 @@ pub struct RequestOptions {
     /// 0x0E. RTU needs it for these. It is not used for any other function.
     pub answer_length: Option<LengthRule>,
     /// Whether a read of bits also succeeds if the answer sets bits that were not asked for.
-    /// A program that passes answers on can leave that check to whoever asked.
+    /// The methods that return the bits leave them out, and [`ModbusClient::request`] returns
+    /// the answer as it came. This is for a device that always sets them, and for a program that
+    /// passes answers on and leaves the check to whoever asked.
+    ///
+    /// [`ModbusClient::request`]: crate::ModbusClient::request
     pub accept_unused_bits: bool,
 }
 
