@@ -426,8 +426,9 @@ failure, and pool shutdown all retire the connection and release capacity
 without inserting it into idle.
 
 A server on Modbus/TCP may answer a write to unit 0, which this client sends as a
-broadcast. That answer is no reason to retire the connection. Dropping the wrapper
-ends its client, also if a clone of it is still held.
+broadcast. That answer is no reason to retire the connection, also if it comes when
+the next session has it. Dropping the wrapper ends its client, also if a clone of it
+is still held.
 
 This is a local synchronization-safety contract, not a peer-health guarantee. It
 assumes a conforming peer does not invent a future duplicate after all valid

@@ -114,8 +114,9 @@ pub struct Answer<'a> {
 
 /// A Modbus/TCP frame with a transaction number that no request on its way has.
 ///
-/// It is late, or a second answer. Or it answers a broadcast, which is done when it is sent, so
-/// a host that wants to tell this apart keeps the numbers of its broadcasts.
+/// It is late, or a second answer. With number 0 and unit 0 it answers a broadcast, because
+/// number 0 is only for requests that get no answer. A client that had the connection before
+/// can have sent that broadcast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UnknownAnswer {

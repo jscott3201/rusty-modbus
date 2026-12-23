@@ -48,8 +48,8 @@ struct World<const N: usize> {
 
     // The model.
     jobs: Jobs,
-    /// The transaction number of the last attempt of each request.
-    numbers: Vec<u16>,
+    /// The transaction number of the last attempt of each request, until its answer comes.
+    numbers: Vec<Option<u16>>,
     sending: Option<Sending>,
     free_at: u64,
     closed: Option<CloseReason>,
@@ -178,7 +178,7 @@ impl<const N: usize> World<N> {
 
     /// Whether the answer came before the end of sending.
     fn is_answered(&self, job: usize) -> bool {
-        self.numbers[job] == 0
+        self.numbers[job].is_none()
     }
 
     fn model_deadline(&mut self) {
@@ -249,7 +249,7 @@ impl<const N: usize> World<N> {
         let job = self.jobs.all.iter().enumerate().find(|(index, job)| {
             matches!(job.state, State::Sending | State::Sent { .. })
                 && job.expects_answer
-                && self.numbers[*index] == number
+                && self.numbers[*index] == Some(number)
         });
         let Some((index, job)) = job else {
             self.unknown_answers += 1;
@@ -266,7 +266,7 @@ impl<const N: usize> World<N> {
         };
         self.jobs.end(self.now, index, result);
         // The end of sending is no longer about this request.
-        self.numbers[index] = 0;
+        self.numbers[index] = None;
         self.pause();
         let is_wrong = matches!(
             result,
@@ -305,7 +305,7 @@ impl<const N: usize> World<N> {
             counts.add("requests");
             self.jobs
                 .submit(self.now, id, plan, expects, self.settings.answer_timeout);
-            self.numbers.push(0);
+            self.numbers.push(None);
         }
     }
 
@@ -417,7 +417,8 @@ impl<const N: usize> World<N> {
                     transaction_id,
                     end,
                 } => {
-                    assert_ne!(transaction_id, 0);
+                    let job = &self.jobs.all[self.jobs.find(end.request)];
+                    assert_eq!(transaction_id != 0, job.expects_answer);
                     let event = Event::AttemptEnded(end.request, end.attempt, end.result);
                     self.jobs.reported(&event, counts);
                 }
@@ -433,14 +434,16 @@ impl<const N: usize> World<N> {
                     let plan = self.jobs.all[index].plan.clone();
                     assert_eq!(sent, adu(number, plan.unit_id, &plan.pdu));
                     let is_used = |(other, job): (usize, &Job)| {
-                        job.state != State::Over && self.numbers[other] == number
+                        job.state != State::Over && self.numbers[other] == Some(number)
                     };
-                    assert!(number != 0 && !self.jobs.all.iter().enumerate().any(is_used));
+                    let expects_answer = self.jobs.all[index].expects_answer;
+                    assert_eq!(number != 0, expects_answer);
+                    let is_free = !self.jobs.all.iter().enumerate().any(is_used);
+                    assert!(is_free || !expects_answer);
 
                     counts.add("frames sent");
                     self.jobs.start(index);
-                    self.numbers[index] = number;
-                    let expects_answer = self.jobs.all[index].expects_answer;
+                    self.numbers[index] = Some(number);
                     let took = rng.below(6);
                     let end = match rng.below(100) {
                         0 => SendEnd::Failed(self.now + took),
@@ -453,7 +456,8 @@ impl<const N: usize> World<N> {
                         end,
                         job: index,
                     });
-                    if expects_answer {
+                    let is_broadcast = !expects_answer && plan.unit_id == 0;
+                    if expects_answer || (is_broadcast && rng.percent(20)) {
                         self.device(rng, counts, number, &plan);
                     }
                 }

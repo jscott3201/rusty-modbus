@@ -1333,10 +1333,10 @@ Recorded on 2026-12-23 with Rust 1.100.1, aarch64 and Valgrind 3.19.0:
 
 | Side | Registers | Instructions per read | Allocations per read |
 |---|---:|---:|---:|
-| client | 1 | 9,563 | 1.01 |
-| client | 125 | 9,691 | 1.13 |
-| server | 1 | 6,762 | 0.00 |
-| server | 125 | 6,899 | 0.00 |
+| client | 1 | 9,643 | 1.01 |
+| client | 125 | 9,773 | 1.13 |
+| server | 1 | 6,767 | 0.00 |
+| server | 125 | 6,905 | 0.00 |
 
 - The client is `ModbusClient` and the server is `ModbusServer` with
   `InMemoryStore`. Each runs on a single-threaded runtime with one request in

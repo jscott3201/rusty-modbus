@@ -28,9 +28,6 @@ pub(crate) enum Step {
     /// Send the first `len` bytes of the buffer.
     Send {
         len: usize,
-        unit_id: u8,
-        /// Only on Modbus/TCP.
-        transaction_id: Option<u16>,
     },
     /// Stop sending, on a serial line. The core knows.
     StopSending,
@@ -154,8 +151,6 @@ impl Protocol {
             Self::Tcp(client) => match client.poll_action() {
                 tcp::Action::Send(frame) => Step::Send {
                     len: frame.write_to(buffer).len(),
-                    unit_id: frame.unit_id,
-                    transaction_id: Some(frame.transaction_id),
                 },
                 tcp::Action::AttemptEnded { end, .. } => Step::AttemptEnded(end),
                 tcp::Action::Done { request, result } => Step::Done(request, result),
@@ -169,8 +164,6 @@ impl Protocol {
                         .expect("an RTU frame is shorter than one of Modbus/TCP");
                     Step::Send {
                         len: frame.write_to(buffer).len(),
-                        unit_id: frame.unit_id,
-                        transaction_id: None,
                     }
                 }
                 rtu::Action::StopSending => Step::StopSending,

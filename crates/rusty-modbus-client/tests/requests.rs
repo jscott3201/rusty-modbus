@@ -457,6 +457,65 @@ async fn callers_get_the_places_in_the_order_in_which_they_came() {
     }
 }
 
+/// Only the first in the queue learns of the places, so each one has to tell the next.
+#[tokio::test(start_paused = true)]
+async fn places_that_become_free_together_are_all_taken() {
+    let (stream, controls) = controlled_transport();
+    let config = ClientConfig {
+        max_in_flight: 4,
+        ..no_retries()
+    };
+    let client = ModbusClient::from_stream(stream, config);
+    let answers = [READ; 8].map(|request| {
+        controls.outcome_tx.send(SendOutcome::Success).unwrap();
+        ask(&client, 1, request)
+    });
+    sleep(ms(1)).await;
+    assert_eq!(controls.sent_rx.len(), 4);
+    // These time out together.
+    sleep(TIMEOUT).await;
+    assert_eq!(controls.sent_rx.len(), 8);
+    for answer in answers {
+        let error = answer.await.unwrap().unwrap_err();
+        assert!(matches!(error, ClientError::Timeout), "{error:?}");
+    }
+}
+
+/// The first task polls it once, and another one waits for it.
+#[tokio::test(start_paused = true)]
+async fn a_request_that_moves_to_another_task_is_woken_there() {
+    // It waits for a place, or for its answer.
+    for is_queued in [true, false] {
+        let (stream, mut controls) = controlled_transport();
+        let config = ClientConfig {
+            max_in_flight: 1,
+            ..no_retries()
+        };
+        let client = ModbusClient::from_stream(stream, config);
+        let before = if is_queued {
+            Some(send(&client, &mut controls, READ).await.0)
+        } else {
+            None
+        };
+        controls.outcome_tx.send(SendOutcome::Success).unwrap();
+        let mut moving = Box::pin(async move { client.request(UnitId(1), WRITE).await });
+        assert!(futures_poll(moving.as_mut()).await.is_pending());
+        let moved = tokio::spawn(moving);
+        yield_now().await;
+
+        if let Some(request) = before {
+            let response = mbap_response(&request, VALUE);
+            controls.response_tx.send(response).unwrap();
+        }
+        let request = timeout(TIMEOUT / 2, controls.sent_rx.recv()).await;
+        let request = request.expect("nobody takes the place").unwrap();
+        let response = mbap_response(&request, WRITE);
+        controls.response_tx.send(response).unwrap();
+        let answer = timeout(TIMEOUT / 2, moved).await;
+        assert_eq!(answer.expect("nobody wakes it").unwrap().unwrap(), WRITE);
+    }
+}
+
 /// A place is free, and the first one in the queue was woken but has not run yet.
 #[tokio::test(start_paused = true)]
 async fn a_new_request_does_not_overtake_one_that_waits() {
@@ -525,6 +584,64 @@ async fn an_answer_that_takes_many_steps_to_read_is_not_overlooked() {
     assert_eq!(answer.await.unwrap().unwrap(), VALUE);
 }
 
+/// A stream that takes all bytes at once, and passes them on when it is flushed, as TLS can.
+struct Holding {
+    stream: DuplexStream,
+    held: Vec<u8>,
+}
+
+impl AsyncRead for Holding {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for Holding {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.held.extend(bytes);
+        Poll::Ready(Ok(bytes.len()))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let Self { stream, held } = &mut *self;
+        while !held.is_empty() {
+            let written = ready!(Pin::new(&mut *stream).poll_write(cx, held))?;
+            held.drain(..written);
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        panic!("the client drops a connection, and does not shut it down")
+    }
+}
+
+/// The time for the answer starts when the last byte has left, and not when the stream has it.
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_holds_bytes_is_flushed() {
+    let (stream, mut peer) = duplex(5);
+    let held = Vec::new();
+    let client = ModbusClient::from_stream(Holding { stream, held }, no_retries());
+    let answer = ask(&client, 1, READ);
+    sleep(TIMEOUT / 2).await;
+    let mut sent = [0; 12];
+    let read = timeout(TIMEOUT / 4, peer.read_exact(&mut sent)).await;
+    read.expect("the frame does not leave").unwrap();
+    assert_eq!(sent, adu(false, 1, READ)[..]);
+    let start = Instant::now();
+    let error = answer.await.unwrap().unwrap_err();
+    assert!(matches!(error, ClientError::Timeout), "{error:?}");
+    assert_eq!(start.elapsed(), TIMEOUT);
+}
+
 // What the core asks of its host
 
 /// Requests in all states get their result, and none has to wait for another event.
@@ -563,6 +680,31 @@ async fn every_request_ends_when_the_connection_closes() {
         client.session_reuse_verdict(),
         retire(SessionRetirementReason::ReaderTransportFailed)
     );
+}
+
+/// The task already has an alarm for the first request, and must not wait for it.
+#[tokio::test(start_paused = true)]
+async fn a_failed_send_is_reported_at_once() {
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, no_retries());
+    let (_, first) = send(&client, &mut controls, READ).await;
+    sleep(TIMEOUT / 2).await;
+    controls.outcome_tx.send(SendOutcome::Failure).unwrap();
+    let start = Instant::now();
+    let error = client.request(UnitId(1), READ).await.unwrap_err();
+    assert!(matches!(error, ClientError::SendFailed(_)), "{error:?}");
+    let error = first.await.unwrap().unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ClientError::Closed {
+                reason: CloseReason::SendingStopped,
+                sending_began: true
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(start.elapsed(), ms(0));
 }
 
 /// On RTU, the core uses nothing until the frame has been sent. The client keeps it.
@@ -808,71 +950,37 @@ async fn unit_0_is_the_device_itself_if_the_client_is_told_so() {
     );
 }
 
+/// A broadcast has transaction number 0, which no request with an answer has. A device can
+/// answer it at any time, also when the client that sent it has ended.
 #[tokio::test(start_paused = true)]
-async fn only_the_answer_to_a_broadcast_leaves_the_connection_good() {
+async fn only_an_answer_to_a_broadcast_leaves_the_connection_good() {
     let duplicate = SessionRetirementReason::UnknownOrDuplicateResponse;
-    // The unit and the number of the answers, relative to that of the broadcast.
-    for (answers, verdict) in [
-        (&[][..], SessionReuseVerdict::ReuseEligible),
-        (&[(0, 0)], SessionReuseVerdict::ReuseEligible),
-        (&[(0, 0), (0, 0)], retire(duplicate)),
-        (&[(1, 0)], retire(duplicate)),
-        (&[(0, 1)], retire(duplicate)),
-    ] {
-        let (stream, mut controls) = controlled_transport();
-        let client = ModbusClient::from_stream(stream, no_retries());
-        controls.outcome_tx.send(SendOutcome::Success).unwrap();
-        assert_eq!(client.request(UnitId(0), WRITE).await.unwrap(), "");
-        let broadcast = controls.sent_rx.recv().await.unwrap();
-        for (unit_id, step) in answers {
-            let number = mbap_transaction_id(&broadcast) + step;
-            controls
-                .response_tx
-                .send(mbap_frame(number, *unit_id, WRITE))
-                .unwrap();
+    for has_sent_one in [true, false] {
+        // The number and the unit of each answer.
+        for (answers, verdict) in [
+            (&[][..], SessionReuseVerdict::ReuseEligible),
+            (&[(0, 0)], SessionReuseVerdict::ReuseEligible),
+            (&[(0, 0), (0, 0)], SessionReuseVerdict::ReuseEligible),
+            (&[(0, 1)], retire(duplicate)),
+            (&[(1, 0)], retire(duplicate)),
+        ] {
+            let (stream, mut controls) = controlled_transport();
+            let client = ModbusClient::from_stream(stream, no_retries());
+            if has_sent_one {
+                controls.outcome_tx.send(SendOutcome::Success).unwrap();
+                assert_eq!(client.request(UnitId(0), WRITE).await.unwrap(), "");
+                let broadcast = controls.sent_rx.recv().await.unwrap();
+                assert_eq!(mbap_transaction_id(&broadcast), 0);
+            }
+            for (number, unit_id) in answers {
+                let answer = mbap_frame(*number, *unit_id, WRITE);
+                controls.response_tx.send(answer).unwrap();
+            }
+            sleep(ms(1)).await;
+            client.shutdown().await;
+            assert_eq!(client.session_reuse_verdict(), verdict, "{answers:?}");
         }
-        sleep(ms(1)).await;
-        client.shutdown().await;
-        assert_eq!(client.session_reuse_verdict(), verdict, "{answers:?}");
     }
-}
-
-/// The number of a broadcast can come again, and then belongs to another request.
-#[tokio::test(start_paused = true)]
-async fn the_late_answer_to_a_request_is_not_that_to_a_broadcast() {
-    let (stream, mut controls) = controlled_transport();
-    let client = ModbusClient::from_stream(stream, no_retries());
-    controls.outcome_tx.send(SendOutcome::Success).unwrap();
-    client.request(UnitId(0), WRITE).await.unwrap();
-    let broadcast = controls.sent_rx.recv().await.unwrap();
-    // Numbers run from 1 to 65,535.
-    for _ in 0..65_534 {
-        controls.outcome_tx.send(SendOutcome::Success).unwrap();
-        client.request(UnitId(0), WRITE).await.unwrap();
-        controls.sent_rx.recv().await.unwrap();
-    }
-    let (request, answer) = send(&client, &mut controls, READ).await;
-    assert_eq!(
-        mbap_transaction_id(&request),
-        mbap_transaction_id(&broadcast)
-    );
-    controls
-        .response_tx
-        .send(mbap_response(&request, VALUE))
-        .unwrap();
-    answer.await.unwrap().unwrap();
-    assert_eq!(
-        client.session_reuse_verdict(),
-        SessionReuseVerdict::NotQuiescent
-    );
-    let number = mbap_transaction_id(&request);
-    let late = mbap_frame(number, 0, WRITE);
-    controls.response_tx.send(late).unwrap();
-    sleep(ms(1)).await;
-    assert_eq!(
-        client.session_reuse_verdict(),
-        retire(SessionRetirementReason::UnknownOrDuplicateResponse)
-    );
 }
 
 // Settings of one request
@@ -1189,16 +1297,72 @@ async fn a_connection_can_be_taken_only_after_a_clean_shutdown() {
     assert!(is_dropped(&controls));
 }
 
+/// The caller of the shutdown goes away at once, and a handle stays.
 #[tokio::test(start_paused = true)]
-async fn abort_closes_the_connection_that_a_shutdown_has_left() {
+async fn a_shutdown_closes_the_connection_also_without_its_caller() {
+    for takes in [false, true] {
+        let (stream, mut controls) = controlled_transport();
+        let client = ModbusClient::from_stream(stream, no_retries());
+        let (request, answer) = send(&client, &mut controls, READ).await;
+        if takes {
+            let mut end = pin!(client.shutdown_and_take::<ControlledStream>());
+            assert!(futures_poll(end.as_mut()).await.is_pending());
+        } else {
+            let mut end = pin!(client.shutdown());
+            assert!(futures_poll(end.as_mut()).await.is_pending());
+        }
+        sleep(ms(1)).await;
+        assert!(!is_dropped(&controls), "a request is on its way");
+
+        let response = mbap_response(&request, VALUE);
+        controls.response_tx.send(response).unwrap();
+        assert_eq!(answer.await.unwrap().unwrap(), VALUE);
+        sleep(ms(1)).await;
+        assert!(is_dropped(&controls), "takes: {takes}");
+        assert_eq!(
+            client.session_reuse_verdict(),
+            SessionReuseVerdict::ReuseEligible
+        );
+    }
+}
+
+/// The client has ended, but who waits for the connection has not run since then.
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_nobody_waits_for_any_more_closes() {
     let (stream, controls) = controlled_transport();
     let client = ModbusClient::from_stream(stream, no_retries());
-    // Its caller goes away, so nobody takes the connection.
-    assert!(
-        futures_poll(pin!(client.shutdown()).as_mut())
-            .await
-            .is_pending()
+    let mut first = Box::pin(client.shutdown_and_take::<ControlledStream>());
+    let mut second = Box::pin(client.shutdown_and_take::<ControlledStream>());
+    assert!(futures_poll(first.as_mut()).await.is_pending());
+    assert!(futures_poll(second.as_mut()).await.is_pending());
+    sleep(ms(1)).await;
+    assert!(!is_dropped(&controls));
+    drop(first);
+    assert!(!is_dropped(&controls), "the second one waits");
+    drop(second);
+    assert!(is_dropped(&controls));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_leaves_the_connection_to_the_one_who_takes_it() {
+    let (stream, controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, no_retries());
+    let ((), first, second) = tokio::join!(
+        client.shutdown(),
+        client.shutdown_and_take::<ControlledStream>(),
+        client.shutdown_and_take::<ControlledStream>(),
     );
+    assert_eq!((first.is_some(), second.is_some()), (true, false));
+    assert!(!is_dropped(&controls));
+}
+
+/// The client has ended, and the connection waits for the one who takes it.
+#[tokio::test(start_paused = true)]
+async fn abort_closes_a_connection_that_nobody_has_taken_yet() {
+    let (stream, controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, no_retries());
+    let mut taking = pin!(client.shutdown_and_take::<ControlledStream>());
+    assert!(futures_poll(taking.as_mut()).await.is_pending());
     sleep(ms(1)).await;
     assert_eq!(
         client.session_reuse_verdict(),
@@ -1207,6 +1371,59 @@ async fn abort_closes_the_connection_that_a_shutdown_has_left() {
     assert!(!is_dropped(&controls));
     client.abort();
     assert!(is_dropped(&controls));
+    assert!(taking.await.is_none());
+    assert_eq!(
+        client.session_reuse_verdict(),
+        retire(SessionRetirementReason::Aborted)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_lets_a_frame_go_out_to_its_end() {
+    for is_rtu in [false, true] {
+        let (client, mut peer) = connect(is_rtu, 5);
+        let answer = ask(&client, 1, READ);
+        yield_now().await;
+        give_up(answer).await;
+        let mut sent = Vec::new();
+        let ((), read) = tokio::join!(client.shutdown(), peer.read_to_end(&mut sent));
+        read.unwrap();
+        assert_eq!(sent, adu(is_rtu, 1, READ));
+    }
+}
+
+/// The task writes the second frame right after it has the answer to the first request.
+#[tokio::test(start_paused = true)]
+async fn a_result_is_not_lost_if_the_connection_panics() {
+    let (stream, mut controls) = controlled_transport();
+    let client = ModbusClient::from_stream(stream, no_retries());
+    let first = ask(&client, 1, READ);
+    let request = controls.sent_rx.recv().await.unwrap();
+    let second = ask(&client, 1, READ);
+    yield_now().await;
+
+    controls.outcome_tx.send(SendOutcome::Success).unwrap();
+    let response = mbap_response(&request, VALUE);
+    controls.response_tx.send(response).unwrap();
+    controls.outcome_tx.send(SendOutcome::Panic).unwrap();
+    let first = timeout(10 * TIMEOUT, first).await;
+    let first = first.expect("nobody wakes the first caller");
+    assert_eq!(first.unwrap().unwrap(), VALUE);
+    let error = second.await.unwrap().unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ClientError::ShuttingDown {
+                sending_began: true
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(is_dropped(&controls));
+    assert_eq!(
+        client.session_reuse_verdict(),
+        retire(SessionRetirementReason::BackgroundTaskFailed)
+    );
 }
 
 #[tokio::test(start_paused = true)]

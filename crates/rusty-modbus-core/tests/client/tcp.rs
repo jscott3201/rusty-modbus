@@ -1275,6 +1275,26 @@ fn numbers_in_use_are_skipped_over_a_full_cycle() {
     }
 }
 
+#[test]
+fn only_requests_that_get_no_answer_have_number_0() {
+    const LISTEN_ONLY: &[u8] = &[0x08, 0, 4, 0, 0];
+    let mut host = Host::<3>::new(config());
+    let (first, _) = host.send(ms(0), READ);
+    for (unit_id, pdu) in [(0, WRITE), (0, WRITE), (1, LISTEN_ONLY)] {
+        let request = host.0.submit(ms(0), &Request::new(unit_id, pdu)).unwrap();
+        assert_eq!(host.take_send(request), 0);
+        host.0.on_sent(ms(0));
+        host.assert_done(&[(request, Ok(()))]);
+        // Whoever waits, this is not for them.
+        assert_eq!(host.receive(ms(0), 0, unit_id, pdu), None);
+    }
+    assert_eq!(host.receive(ms(1), 1, 1, &value(1)), Some(first));
+    host.assert_done(&[(first, Ok(()))]);
+    // The numbers of the others go on where they were.
+    let (_, number) = host.send(ms(1), READ);
+    assert_eq!(number, 2);
+}
+
 // Requests.
 
 #[test]

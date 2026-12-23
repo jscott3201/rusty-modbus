@@ -122,7 +122,9 @@ out to its end, because the peer would take what follows for the rest of it.
 
 Unit 0 is a broadcast: the request is done once it is sent, and only writes and FC 0x08 can go
 there. A server on Modbus/TCP may take unit 0 for itself and answer. The client drops that
-answer, and a pool can still use the connection again.
+answer, and a pool can still use the connection again. All requests that get no answer have
+transaction number 0, so a late answer to one of them does not match a request of the next
+client on the connection.
 
 With `ClientConfig::unit_zero` set to `UnitZero::Device`, unit 0 is the device at the other end
 of a Modbus/TCP connection. Then the client waits for its answer.
@@ -169,7 +171,8 @@ Three limits remain:
 `shutdown().await` takes no new requests and lets those on their way finish, with their
 retries. A caller that still waits for a place gets `ClientError::ShuttingDown`, and so do those
 that are not done after `ClientConfig::shutdown_timeout`. When it returns, the task of the client
-has ended and the connection is closed. If you drop the future, the shutdown goes on.
+has ended and the connection is closed. If you drop the future, the shutdown goes on and still
+closes the connection.
 
 `abort()` ends every request at once and closes the connection, also in the middle of a frame.
 It does not wait, and needs no Tokio runtime. Dropping the last handle does the same.
@@ -177,7 +180,8 @@ It does not wait, and needs no Tokio runtime. Dropping the last handle does the 
 Device Identification asks for one page at a time, so a shutdown can come between two of them.
 
 `shutdown_and_take` returns the stream if it can be used again, and `session_reuse_verdict` says
-why not.
+why not. Call it in place of `shutdown`, because a client that has ended has no connection any
+more.
 
 ## License
 

@@ -26,6 +26,7 @@ pub enum SendOutcome {
     Failure,
     /// The write never ends.
     Stall,
+    Panic,
 }
 
 type Outcomes = Arc<Mutex<mpsc::UnboundedReceiver<SendOutcome>>>;
@@ -153,6 +154,7 @@ impl AsyncWrite for ControlledStream {
                 self.is_stalled = true;
                 return Poll::Pending;
             }
+            Some(SendOutcome::Panic) => panic!("a write that the test lets panic"),
             None => Err(io::ErrorKind::BrokenPipe.into()),
         })
     }

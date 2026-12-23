@@ -109,6 +109,13 @@ stream and does not shut it down in order, which could still send what TLS holds
 whatever places are free. An answer that is 65,535 requests late can still match. Today
 that can happen after about 4,000, if all other places are taken.
 
+All requests that get no answer have number 0, and no other request has it. These are
+broadcasts and 08/0004. A device that takes unit 0 for itself answers a broadcast all the
+same, and that answer can come late, when a pool has given the connection to another client.
+The numbers of that client start at 1 again, so with a number from the count the answer could
+pass for one to its own request. With number 0 and unit 0 it matches none, and the host does
+not take it for a sign that the connection is out of step.
+
 **Unit 0** is a broadcast by default. Only 05, 06, 0F, 10, 15, 16 and 08 can be broadcast,
 and they are done once they are sent; anything else is refused. The caller can say that the
 peer is the device itself. Then unit 0 is an ordinary unit (messaging guide V1.0b,

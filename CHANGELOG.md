@@ -182,8 +182,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not start.
 - **Breaking:** a server on TCP or TLS runs and answers a request to unit 0. It used to
   drop a read, and to run a write without an answer. `ModbusClient` still sends a write to
-  unit 0 as a broadcast. It drops the answer, and a pool can use the connection again. To
-  talk to the device itself, use unit id 255, or `UnitZero::Device` in `ClientConfig`.
+  unit 0 as a broadcast. It drops the answer, also a late one, and a pool can use the
+  connection again. To talk to the device itself, use unit id 255, or `UnitZero::Device` in
+  `ClientConfig`.
+- A request on Modbus/TCP that gets no answer has transaction number 0, and no other request
+  has it. These are broadcasts and FC 0x08 with sub-function 0x0004. If a device answers one of
+  them after all, that answer cannot be taken for the one to another request.
+- `ModbusClient::shutdown` and `abort` close the connection, and `shutdown` does so also if its
+  future is dropped. The connection used to stay open until the last handle was dropped.
 - **Breaking:** some requests get another answer from a server:
   - an unknown type under FC 0x2B gets 01 and no longer 03;
   - FC 0x08 with another sub-function than 0x0000 gets 03 unless it has exactly two bytes

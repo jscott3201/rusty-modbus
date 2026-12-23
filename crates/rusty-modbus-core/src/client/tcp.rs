@@ -1,13 +1,14 @@
 //! The client for Modbus/TCP, with or without TLS.
 //!
 //! Several requests can be on their way. Each has a transaction number, and an answer goes
-//! to the request with its number, in any order.
+//! to the request with its number, in any order. All requests that get no answer have number
+//! 0, and no other request has it. Those are broadcasts, and FC 0x08 with sub-function 0x0004.
 //!
 //! What a fault does to the connection:
 //!
 //! | What happened | The connection |
 //! |---|---|
-//! | An answer with a number that no request has: a late one, or a second one | Goes on |
+//! | An answer with a number that no request has: late, a second one, or to a broadcast | Goes on |
 //! | An answer that does not fit the request with its number | Goes on, or closes if strict |
 //! | No answer in time | Goes on, or closes if strict |
 //! | Sending fails, or takes too long | Closes |
@@ -91,7 +92,7 @@ pub enum Action<'a> {
     Send(Outgoing<'a>),
     /// An attempt has ended. The request may be sent again.
     AttemptEnded {
-        /// The transaction number of the attempt.
+        /// The transaction number of the attempt. It is 0 if no answer is due.
         transaction_id: u16,
         /// How the attempt went.
         end: AttemptEnd,
@@ -117,7 +118,7 @@ pub enum Action<'a> {
 pub struct Outgoing<'a> {
     /// The request that the frame is for.
     pub request: RequestId,
-    /// The number of this attempt.
+    /// The number of this attempt. It is 0 if no answer is due.
     pub transaction_id: u16,
     /// The unit that the request is for.
     pub unit_id: u8,
@@ -140,7 +141,8 @@ impl Outgoing<'_> {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Counters {
-    /// Answers with a number that no request has. They came late, or twice.
+    /// Answers with a number that no request has. They came late, or twice, or somebody
+    /// answered a broadcast.
     pub unknown_answers: u32,
 }
 
@@ -441,11 +443,16 @@ impl<const N: usize> TcpClient<N> {
         let Some(index) = self.next_to_send() else {
             return Action::Idle;
         };
-        let transaction_id = self.next_transaction_id();
+        let next_id = self.next_transaction_id();
         let Some((id, place)) = (0..).zip(&mut self.places).nth(index) else {
             return Action::Idle;
         };
-        self.last_transaction_id = transaction_id;
+        let transaction_id = if place.expects_answer() {
+            self.last_transaction_id = next_id;
+            next_id
+        } else {
+            0
+        };
         self.sending = Some(Sending {
             deadline: self.now.saturating_add(self.config.send_timeout),
             place: index,
@@ -520,7 +527,8 @@ impl<const N: usize> TcpClient<N> {
         waiting.min().map(|(_, _, index)| index)
     }
 
-    /// The number after the last one that is not in use. 0 is never used.
+    /// The number after the last one that is not in use. It is never 0, which is for requests
+    /// that get no answer.
     fn next_transaction_id(&self) -> u16 {
         let mut id = self.last_transaction_id;
         loop {

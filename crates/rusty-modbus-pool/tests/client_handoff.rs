@@ -9,7 +9,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use bytes::Bytes;
-use rusty_modbus_client::{SessionRetirementReason, SessionReuseVerdict};
+use rusty_modbus_client::{SessionRetirementReason, SessionReuseVerdict, UnitZero};
 use rusty_modbus_frame::{Frame, FrameHeader};
 use rusty_modbus_pool::{
     ClientConfig, ClientError, ConnectionPool, LeaseInvalidationReason, PoolConfig, PoolError,
@@ -18,7 +18,7 @@ use rusty_modbus_pool::{
 use rusty_modbus_tcp::config::{TcpConfig, TcpServerConfig};
 use rusty_modbus_tcp::listener::TcpServerListener;
 use rusty_modbus_tcp::transport::{TransportSink, TransportStream};
-use rusty_modbus_types::{MbapHeader, UnitId};
+use rusty_modbus_types::{ExceptionCode, MbapHeader, UnitId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Barrier, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -1581,6 +1581,63 @@ async fn a_clone_of_the_client_ends_with_its_session() {
         ));
     }
     server.abort();
+}
+
+/// Nobody should answer a broadcast. A device that takes unit 0 for itself does, and its answer
+/// can come when the next session has the connection.
+#[tokio::test]
+async fn a_late_answer_to_a_broadcast_does_not_reach_the_next_session() {
+    for (unit_zero, unit_id) in [
+        (UnitZero::Device, UnitId(0)),
+        (UnitZero::Broadcast, UnitId(1)),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut stream = listener.accept().await.unwrap().0;
+            let (mut broadcast, mut request) = ([0; 12], [0; 12]);
+            stream.read_exact(&mut broadcast).await.unwrap();
+            stream.read_exact(&mut request).await.unwrap();
+            // The answer to a write is a copy of it. The second write then fails.
+            stream.write_all(&broadcast).await.unwrap();
+            let failed = [request[0], request[1], 0, 0, 0, 3, request[6], 0x86, 4];
+            stream.write_all(&failed).await.unwrap();
+            stream
+        });
+
+        let pool = ConnectionPool::new(pool_config());
+        let config = client_config(Duration::from_secs(10));
+        let lease = pool.get(addr).await.unwrap();
+        let session = lease.into_reusable_client(config.clone()).unwrap();
+        let broadcast = session.client().write_single_register(UnitId(0), 7, 1);
+        broadcast.await.unwrap();
+        assert_eq!(
+            session.shutdown_and_return().await,
+            PooledClientReturnOutcome::ReturnedToIdle
+        );
+
+        let config = ClientConfig {
+            unit_zero,
+            ..config
+        };
+        let lease = pool.get(addr).await.unwrap();
+        let session = lease.into_reusable_client(config).unwrap();
+        let write = session.client().write_single_register(unit_id, 7, 1).await;
+        assert!(
+            matches!(
+                &write,
+                Err(ClientError::Exception(answer))
+                    if answer.exception_code == ExceptionCode::ServerDeviceFailure
+            ),
+            "{unit_zero:?}: {write:?}"
+        );
+        assert_eq!(
+            session.shutdown_and_return().await,
+            PooledClientReturnOutcome::ReturnedToIdle
+        );
+        drop(server.await.unwrap());
+        assert_eq!(pool.metrics().connections_created, 1);
+    }
 }
 
 #[tokio::test]

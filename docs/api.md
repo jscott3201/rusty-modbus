@@ -306,9 +306,10 @@ request. The [README of the client](../crates/rusty-modbus-client/README.md) has
 retries and faults in tables.
 
 `shutdown().await` lets the requests on their way finish, within `ClientConfig::shutdown_timeout`,
-ends the task of the client and closes the connection. `abort()` ends everything at once, does not
-wait and needs no Tokio runtime. Dropping the last handle does the same. Device Identification asks
-for one page at a time, so a shutdown between two pages ends it.
+ends the task of the client and closes the connection, also if you drop its future.
+`shutdown_and_take` does the same, but returns the connection if it can be used again. `abort()` ends
+everything at once, does not wait and needs no Tokio runtime. Dropping the last handle does the same.
+Device Identification asks for one page at a time, so a shutdown between two pages ends it.
 
 These surfaces map to the [TCP client](conformance/ledger.md#profile-tcp-client),
 [physical RTU client](conformance/ledger.md#profile-physical-rtu-client),
@@ -422,7 +423,8 @@ let server = ModbusServer::start(ServerConfig::default(), units).await?;
 
 `ModbusClient` sends a write to unit 0 as a broadcast unless `ClientConfig::unit_zero` is
 `UnitZero::Device`. The write returns once it is sent. The client drops the answer of such a server,
-and a pool can still use the connection again. To get the answer, use unit id 255 or that setting.
+also a late one, and a pool can still use the connection again. To get the answer, use unit id 255 or
+that setting.
 
 ### Connections
 

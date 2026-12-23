@@ -21,7 +21,7 @@ use std::time::Duration;
 use bytes::{Buf, Bytes, BytesMut};
 use parking_lot::Mutex;
 use rusty_modbus_codec::response::ExceptionResponse;
-use rusty_modbus_core::client::{Error, Reason, Request, RequestId, SubmitError, UnknownAnswer};
+use rusty_modbus_core::client::{Error, Reason, Request, RequestId, SubmitError};
 use rusty_modbus_core::time::Instant;
 use rusty_modbus_types::{FunctionCode, MAX_TCP_ADU_SIZE, UNIT_ID_BROADCAST};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
@@ -116,65 +116,42 @@ struct Queued {
     waker: Option<Waker>,
 }
 
-/// The transaction numbers that were last used for a broadcast, until an answer comes.
-///
-/// Nobody should answer a broadcast. A device that takes unit 0 for itself does, and that is
-/// no sign that the connection is out of step.
-#[derive(Default)]
-struct Broadcasts(Option<Box<[u64; 1 << 10]>>);
-
-impl Broadcasts {
-    fn on_send(&mut self, transaction_id: u16, is_broadcast: bool) {
-        if self.0.is_none() && !is_broadcast {
-            return;
-        }
-        let bits = self.0.get_or_insert_with(|| Box::new([0; 1 << 10]));
-        let bit = 1 << (transaction_id % 64);
-        let word = &mut bits[usize::from(transaction_id / 64)];
-        *word = if is_broadcast {
-            *word | bit
-        } else {
-            *word & !bit
-        };
-    }
-
-    /// Whether this answers a broadcast. Another answer with its number does not.
-    fn take(&mut self, answer: UnknownAnswer) -> bool {
-        let Some(bits) = &mut self.0 else {
-            return false;
-        };
-        let bit = 1 << (answer.transaction_id % 64);
-        let word = &mut bits[usize::from(answer.transaction_id / 64)];
-        let was_set = *word & bit != 0;
-        *word &= !bit;
-        was_set && answer.unit_id == UNIT_ID_BROADCAST
-    }
-}
-
 /// What waits until the lock is free, because it runs code of others. That code may use this
 /// client.
+///
+/// It happens when this is dropped, in the order of the fields.
 #[derive(Default)]
 struct Afterwards {
     connection: Option<Box<dyn Connection>>,
     unused: Vec<Waker>,
-    /// Mostly there is one, and then nothing is allocated.
-    waker: Option<Waker>,
-    more_wakers: Vec<Waker>,
+    to_wake: ToWake,
 }
 
 impl Afterwards {
     fn wake(&mut self, waker: Option<Waker>) {
-        if self.waker.is_none() {
-            self.waker = waker;
+        if self.to_wake.first.is_none() {
+            self.to_wake.first = waker;
         } else {
-            self.more_wakers.extend(waker);
+            self.to_wake.others.extend(waker);
         }
     }
+}
 
-    fn run(self) {
-        drop(self.connection);
-        drop(self.unused);
-        for waker in self.waker.into_iter().chain(self.more_wakers) {
+/// Wakes them all when it is dropped. So a caller learns that its request is done, even if the
+/// connection panics after that in the same turn.
+#[derive(Default)]
+struct ToWake {
+    /// Mostly there is only this one, and then nothing is allocated.
+    first: Option<Waker>,
+    others: Vec<Waker>,
+}
+
+impl Drop for ToWake {
+    fn drop(&mut self) {
+        if let Some(waker) = self.first.take() {
+            waker.wake();
+        }
+        for waker in self.others.drain(..) {
             waker.wake();
         }
     }
@@ -182,13 +159,12 @@ impl Afterwards {
 
 struct State {
     protocol: Protocol,
-    /// Whether unit 0 is a broadcast on Modbus/TCP.
-    has_broadcasts: bool,
     has_retries: bool,
     phase: Phase,
     verdict: SessionReuseVerdict,
-    /// The connection. After a clean shutdown it is still here.
     connection: Option<Box<dyn Connection>>,
+    /// How many wait to take the connection. After a clean shutdown it stays here for them.
+    takers: usize,
     /// Only on a serial line.
     port: Option<Port>,
     sending: Sending,
@@ -199,7 +175,6 @@ struct State {
     calls: Vec<Option<Call>>,
     queue: VecDeque<Queued>,
     next_ticket: u64,
-    broadcasts: Broadcasts,
     /// What the write returned that ended the connection.
     send_error: Option<io::Error>,
     task: Option<Waker>,
@@ -218,18 +193,17 @@ impl Host {
         connection: Box<dyn Connection>,
         port: Option<Port>,
         protocol: Protocol,
-        has_broadcasts: bool,
         has_retries: bool,
     ) -> Arc<Self> {
         Arc::new(Self {
             start: time::Instant::now(),
             state: Mutex::new(State {
                 protocol,
-                has_broadcasts,
                 has_retries,
                 phase: Phase::Running,
                 verdict: SessionReuseVerdict::NotQuiescent,
                 connection: Some(connection),
+                takers: 0,
                 port,
                 sending: Sending::No,
                 frame: [0; MAX_TCP_ADU_SIZE],
@@ -238,7 +212,6 @@ impl Host {
                 calls: Vec::new(),
                 queue: VecDeque::new(),
                 next_ticket: 0,
-                broadcasts: Broadcasts::default(),
                 send_error: None,
                 task: None,
                 alarm: None,
@@ -257,11 +230,11 @@ impl Host {
         self.start.checked_add(time).unwrap_or(self.start + YEAR)
     }
 
-    /// Does `work` with the lock, and then what waits for the end of it.
+    /// Does `work` with the lock, and then what waits for the end of it, also after a panic.
     fn with_state<R>(&self, work: impl FnOnce(&mut State, &mut Afterwards) -> R) -> R {
         let mut afterwards = Afterwards::default();
         let result = work(&mut self.state.lock(), &mut afterwards);
-        afterwards.run();
+        drop(afterwards);
         result
     }
 
@@ -310,7 +283,7 @@ impl Host {
         let now = self.now();
         self.with_state(|state, afterwards| {
             if let Phase::Ended { .. } = state.phase {
-                // After a clean shutdown, the connection is still there.
+                // After a clean shutdown, it can still be there for somebody who takes it.
                 afterwards.connection = state.connection.take();
                 state.retire(reason);
             } else {
@@ -320,9 +293,31 @@ impl Host {
         });
     }
 
+    /// Lets the connection stay after a clean shutdown, until this is dropped.
+    pub(crate) fn taker(&self) -> Taker<'_> {
+        self.state.lock().takers += 1;
+        Taker(self)
+    }
+}
+
+/// Somebody who waits for the end of a client to take its connection.
+pub(crate) struct Taker<'a>(&'a Host);
+
+impl Taker<'_> {
     /// Takes the connection out of a client that has ended.
-    pub(crate) fn take_connection(&self) -> Option<Box<dyn Connection>> {
-        self.state.lock().connection.take()
+    pub(crate) fn take(self) -> Option<Box<dyn Connection>> {
+        self.0.with_state(|state, _| state.connection.take())
+    }
+}
+
+impl Drop for Taker<'_> {
+    fn drop(&mut self) {
+        self.0.with_state(|state, afterwards| {
+            state.takers -= 1;
+            if state.takers == 0 && matches!(state.phase, Phase::Ended { .. }) {
+                afterwards.connection = state.connection.take();
+            }
+        });
     }
 }
 
@@ -703,9 +698,11 @@ impl State {
             if !self.input.is_empty() {
                 self.retire(SessionRetirementReason::UnknownOrDuplicateResponse);
             }
-            if self.verdict == SessionReuseVerdict::NotQuiescent {
+            let is_clean = self.verdict == SessionReuseVerdict::NotQuiescent;
+            if is_clean {
                 self.verdict = SessionReuseVerdict::ReuseEligible;
-            } else {
+            }
+            if !is_clean || self.takers == 0 {
                 self.close(true, afterwards);
             }
         } else if until <= now {
@@ -818,7 +815,12 @@ impl State {
             } else {
                 self.input.advance(used);
             }
-            if unknown.is_some_and(|answer| !self.broadcasts.take(answer)) {
+            // Only requests that get no answer have number 0. A device that takes unit 0 for
+            // itself answers a broadcast, and that is no sign that the connection is out of
+            // step. It can come late, when another client has the connection.
+            if unknown.is_some_and(|answer| {
+                (answer.transaction_id, answer.unit_id) != (0, UNIT_ID_BROADCAST)
+            }) {
                 warn!("an answer came that no request was waiting for");
                 self.retire(SessionRetirementReason::UnknownOrDuplicateResponse);
             }
@@ -830,15 +832,7 @@ impl State {
         let mut closed = None;
         loop {
             match self.protocol.next_step(&mut self.frame) {
-                Step::Send {
-                    len,
-                    unit_id,
-                    transaction_id,
-                } => {
-                    if let Some(transaction_id) = transaction_id {
-                        let is_broadcast = self.has_broadcasts && unit_id == UNIT_ID_BROADCAST;
-                        self.broadcasts.on_send(transaction_id, is_broadcast);
-                    }
+                Step::Send { len } => {
                     self.sending = Sending::Frame { written: 0, len };
                     self.write(now);
                 }

@@ -41,8 +41,8 @@ pub enum SessionRetirementReason {
     UnexpectedResponseFunction,
     /// An answer was damaged or could not be decoded.
     MalformedResponse,
-    /// Something came that no request was waiting for. The answer to a broadcast of this
-    /// client on Modbus/TCP does not count.
+    /// Something came that no request was waiting for. The answer to a broadcast on Modbus/TCP
+    /// does not count.
     UnknownOrDuplicateResponse,
     /// The peer closed the connection.
     ReaderDisconnected,

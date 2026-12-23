@@ -165,7 +165,7 @@ impl ModbusClient {
     ) -> Self {
         debug!(?config, "starting a Modbus client");
         let has_retries = config.retry.max_retries > 0;
-        let host = Host::new(connection, port, protocol, has_broadcasts, has_retries);
+        let host = Host::new(connection, port, protocol, has_retries);
         let task = tokio::spawn(host::run(Arc::clone(&host)));
         Self {
             owner: Arc::new(Owner {
@@ -267,22 +267,26 @@ impl ModbusClient {
     /// the first call, and end with [`ClientError::ShuttingDown`] after that.
     ///
     /// When this returns, the task of the client has ended. If the future is dropped, the
-    /// shutdown goes on, and another call waits for it.
+    /// shutdown goes on and still closes the connection, and another call waits for it.
     pub async fn shutdown(&self) {
-        drop(self.end().await);
+        self.end().await;
     }
 
     /// Like [`shutdown`](Self::shutdown), but returns the connection if it can be used again.
     ///
     /// That is the case if [`session_reuse_verdict`](Self::session_reuse_verdict) is
-    /// [`SessionReuseVerdict::ReuseEligible`], if no other call has closed or taken the
-    /// connection, and if it is a `T`.
+    /// [`SessionReuseVerdict::ReuseEligible`], if the client had not ended before this call, if
+    /// no other call has taken the connection, and if it is a `T`. If the future is dropped,
+    /// the connection closes.
     pub async fn shutdown_and_take<T: 'static>(&self) -> Option<T> {
-        let connection: Box<dyn std::any::Any> = self.end().await?;
+        let taker = self.owner.host.taker();
+        self.end().await;
+        let connection: Box<dyn std::any::Any> = taker.take()?;
         connection.downcast().ok().map(|connection| *connection)
     }
 
-    async fn end(&self) -> Option<Box<dyn Connection>> {
+    /// Lets the client end, and waits for that.
+    async fn end(&self) {
         let host = &self.owner.host;
         host.seal(self.owner.config.shutdown_timeout);
         let mut task = self.owner.task.lock().await;
@@ -293,7 +297,6 @@ impl ModbusClient {
                 host.retire(SessionRetirementReason::BackgroundTaskFailed);
             }
         }
-        host.take_connection()
     }
 
     /// Ends every request with [`ClientError::ShuttingDown`], and drops the connection.
