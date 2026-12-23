@@ -37,7 +37,7 @@ cd crates/rusty-modbus-python
 python3 -m venv .venv && source .venv/bin/activate
 pip install maturin pytest pytest-asyncio
 maturin develop                      # Build + install into venv
-pytest tests/ -v                     # Run Python tests (39 tests)
+pytest tests/ -v                     # Run Python tests (91 tests)
 ```
 
 MSRV: **Rust 1.100**, Edition 2024, Resolver 3. The toolchain is pinned in `rust-toolchain.toml`.
@@ -66,7 +66,7 @@ Layer 0: core (framing, RTU timing, client and server cores, no_std) / codec (sa
 
 ### Key Design Patterns
 
-- **Sans-IO codec**: `rusty-modbus-codec` has no I/O or async dependencies. Encode/decode is pure data transformation. Transport-specific framing lives in `rusty-modbus-core`, and the Tokio codecs that wrap it in `rusty-modbus-frame`. `core` follows the rules in `docs/adr/0012-protocol-cores-and-rtu-frame-end.md`: time is an argument, input cannot fail, and there is no clock, lock or log call. Its module `server` takes a request to its answer (`docs/adr/0013-server-core.md`), and `client` matches answers to requests with time limits and repeats (`docs/adr/0014-client-core.md`). The hosted client and server do not use them yet.
+- **Sans-IO codec**: `rusty-modbus-codec` has no I/O or async dependencies. Encode/decode is pure data transformation. Transport-specific framing lives in `rusty-modbus-core`, and the Tokio codecs that wrap it in `rusty-modbus-frame`. `core` follows the rules in `docs/adr/0012-protocol-cores-and-rtu-frame-end.md`: time is an argument, input cannot fail, and there is no clock, lock or log call. Its module `server` takes a request to its answer (`docs/adr/0013-server-core.md`), and `client` matches answers to requests with time limits and repeats (`docs/adr/0014-client-core.md`). The Tokio server runs on `server`; the Tokio client does not use `client` yet.
 - **Transport traits use RPITIT** (native `impl Future` in traits, no `async_trait` crate): `TransportSink::send()` and `TransportStream::recv()` in `rusty-modbus-tcp`. These traits are **not object-safe** due to RPITIT — use generics, not `Box<dyn>`.
 - **Generic client**: `ModbusClient<S: TransportSink + Send + 'static = TcpSink>` supports any transport via the type parameter. `from_transport(sink, stream, config)` constructs from pre-connected halves (used for TLS). Default `TcpSink` keeps existing code backward-compatible.
 - **Pipelined client**: 16-slot transaction ring in `TransactionManager`, background reader task, and nearest-deadline timeout scheduling. Semaphore controls max in-flight logical requests.
@@ -87,7 +87,7 @@ PyO3 0.30 + maturin crate providing `rusty_modbus` Python package. Excluded from
 
 ### Conformance Test Suite
 
-`rusty-modbus-conformance/tests/` contains 36 test files organized by spec section. Tests are named `spec_fc01_*`, `spec_fc02_*`, etc. for function codes, plus `spec_header`, `spec_exceptions`, `spec_broadcast`, `spec_rtu_framing`, `spec_tls_handshake` for protocol-level validation. Tests use localhost loopback with per-test mock servers.
+`rusty-modbus-conformance/tests/` contains 58 test files organized by spec section. Tests are named `spec_fc01_*`, `spec_fc02_*`, etc. for function codes, plus `spec_header`, `spec_exceptions`, `spec_broadcast`, `spec_rtu_framing`, `spec_tls_handshake` for protocol-level validation. Tests use localhost loopback with per-test mock servers.
 
 ### Facade Crate Feature Flags
 
@@ -113,5 +113,5 @@ Crate publish order matters due to inter-crate dependencies: types → codec →
 - Zero clippy warnings enforced (`RUSTFLAGS: -Dwarnings` in CI)
 - Async tests use `#[tokio::test]`, not a custom runtime
 - Transport implementations must impl both `TransportSink` and `TransportStream` traits
-- Server backends impl the `DataStore` trait (8 async methods covering 4 Modbus data tables)
+- Server backends impl the `AsyncStore` trait: four required async methods for the data tables, the others optional (they answer 01). `Locked` makes one of a synchronous `rusty_modbus_core::server::Store`
 - No advisory is ignored, in `deny.toml` or in the `cargo audit` calls in CI. `cargo audit` reports `unsafe-libyaml` (through the simulator's `serde_yaml_ng`) as an unmaintained-crate warning, which does not fail it, but a full `cargo deny check` does fail on it

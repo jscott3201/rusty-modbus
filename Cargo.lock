@@ -1974,7 +1974,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "rusty-modbus-client",
- "rusty-modbus-codec",
+ "rusty-modbus-core",
  "rusty-modbus-frame",
  "rusty-modbus-tcp",
  "rusty-modbus-tls",

@@ -15,6 +15,10 @@ Capability and limitation evidence is profile-scoped: [TCP client](../../docs/co
 [simulator](../../docs/conformance/ledger.md#profile-simulator), and
 [RTU-over-TCP extension](../../docs/conformance/ledger.md#profile-rtu-over-tcp-extension).
 
+With the feature `server`, `rusty_modbus::Server` serves your data on TCP. The data is in a
+store that implements `rusty_modbus::server::AsyncStore`, and `rusty_modbus::server::Units`
+holds several units behind one address. See [the API guide](../../docs/api.md#rust-server).
+
 Enable **both** `server` and `tls` (or `full`) for
 `rusty_modbus::server::TlsModbusServer`, `TlsModbusServerConfig`, and the
 `rusty_modbus::TlsServer` alias. The `tls` feature weakly forwards to an already
@@ -22,10 +26,9 @@ enabled server dependency; TLS-only does not enable the server, and default TCP
 or server-only normal builds do not acquire TLS dependencies.
 
 This is a bounded, sequential **identity-only mTLS** foundation, not role
-authorization: every CA-authenticated peer can access the configured datastore.
+authorization: every CA-authenticated peer can access the data of every unit.
 The new startup API rejects disabled client authentication and any authorization
-callback. Existing TCP and low-level TLS APIs remain unchanged. Configuration,
-metrics, shutdown limits and remaining profile gaps are in
+callback. Configuration, metrics, shutdown limits and remaining profile gaps are in
 [the API guide](../../docs/api.md#identity-only-tls-server).
 
 - 📖 [API documentation](https://docs.rs/rusty-modbus)

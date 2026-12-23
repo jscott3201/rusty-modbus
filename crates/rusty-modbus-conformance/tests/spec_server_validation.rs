@@ -2,7 +2,7 @@
 //! exception codes, in the right order.
 //!
 //! `spec_validation.rs` exercises the standalone `rusty_modbus_codec::validate`
-//! helpers. This file drives `handler::process_request` end-to-end so the
+//! helpers. This file drives the server's request handling end-to-end so the
 //! behavior callers actually observe is verified: malformed data values fail
 //! during decode, and protocol address overflow is rejected by the server before
 //! a custom data store can accept it.
@@ -11,11 +11,16 @@
 //! (`IllegalDataValue`, 0x03) MUST happen before the address check
 //! (`IllegalDataAddress`, 0x02): when both fail, the response is 0x03.
 
+mod support;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rusty_modbus_server::handler::process_request;
-use rusty_modbus_server::{DataStore, DeviceIdentification, InMemoryStore, StoreConfig};
+use rusty_modbus_server::{
+    AsyncStore, BitTable, Bits, BitsMut, DeviceIdentification, InMemoryStore, RegisterTable,
+    Registers, RegistersMut, StoreConfig,
+};
 use rusty_modbus_types::{ExceptionCode, UnitId};
+use support::process_request;
 
 const UNIT: UnitId = UnitId(1);
 
@@ -42,69 +47,28 @@ impl PermissiveStore {
     }
 }
 
-impl DataStore for PermissiveStore {
-    async fn read_coils(
-        &self,
-        _address: u16,
-        quantity: u16,
-        buf: &mut [bool],
-    ) -> Result<usize, ExceptionCode> {
-        let count = usize::from(quantity).min(buf.len());
-        buf[..count].fill(false);
-        Ok(count)
+impl AsyncStore for PermissiveStore {
+    async fn read_bits(&self, _: BitTable, _: u16, _: BitsMut<'_>) -> Result<(), ExceptionCode> {
+        Ok(())
     }
 
-    async fn write_coil(&self, _address: u16, _value: bool) -> Result<(), ExceptionCode> {
+    async fn read_registers(
+        &self,
+        _: RegisterTable,
+        _: u16,
+        _: RegistersMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        Ok(())
+    }
+
+    async fn write_bits(&self, _: u16, _: Bits<'_>) -> Result<(), ExceptionCode> {
         self.write_calls.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
-    async fn write_coils(&self, _address: u16, _values: &[bool]) -> Result<(), ExceptionCode> {
+    async fn write_registers(&self, _: u16, _: Registers<'_>) -> Result<(), ExceptionCode> {
         self.write_calls.fetch_add(1, Ordering::Relaxed);
         Ok(())
-    }
-
-    async fn read_discrete_inputs(
-        &self,
-        _address: u16,
-        quantity: u16,
-        buf: &mut [bool],
-    ) -> Result<usize, ExceptionCode> {
-        let count = usize::from(quantity).min(buf.len());
-        buf[..count].fill(false);
-        Ok(count)
-    }
-
-    async fn read_holding_registers(
-        &self,
-        _address: u16,
-        quantity: u16,
-        buf: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
-        let count = usize::from(quantity).min(buf.len());
-        buf[..count].fill(0);
-        Ok(count)
-    }
-
-    async fn write_register(&self, _address: u16, _value: u16) -> Result<(), ExceptionCode> {
-        self.write_calls.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }
-
-    async fn write_registers(&self, _address: u16, _values: &[u16]) -> Result<(), ExceptionCode> {
-        self.write_calls.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }
-
-    async fn read_input_registers(
-        &self,
-        _address: u16,
-        quantity: u16,
-        buf: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
-        let count = usize::from(quantity).min(buf.len());
-        buf[..count].fill(0);
-        Ok(count)
     }
 }
 
@@ -114,7 +78,7 @@ async fn respond(pdu: &[u8]) -> Vec<u8> {
     respond_with(&store, pdu).await
 }
 
-async fn respond_with<S: DataStore>(store: &S, pdu: &[u8]) -> Vec<u8> {
+async fn respond_with<S: AsyncStore>(store: &S, pdu: &[u8]) -> Vec<u8> {
     process_request(pdu, UNIT, store, &DeviceIdentification::default())
         .await
         .expect("a non-broadcast request must produce a response")

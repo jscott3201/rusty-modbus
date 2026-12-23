@@ -7,7 +7,7 @@
     "as_of": "2026-09-09",
     "review_seed": "Externally supplied, gitignored forward-plan review matrix read from the local planning bundle on 2026-08-23; historical seed only and not a clean-checkout dependency",
     "requirement_count": 70,
-    "test_count": 57
+    "test_count": 58
   },
   "certification_notice": "This ledger reports repository-scoped evidence for named profiles. It does not state or imply Modbus Organization conformance testing or certification.",
   "documents": [
@@ -343,7 +343,7 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/check.rs"
         }
       ],
       "test_ids": [
@@ -413,7 +413,7 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/check.rs"
         }
       ],
       "test_ids": [
@@ -483,7 +483,7 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/check.rs"
         }
       ],
       "test_ids": [
@@ -555,7 +555,7 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/check.rs"
         }
       ],
       "test_ids": [
@@ -626,7 +626,7 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/check.rs"
         }
       ],
       "test_ids": [
@@ -694,7 +694,7 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/answer.rs"
         }
       ],
       "test_ids": [
@@ -763,7 +763,7 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/bits.rs"
         }
       ],
       "test_ids": [
@@ -830,7 +830,7 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/bits.rs"
         },
         {
           "path": "crates/rusty-modbus-client/src/methods/mod.rs"
@@ -912,7 +912,7 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/answer.rs"
         },
         {
           "path": "crates/rusty-modbus-codec/src/response/reg_read.rs"
@@ -1001,7 +1001,7 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/answer.rs"
         },
         {
           "path": "crates/rusty-modbus-client/src/methods/mod.rs"
@@ -1072,7 +1072,7 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/answer.rs"
         }
       ],
       "test_ids": [
@@ -1139,7 +1139,7 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/answer.rs"
         }
       ],
       "test_ids": [
@@ -1207,7 +1207,7 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/answer.rs"
         }
       ],
       "test_ids": [
@@ -1276,10 +1276,13 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/check.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/store/mod.rs"
+          "path": "crates/rusty-modbus-core/src/server/store.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-server/src/store/access.rs"
         }
       ],
       "test_ids": [
@@ -1390,10 +1393,10 @@
       "owner": "maintainers",
       "implementation_refs": [
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/request.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/store/mod.rs"
+          "path": "crates/rusty-modbus-server/src/store/access.rs"
         },
         {
           "path": "crates/rusty-modbus-server/src/store/memory.rs"
@@ -1455,7 +1458,10 @@
           "path": "crates/rusty-modbus-codec/src/response/mod.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/handler.rs"
+          "path": "crates/rusty-modbus-core/src/server/check.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/server/request.rs"
         }
       ],
       "test_ids": [
@@ -1523,7 +1529,7 @@
           "path": "crates/rusty-modbus-client/src/methods/device_id.rs"
         },
         {
-          "path": "crates/rusty-modbus-server/src/device_id.rs"
+          "path": "crates/rusty-modbus-core/src/server/device_id.rs"
         }
       ],
       "test_ids": [
@@ -1587,6 +1593,9 @@
         },
         {
           "path": "crates/rusty-modbus-rtu/src/serial.rs"
+        },
+        {
+          "path": "crates/rusty-modbus-core/src/server/request.rs"
         }
       ],
       "test_ids": [
@@ -1957,16 +1966,20 @@
       "source": {
         "document": "modbus-tcp-guide",
         "revision": "V1.0b",
-        "locator": "§3.1.2 and §4.4.4, Unit Identifier routing"
+        "locator": "§3.1.2 and §4.4.1.2, Unit Identifier"
       },
       "owner": "maintainers",
       "implementation_refs": [
+        {
+          "path": "crates/rusty-modbus-server/src/units.rs"
+        },
         {
           "path": "crates/rusty-modbus-gateway/src/gateway.rs"
         }
       ],
       "test_ids": [
-        "spec_gateway"
+        "spec_gateway",
+        "spec_unit_id"
       ],
       "evidence_gap": null,
       "assessments": [
@@ -2050,14 +2063,11 @@
       "implementation_refs": [
         {
           "path": "crates/rusty-modbus-server/src/server.rs"
-        },
-        {
-          "path": "crates/rusty-modbus-server/src/config.rs"
         }
       ],
       "test_ids": [],
       "evidence_gap": {
-        "detail": "The server configuration exposes a transaction bound, but each connection processes requests sequentially.",
+        "detail": "Each connection runs one request at a time. The requests after it wait, and the server states no bound for them.",
         "owner": "maintainers",
         "follow_up": "PR-302"
       },
@@ -2066,19 +2076,19 @@
           "profile": "tcp-server",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The configuration exposes a transaction bound, but each connection processes requests sequentially."
+          "reason": "Each connection runs one request at a time, and the server states no bound for those that wait."
         },
         {
           "profile": "gateway",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The configuration exposes a transaction bound, but each connection processes requests sequentially."
+          "reason": "Each connection runs one request at a time, and the server states no bound for those that wait."
         },
         {
           "profile": "simulator",
           "disposition": "compatibility-deviation",
           "evidence": "implemented",
-          "reason": "The configuration exposes a transaction bound, but each connection processes requests sequentially."
+          "reason": "Each connection runs one request at a time, and the server states no bound for those that wait."
         }
       ]
     },
@@ -4663,6 +4673,14 @@
       "category": null
     },
     {
+      "id": "spec_unit_id",
+      "path": "crates/rusty-modbus-conformance/tests/spec_unit_id.rs",
+      "requirement_ids": [
+        "TCP-008"
+      ],
+      "category": null
+    },
+    {
       "id": "spec_validation",
       "path": "crates/rusty-modbus-conformance/tests/spec_validation.rs",
       "requirement_ids": [
@@ -5197,8 +5215,8 @@
       "title": "Server `max_transactions` and configured shutdown timeout are not enforced by runtime behavior",
       "priority": "P1",
       "confidence": "Verified source finding / API-contract gap",
-      "status": "mitigated",
-      "status_reason": "PR-301 validates server limits before bind, enforces the configured shutdown deadline, seals listener and request admission, joins owned connection tasks, and reports drained versus forced completion with counters across Rust, CLI, and Python. Runtime enforcement of max_transactions remains assigned to PR-302.",
+      "status": "closed",
+      "status_reason": "The server validates its limits before bind, enforces the configured shutdown deadline, seals listener and request admission, joins owned connection tasks, and reports drained versus forced completion with counters across Rust, CLI, and Python. `max_transactions` had no effect and is removed everywhere. That a connection runs one request at a time is recorded under TCP-010.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-301",
@@ -5215,7 +5233,7 @@
       "priority": "P1",
       "confidence": "Verified source finding / semantic gap",
       "status": "closed",
-      "status_reason": "Closed by default-deny atomic FC16/FC17 DataStore hooks, one-guard InMemoryStore implementations, and Rust/Python tests covering opt-in, fail-closed defaults, validation, broadcast behavior, and concurrent linearization.",
+      "status_reason": "Closed by default-deny atomic FC16/FC17 store methods, one-guard InMemoryStore implementations, and Rust/Python tests covering opt-in, fail-closed defaults, validation, broadcast behavior, and concurrent linearization.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-303"
@@ -5230,7 +5248,7 @@
       "priority": "P2",
       "confidence": "Verified source finding",
       "status": "closed",
-      "status_reason": "Closed by the defaulted DataStore custom-function hook and direct tests for context, bounds, exceptions, default Illegal Function behavior, dispatch isolation, concurrency, MBAP identity, and panic cleanup.",
+      "status_reason": "Closed by the optional custom-function method of a store and direct tests for context, bounds, exceptions, default Illegal Function behavior, dispatch isolation, concurrency, MBAP identity, and panic cleanup.",
       "owner": "maintainers",
       "primary_closure_packages": [
         "PR-304"

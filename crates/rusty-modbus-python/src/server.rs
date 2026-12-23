@@ -4,16 +4,16 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pyo3::call::PyCallArgs;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use rusty_modbus_server::{
-    CommEventLog, DataStore, InMemoryStore as RustInMemoryStore, ModbusServer as RustModbusServer,
-    ServerConfig as RustServerConfig, ServerMetrics as RustServerMetrics,
-    ShutdownOutcome as RustShutdownOutcome, StoreConfig as RustStoreConfig, StoreError,
+    AsyncStore, BitTable, Bits, BitsMut, CommEventCounter, CommEventLog,
+    InMemoryStore as RustInMemoryStore, ModbusServer as RustModbusServer, RegisterTable, Registers,
+    RegistersMut, ServerConfig as RustServerConfig, ServerMetrics as RustServerMetrics,
+    ShutdownOutcome as RustShutdownOutcome, StoreConfig as RustStoreConfig, StoreError, Units,
 };
-use rusty_modbus_types::{
-    DiagnosticSubFunction, ExceptionCode, MAX_RW_READ_REGISTERS, MAX_RW_WRITE_REGISTERS, UnitId,
-};
+use rusty_modbus_types::{DiagnosticSubFunction, ExceptionCode, UnitId};
 use tokio::runtime::Runtime;
 
 use crate::errors;
@@ -29,8 +29,6 @@ pub struct ServerConfig {
     #[pyo3(get)]
     pub max_connections: usize,
     #[pyo3(get)]
-    pub max_transactions: u16,
-    #[pyo3(get)]
     pub shutdown_timeout_secs: f64,
 }
 
@@ -41,14 +39,13 @@ impl ServerConfig {
         listen_addr=String::from("127.0.0.1:0"),
         unit_id=1,
         max_connections=64,
-        max_transactions=16,
+        *,
         shutdown_timeout_secs=10.0,
     ))]
     fn new(
         listen_addr: String,
         unit_id: u8,
         max_connections: usize,
-        max_transactions: u16,
         shutdown_timeout_secs: f64,
     ) -> PyResult<Self> {
         if listen_addr.parse::<SocketAddr>().is_err() {
@@ -56,9 +53,6 @@ impl ServerConfig {
         }
         if max_connections == 0 {
             return Err(PyValueError::new_err("max_connections must be >= 1"));
-        }
-        if max_transactions == 0 {
-            return Err(PyValueError::new_err("max_transactions must be >= 1"));
         }
         if !shutdown_timeout_secs.is_finite() || shutdown_timeout_secs <= 0.0 {
             return Err(PyValueError::new_err(
@@ -72,7 +66,6 @@ impl ServerConfig {
             listen_addr,
             unit_id,
             max_connections,
-            max_transactions,
             shutdown_timeout_secs,
         })
     }
@@ -80,12 +73,8 @@ impl ServerConfig {
     fn __repr__(&self) -> String {
         format!(
             "ServerConfig(listen_addr='{}', unit_id={}, max_connections={}, \
-             max_transactions={}, shutdown_timeout_secs={})",
-            self.listen_addr,
-            self.unit_id,
-            self.max_connections,
-            self.max_transactions,
-            self.shutdown_timeout_secs,
+             shutdown_timeout_secs={})",
+            self.listen_addr, self.unit_id, self.max_connections, self.shutdown_timeout_secs,
         )
     }
 }
@@ -102,9 +91,7 @@ impl ServerConfig {
 
         Ok(RustServerConfig {
             listen_addr,
-            unit_id: UnitId(self.unit_id),
             max_connections: self.max_connections,
-            max_transactions: self.max_transactions,
             shutdown_timeout,
             ..RustServerConfig::default()
         })
@@ -306,6 +293,9 @@ impl InMemoryStore {
     }
 }
 
+/// A store written in Python. It gets and returns lists.
+///
+/// A list of the wrong length gives 04, as does any other result of the wrong type.
 struct PyDataStore {
     obj: Py<PyAny>,
 }
@@ -314,300 +304,214 @@ impl PyDataStore {
     fn new(obj: Py<PyAny>) -> Self {
         Self { obj }
     }
+
+    /// Calls a method that every store has. `take` converts what it returns.
+    fn call<T>(
+        &self,
+        method: &str,
+        args: impl for<'py> PyCallArgs<'py>,
+        take: impl FnOnce(Bound<'_, PyAny>) -> PyResult<T>,
+    ) -> Result<T, ExceptionCode> {
+        Python::attach(|py| {
+            self.obj
+                .bind(py)
+                .call_method1(method, args)
+                .and_then(take)
+                .map_err(|err| errors::pyerr_to_exception_code(py, err))
+        })
+    }
+
+    /// Calls a method that a store may leave out. The answer is then 01.
+    fn call_optional<T>(
+        &self,
+        method: &str,
+        args: impl for<'py> PyCallArgs<'py>,
+        take: impl FnOnce(Bound<'_, PyAny>) -> PyResult<T>,
+    ) -> Result<T, ExceptionCode> {
+        let known = Python::attach(|py| {
+            self.obj
+                .bind(py)
+                .hasattr(method)
+                .map_err(|err| errors::pyerr_to_exception_code(py, err))
+        })?;
+        if !known {
+            return Err(ExceptionCode::IllegalFunction);
+        }
+        self.call(method, args, take)
+    }
 }
 
-impl DataStore for PyDataStore {
-    async fn read_coils(
+impl AsyncStore for PyDataStore {
+    async fn read_bits(
+        &self,
+        table: BitTable,
+        address: u16,
+        mut values: BitsMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        let method = match table {
+            BitTable::Coil => "read_coils",
+            BitTable::DiscreteInput => "read_discrete_inputs",
+        };
+        let list: Vec<bool> = self.call(method, (address, values.len()), |r| r.extract())?;
+        if list.len() != values.len() {
+            return Err(ExceptionCode::ServerDeviceFailure);
+        }
+        for (index, value) in list.into_iter().enumerate() {
+            values.set(index, value);
+        }
+        Ok(())
+    }
+
+    async fn read_registers(
+        &self,
+        table: RegisterTable,
+        address: u16,
+        values: RegistersMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        let method = match table {
+            RegisterTable::Holding => "read_holding_registers",
+            RegisterTable::Input => "read_input_registers",
+        };
+        let list = self.call(method, (address, values.len()), |r| r.extract())?;
+        fill(values, list)
+    }
+
+    async fn write_bits(&self, address: u16, values: Bits<'_>) -> Result<(), ExceptionCode> {
+        let list: Vec<bool> = values.iter().collect();
+        match list[..] {
+            [value] => self.call("write_coil", (address, value), |_| Ok(())),
+            _ => self.call("write_coils", (address, list), |_| Ok(())),
+        }
+    }
+
+    async fn write_registers(
         &self,
         address: u16,
-        quantity: u16,
-        buf: &mut [bool],
-    ) -> Result<usize, ExceptionCode> {
-        let values = Python::attach(|py| {
-            self.obj
-                .bind(py)
-                .call_method1("read_coils", (address, quantity))
-                .and_then(|result| result.extract::<Vec<bool>>())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })?;
-        copy_returned_values(values, quantity, buf)
+        values: Registers<'_>,
+    ) -> Result<(), ExceptionCode> {
+        let list: Vec<u16> = values.iter().collect();
+        match list[..] {
+            [value] => self.call("write_register", (address, value), |_| Ok(())),
+            _ => self.call("write_registers", (address, list), |_| Ok(())),
+        }
     }
 
-    async fn write_coil(&self, address: u16, value: bool) -> Result<(), ExceptionCode> {
-        Python::attach(|py| {
-            self.obj
-                .bind(py)
-                .call_method1("write_coil", (address, value))
-                .map(|_| ())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })
-    }
-
-    async fn write_coils(&self, address: u16, values: &[bool]) -> Result<(), ExceptionCode> {
-        let values = values.to_vec();
-        Python::attach(|py| {
-            self.obj
-                .bind(py)
-                .call_method1("write_coils", (address, values))
-                .map(|_| ())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })
-    }
-
-    async fn read_discrete_inputs(
-        &self,
-        address: u16,
-        quantity: u16,
-        buf: &mut [bool],
-    ) -> Result<usize, ExceptionCode> {
-        let values = Python::attach(|py| {
-            self.obj
-                .bind(py)
-                .call_method1("read_discrete_inputs", (address, quantity))
-                .and_then(|result| result.extract::<Vec<bool>>())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })?;
-        copy_returned_values(values, quantity, buf)
-    }
-
-    async fn read_holding_registers(
-        &self,
-        address: u16,
-        quantity: u16,
-        buf: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
-        let values = Python::attach(|py| {
-            self.obj
-                .bind(py)
-                .call_method1("read_holding_registers", (address, quantity))
-                .and_then(|result| result.extract::<Vec<u16>>())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })?;
-        copy_returned_values(values, quantity, buf)
-    }
-
-    async fn write_register(&self, address: u16, value: u16) -> Result<(), ExceptionCode> {
-        Python::attach(|py| {
-            self.obj
-                .bind(py)
-                .call_method1("write_register", (address, value))
-                .map(|_| ())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })
-    }
-
-    async fn write_registers(&self, address: u16, values: &[u16]) -> Result<(), ExceptionCode> {
-        let values = values.to_vec();
-        Python::attach(|py| {
-            self.obj
-                .bind(py)
-                .call_method1("write_registers", (address, values))
-                .map(|_| ())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })
-    }
-
-    async fn atomic_mask_write_register(
+    async fn mask_write_register(
         &self,
         address: u16,
         and_mask: u16,
         or_mask: u16,
     ) -> Result<(), ExceptionCode> {
-        Python::attach(|py| {
-            let obj = self.obj.bind(py);
-            if !has_method(obj, "atomic_mask_write_register")? {
-                return Err(ExceptionCode::IllegalFunction);
-            }
-            obj.call_method1("atomic_mask_write_register", (address, and_mask, or_mask))
-                .map(|_| ())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
+        let args = (address, and_mask, or_mask);
+        self.call_optional("atomic_mask_write_register", args, |_| Ok(()))
+    }
+
+    async fn read_write_registers(
+        &self,
+        read_address: u16,
+        read: RegistersMut<'_>,
+        write_address: u16,
+        write: Registers<'_>,
+    ) -> Result<(), ExceptionCode> {
+        let list: Vec<u16> = write.iter().collect();
+        let args = (read_address, read.len(), write_address, list);
+        let list = self.call_optional("atomic_read_write_registers", args, |r| r.extract())?;
+        fill(read, list)
+    }
+
+    async fn read_exception_status(&self) -> Result<u8, ExceptionCode> {
+        self.call_optional("read_exception_status", (), |r| r.extract())
+    }
+
+    async fn diagnostics(
+        &self,
+        sub_function: DiagnosticSubFunction,
+        data: &[u8],
+        answer: &mut [u8],
+    ) -> Result<Option<usize>, ExceptionCode> {
+        let args = (sub_function.code(), data.to_vec());
+        let data: Option<Vec<u8>> = self.call_optional("diagnostic", args, |r| r.extract())?;
+        data.map(|data| copy_bytes(&data, answer)).transpose()
+    }
+
+    async fn comm_event_counter(&self) -> Result<CommEventCounter, ExceptionCode> {
+        let (status, event_count) =
+            self.call_optional("get_comm_event_counter", (), |r| r.extract())?;
+        Ok(CommEventCounter {
+            status,
+            event_count,
         })
     }
 
-    async fn atomic_read_write_registers_be(
-        &self,
-        read_address: u16,
-        read_quantity: u16,
-        write_address: u16,
-        write_quantity: u16,
-        write_values: &[u8],
-        out: &mut [u8],
-    ) -> Result<usize, ExceptionCode> {
-        let (read_count, write_count) =
-            validate_atomic_read_write_buffers(read_quantity, write_quantity, write_values, out)?;
-        let write_values: Vec<u16> = write_values
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
-            .collect();
-        debug_assert_eq!(write_values.len(), write_count);
-
-        let values = Python::attach(|py| {
-            let obj = self.obj.bind(py);
-            if !has_method(obj, "atomic_read_write_registers")? {
-                return Err(ExceptionCode::IllegalFunction);
-            }
-            obj.call_method1(
-                "atomic_read_write_registers",
-                (read_address, read_quantity, write_address, write_values),
-            )
-            .and_then(|result| result.extract::<Vec<u16>>())
-            .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })?;
-
-        if values.len() != read_count {
-            return Err(ExceptionCode::ServerDeviceFailure);
-        }
-        for (chunk, value) in out.as_chunks_mut::<2>().0.iter_mut().zip(values) {
-            chunk.copy_from_slice(&value.to_be_bytes());
-        }
-        Ok(read_count)
+    async fn comm_event_log(&self, events: &mut [u8]) -> Result<CommEventLog, ExceptionCode> {
+        let (status, event_count, message_count, list): (u16, u16, u16, Vec<u8>) =
+            self.call_optional("get_comm_event_log", (), |r| r.extract())?;
+        Ok(CommEventLog {
+            status,
+            event_count,
+            message_count,
+            len: copy_bytes(&list, events)?,
+        })
     }
 
-    async fn read_input_registers(
-        &self,
-        address: u16,
-        quantity: u16,
-        buf: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
-        let values = Python::attach(|py| {
-            self.obj
-                .bind(py)
-                .call_method1("read_input_registers", (address, quantity))
-                .and_then(|result| result.extract::<Vec<u16>>())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })?;
-        copy_returned_values(values, quantity, buf)
+    async fn server_id(&self, answer: &mut [u8]) -> Result<usize, ExceptionCode> {
+        let data: Vec<u8> = self.call_optional("report_server_id", (), |r| r.extract())?;
+        copy_bytes(&data, answer)
     }
 
     async fn read_file_record(
         &self,
-        file_number: u16,
-        record_number: u16,
-        record_length: u16,
-        buf: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
-        let values = Python::attach(|py| {
-            let obj = self.obj.bind(py);
-            if !has_method(obj, "read_file_record")? {
-                return Err(ExceptionCode::IllegalFunction);
-            }
-            obj.call_method1(
-                "read_file_record",
-                (file_number, record_number, record_length),
-            )
-            .and_then(|result| result.extract::<Vec<u16>>())
-            .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })?;
-        copy_returned_values(values, record_length, buf)
+        file: u16,
+        record: u16,
+        values: RegistersMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        let args = (file, record, values.len());
+        let list = self.call_optional("read_file_record", args, |r| r.extract())?;
+        fill(values, list)
     }
 
     async fn write_file_record(
         &self,
-        file_number: u16,
-        record_number: u16,
-        values: &[u16],
+        file: u16,
+        record: u16,
+        values: Registers<'_>,
     ) -> Result<(), ExceptionCode> {
-        let values = values.to_vec();
-        Python::attach(|py| {
-            let obj = self.obj.bind(py);
-            if !has_method(obj, "write_file_record")? {
-                return Err(ExceptionCode::IllegalFunction);
-            }
-            obj.call_method1("write_file_record", (file_number, record_number, values))
-                .map(|_| ())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })
+        let list: Vec<u16> = values.iter().collect();
+        self.call_optional("write_file_record", (file, record, list), |_| Ok(()))
     }
 
-    async fn read_fifo_queue(&self, address: u16) -> Result<Vec<u16>, ExceptionCode> {
-        Python::attach(|py| {
-            let obj = self.obj.bind(py);
-            if !has_method(obj, "read_fifo_queue")? {
-                return Err(ExceptionCode::IllegalDataAddress);
-            }
-            obj.call_method1("read_fifo_queue", (address,))
-                .and_then(|result| result.extract::<Vec<u16>>())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })
-    }
-
-    async fn read_exception_status(&self) -> Result<u8, ExceptionCode> {
-        Python::attach(|py| {
-            let obj = self.obj.bind(py);
-            if !has_method(obj, "read_exception_status")? {
-                return Err(ExceptionCode::IllegalFunction);
-            }
-            obj.call_method0("read_exception_status")
-                .and_then(|result| result.extract::<u8>())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })
-    }
-
-    async fn get_comm_event_counter(&self) -> Result<(u16, u16), ExceptionCode> {
-        Python::attach(|py| {
-            let obj = self.obj.bind(py);
-            if !has_method(obj, "get_comm_event_counter")? {
-                return Err(ExceptionCode::IllegalFunction);
-            }
-            obj.call_method0("get_comm_event_counter")
-                .and_then(|result| result.extract::<(u16, u16)>())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })
-    }
-
-    async fn get_comm_event_log(&self) -> Result<CommEventLog, ExceptionCode> {
-        Python::attach(|py| {
-            let obj = self.obj.bind(py);
-            if !has_method(obj, "get_comm_event_log")? {
-                return Err(ExceptionCode::IllegalFunction);
-            }
-            obj.call_method0("get_comm_event_log")
-                .and_then(|result| result.extract::<(u16, u16, u16, Vec<u8>)>())
-                .map(
-                    |(status, event_count, message_count, events)| CommEventLog {
-                        status,
-                        event_count,
-                        message_count,
-                        events,
-                    },
-                )
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })
-    }
-
-    async fn report_server_id(&self) -> Result<Vec<u8>, ExceptionCode> {
-        Python::attach(|py| {
-            let obj = self.obj.bind(py);
-            if !has_method(obj, "report_server_id")? {
-                return Err(ExceptionCode::IllegalFunction);
-            }
-            obj.call_method0("report_server_id")
-                .and_then(|result| result.extract::<Vec<u8>>())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })
-    }
-
-    async fn diagnostic(
+    async fn read_fifo_queue(
         &self,
-        sub_function: DiagnosticSubFunction,
-        data: &[u8],
-    ) -> Result<Option<Vec<u8>>, ExceptionCode> {
-        let data = data.to_vec();
-        Python::attach(|py| {
-            let obj = self.obj.bind(py);
-            if !has_method(obj, "diagnostic")? {
-                return match sub_function {
-                    DiagnosticSubFunction::ReturnQueryData => Ok(Some(data)),
-                    _ => Err(ExceptionCode::IllegalFunction),
-                };
-            }
-            obj.call_method1("diagnostic", (sub_function.code(), data))
-                .and_then(|result| result.extract::<Option<Vec<u8>>>())
-                .map_err(|err| errors::pyerr_to_exception_code(py, err))
-        })
+        address: u16,
+        mut values: RegistersMut<'_>,
+    ) -> Result<usize, ExceptionCode> {
+        let list: Vec<u16> = self.call_optional("read_fifo_queue", (address,), |r| r.extract())?;
+        for (index, &value) in list.iter().enumerate().take(values.len()) {
+            values.set(index, value);
+        }
+        // If the list is longer than the view, the core answers 03.
+        Ok(list.len())
     }
+}
+
+/// Copies a list from Python into an answer, if it has the right length.
+fn fill(mut values: RegistersMut<'_>, list: Vec<u16>) -> Result<(), ExceptionCode> {
+    if list.len() != values.len() {
+        return Err(ExceptionCode::ServerDeviceFailure);
+    }
+    for (index, value) in list.into_iter().enumerate() {
+        values.set(index, value);
+    }
+    Ok(())
+}
+
+/// Copies bytes from Python to the start of an answer, if they fit.
+fn copy_bytes(data: &[u8], answer: &mut [u8]) -> Result<usize, ExceptionCode> {
+    answer
+        .get_mut(..data.len())
+        .ok_or(ExceptionCode::ServerDeviceFailure)?
+        .copy_from_slice(data);
+    Ok(data.len())
 }
 
 enum ServerInner {
@@ -633,23 +537,25 @@ impl ModbusServer {
         store: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let config = config.unwrap_or_else(default_server_config);
+        let unit_id = UnitId(config.unit_id);
         let config = config.to_rust()?;
         let runtime =
             Runtime::new().map_err(|e| PyRuntimeError::new_err(format!("runtime error: {e}")))?;
 
         if let Some(store) = store {
             if let Some(memory_store) = extract_memory_store(py, &store) {
+                let units = Units::device(unit_id, memory_store);
                 let server = runtime
-                    .block_on(RustModbusServer::start(config, memory_store))
+                    .block_on(RustModbusServer::start(config, units))
                     .map_err(errors::server_error_to_pyerr)?;
                 Ok(Self {
                     inner: ServerInner::Memory(server),
                     runtime,
                 })
             } else {
-                let data_store = Arc::new(PyDataStore::new(store));
+                let units = Units::device(unit_id, Arc::new(PyDataStore::new(store)));
                 let server = runtime
-                    .block_on(RustModbusServer::start(config, data_store))
+                    .block_on(RustModbusServer::start(config, units))
                     .map_err(errors::server_error_to_pyerr)?;
                 Ok(Self {
                     inner: ServerInner::Python(server),
@@ -661,8 +567,9 @@ impl ModbusServer {
                 RustInMemoryStore::try_new(RustStoreConfig::default())
                     .map_err(store_error_to_pyerr)?,
             );
+            let units = Units::device(unit_id, memory_store);
             let server = runtime
-                .block_on(RustModbusServer::start(config, memory_store))
+                .block_on(RustModbusServer::start(config, units))
                 .map_err(errors::server_error_to_pyerr)?;
             Ok(Self {
                 inner: ServerInner::Memory(server),
@@ -739,7 +646,6 @@ pub fn start_test_server() -> PyResult<String> {
     let store = Arc::new(seed_test_store());
     let config = RustServerConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
-        unit_id: UnitId(1),
         ..RustServerConfig::default()
     };
     let server = runtime
@@ -756,7 +662,6 @@ fn default_server_config() -> ServerConfig {
         listen_addr: String::from("127.0.0.1:0"),
         unit_id: 1,
         max_connections: 64,
-        max_transactions: 16,
         shutdown_timeout_secs: 10.0,
     }
 }
@@ -786,44 +691,4 @@ fn seed_test_store() -> RustInMemoryStore {
 
 fn store_error_to_pyerr(err: StoreError) -> PyErr {
     PyValueError::new_err(err.to_string())
-}
-
-fn has_method(obj: &Bound<'_, PyAny>, method: &str) -> Result<bool, ExceptionCode> {
-    obj.hasattr(method)
-        .map_err(|err| errors::pyerr_to_exception_code(obj.py(), err))
-}
-
-fn validate_atomic_read_write_buffers(
-    read_quantity: u16,
-    write_quantity: u16,
-    write_values: &[u8],
-    out: &[u8],
-) -> Result<(usize, usize), ExceptionCode> {
-    if read_quantity == 0
-        || read_quantity > MAX_RW_READ_REGISTERS
-        || write_quantity == 0
-        || write_quantity > MAX_RW_WRITE_REGISTERS
-    {
-        return Err(ExceptionCode::IllegalDataValue);
-    }
-
-    let read_count = usize::from(read_quantity);
-    let write_count = usize::from(write_quantity);
-    if write_values.len() != write_count * 2 || out.len() < read_count * 2 {
-        return Err(ExceptionCode::IllegalDataValue);
-    }
-    Ok((read_count, write_count))
-}
-
-fn copy_returned_values<T: Copy>(
-    values: Vec<T>,
-    quantity: u16,
-    buf: &mut [T],
-) -> Result<usize, ExceptionCode> {
-    let count = values.len();
-    if count > usize::from(quantity) || count > buf.len() {
-        return Err(ExceptionCode::ServerDeviceFailure);
-    }
-    buf[..count].copy_from_slice(&values);
-    Ok(count)
 }

@@ -351,9 +351,97 @@ def test_python_data_store_missing_optional_callbacks_use_spec_defaults():
         with SyncModbusClient.connect(server.local_addr) as client:
             with pytest.raises(ModbusExceptionError) as exc:
                 client.read_fifo_queue(unit_id=1, pointer_address=0)
-            assert exc.value.args[1] == 0x02
+            assert exc.value.args[1] == 0x01
 
         assert _send_raw_pdu(server.local_addr, b"\x11") == b"\x91\x01"
         assert _send_raw_pdu(server.local_addr, b"\x08\x00\x00\x12\x34") == bytes(
             [0x08, 0x00, 0x00, 0x12, 0x34]
         )
+
+
+@pytest.mark.parametrize("result", [[], [1], [1, 2, 3]])
+@pytest.mark.parametrize("function", [0x01, 0x02, 0x03, 0x04, 0x14, 0x17])
+def test_python_store_list_of_the_wrong_length_is_a_device_failure(function, result):
+    class WrongLengthStore(PythonStore):
+        def read(self, *args):
+            return result
+
+        def read_bits(self, *args):
+            return [bool(value) for value in result]
+
+        read_coils = read_discrete_inputs = read_bits
+        read_holding_registers = read_input_registers = read
+        read_file_record = atomic_read_write_registers = read
+
+    # Each asks for two values.
+    pdus = {
+        0x14: [0x14, 7, 6, 0, 1, 0, 0, 0, 2],
+        0x17: [0x17, 0, 0, 0, 2, 0, 0, 0, 1, 2, 0, 0],
+    }
+    pdu = bytes(pdus.get(function, [function, 0, 0, 0, 2]))
+
+    with ModbusServer.start(ServerConfig(), WrongLengthStore()) as server:
+        assert _send_raw_pdu(server.local_addr, pdu) == bytes([function | 0x80, 0x04])
+
+
+def test_python_store_gets_one_value_through_its_single_value_method():
+    class RecordingStore(PythonStore):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+
+        def write_coil(self, address, value):
+            self.calls.append(("coil", address, value))
+
+        def write_coils(self, address, values):
+            self.calls.append(("coils", address, values))
+
+        def write_register(self, address, value):
+            self.calls.append(("register", address, value))
+
+        def write_registers(self, address, values):
+            self.calls.append(("registers", address, values))
+
+    store = RecordingStore()
+    with ModbusServer.start(ServerConfig(), store) as server:
+        for pdu in [
+            [0x05, 0, 1, 0xFF, 0],
+            [0x0F, 0, 1, 0, 1, 1, 1],
+            [0x0F, 0, 1, 0, 2, 1, 1],
+            [0x06, 0, 1, 0x12, 0x34],
+            [0x10, 0, 1, 0, 1, 2, 0x12, 0x34],
+            [0x10, 0, 1, 0, 2, 4, 0x12, 0x34, 0, 1],
+        ]:
+            assert _send_raw_pdu(server.local_addr, bytes(pdu)) == bytes(pdu[:5])
+
+    assert store.calls == [
+        ("coil", 1, True),
+        ("coil", 1, True),
+        ("coils", 1, [True, False]),
+        ("register", 1, 0x1234),
+        ("register", 1, 0x1234),
+        ("registers", 1, [0x1234, 1]),
+    ]
+
+
+@pytest.mark.parametrize("unit_id", [0, 7, 255])
+def test_server_answers_its_unit_and_the_device_itself(unit_id):
+    store = InMemoryStore()
+    store.set_holding_register(0, 123)
+
+    with ModbusServer.start(ServerConfig(unit_id=7), store) as server:
+        answer = _send_raw_pdu(server.local_addr, b"\x03\x00\x00\x00\x01", unit_id)
+        assert answer == b"\x03\x02\x00\x7b"
+
+
+def test_python_store_values_that_do_not_fit_in_an_answer():
+    class TooLongStore(PythonStore):
+        def read_fifo_queue(self, address):
+            return [0] * 32
+
+        def report_server_id(self):
+            return bytes(252)
+
+    with ModbusServer.start(ServerConfig(), TooLongStore()) as server:
+        assert _send_raw_pdu(server.local_addr, b"\x18\x00\x00") == b"\x98\x03"
+        assert _send_raw_pdu(server.local_addr, b"\x11") == b"\x91\x04"

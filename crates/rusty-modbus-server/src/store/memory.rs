@@ -3,19 +3,18 @@
 use std::collections::HashMap;
 
 use parking_lot::RwLock;
-use rusty_modbus_types::{
-    DiagnosticSubFunction, ExceptionCode, MAX_RW_READ_REGISTERS, MAX_RW_WRITE_REGISTERS,
-};
+use rusty_modbus_core::server::{BitTable, Bits, BitsMut, RegisterTable, Registers, RegistersMut};
+use rusty_modbus_types::ExceptionCode;
 
-use crate::file_record::{self, MAX_RECORD_NUMBER, MIN_FILE_NUMBER, RECORD_COUNT};
-
-use super::{
-    DataStore, MAX_DIAGNOSTIC_RESPONSE_DATA_LEN, MAX_FILE_RECORD_REGISTERS, MAX_SERVER_ID_BYTES,
-    bits::BitTable, pack_registers_be, validate_packed_coils, validate_register_values_be,
-};
+use super::AsyncStore;
 
 /// Maximum number of entries in any Modbus data table.
 pub const MAX_TABLE_SIZE: usize = 65_536;
+
+/// The first file number (V1.1b3, §6.14).
+const MIN_FILE_NUMBER: u16 = 1;
+/// The last record number in a file.
+const MAX_RECORD_NUMBER: u16 = 0x270F;
 
 /// Configuration for the in-memory data store.
 #[derive(Debug, Clone)]
@@ -98,10 +97,33 @@ pub enum StoreError {
     },
 }
 
+/// Bits, eight to a byte, lowest first.
+struct PackedBits {
+    bytes: Vec<u8>,
+    len: usize,
+}
+
+impl PackedBits {
+    fn new(len: usize) -> Self {
+        Self {
+            bytes: vec![0; len.div_ceil(8)],
+            len,
+        }
+    }
+
+    fn view(&self) -> Bits<'_> {
+        Bits::new(&self.bytes, self.len)
+    }
+
+    fn view_mut(&mut self) -> BitsMut<'_> {
+        BitsMut::new(&mut self.bytes, self.len)
+    }
+}
+
 /// In-memory data store using flat tables with `RwLock` protection.
 pub struct InMemoryStore {
-    coils: RwLock<BitTable>,
-    discrete_inputs: RwLock<BitTable>,
+    coils: RwLock<PackedBits>,
+    discrete_inputs: RwLock<PackedBits>,
     holding_registers: RwLock<Vec<u16>>,
     input_registers: RwLock<Vec<u16>>,
     /// File records keyed by file number; each `Vec<u16>` is indexed by record
@@ -135,8 +157,8 @@ impl InMemoryStore {
     pub fn try_new(config: StoreConfig) -> Result<Self, StoreError> {
         config.validate()?;
         Ok(Self {
-            coils: RwLock::new(BitTable::new(config.coil_count)),
-            discrete_inputs: RwLock::new(BitTable::new(config.discrete_input_count)),
+            coils: RwLock::new(PackedBits::new(config.coil_count)),
+            discrete_inputs: RwLock::new(PackedBits::new(config.discrete_input_count)),
             holding_registers: RwLock::new(vec![0u16; config.holding_register_count]),
             input_registers: RwLock::new(vec![0u16; config.input_register_count]),
             files: RwLock::new(HashMap::new()),
@@ -167,8 +189,8 @@ impl InMemoryStore {
     /// configured discrete-input table.
     pub fn set_discrete_input(&self, address: u16, value: bool) -> Result<(), StoreError> {
         let mut inputs = self.discrete_inputs.write();
-        let index = check_setup_address("discrete_inputs", address, inputs.len())?;
-        inputs.set(index, value);
+        let index = check_setup_address("discrete_inputs", address, inputs.len)?;
+        inputs.view_mut().set(index, value);
         Ok(())
     }
 
@@ -193,9 +215,33 @@ impl InMemoryStore {
     /// configured coil table.
     pub fn set_coil(&self, address: u16, value: bool) -> Result<(), StoreError> {
         let mut coils = self.coils.write();
-        let index = check_setup_address("coils", address, coils.len())?;
-        coils.set(index, value);
+        let index = check_setup_address("coils", address, coils.len)?;
+        coils.view_mut().set(index, value);
         Ok(())
+    }
+
+    /// Reads a holding register, for example to see what a client wrote.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::AddressOutOfRange`] if `address` is outside the
+    /// configured holding-register table.
+    pub fn holding_register(&self, address: u16) -> Result<u16, StoreError> {
+        let regs = self.holding_registers.read();
+        let index = check_setup_address("holding_registers", address, regs.len())?;
+        Ok(regs[index])
+    }
+
+    /// Reads a coil, for example to see what a client wrote.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::AddressOutOfRange`] if `address` is outside the
+    /// configured coil table.
+    pub fn coil(&self, address: u16) -> Result<bool, StoreError> {
+        let coils = self.coils.read();
+        let index = check_setup_address("coils", address, coils.len)?;
+        Ok(coils.view().get(index).unwrap_or(false))
     }
 
     /// Seed a single file-record register (for test/app setup). The file and
@@ -241,42 +287,10 @@ impl InMemoryStore {
 impl std::fmt::Debug for InMemoryStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("InMemoryStore")
-            .field("coils", &self.coils.read().len())
+            .field("coils", &self.coils.read().len)
             .field("holding_registers", &self.holding_registers.read().len())
             .finish_non_exhaustive()
     }
-}
-
-fn check_range(address: u16, quantity: usize, max: usize) -> Result<(), ExceptionCode> {
-    let end = usize::from(address)
-        .checked_add(quantity)
-        .ok_or(ExceptionCode::IllegalDataAddress)?;
-    if end > max {
-        return Err(ExceptionCode::IllegalDataAddress);
-    }
-    Ok(())
-}
-
-fn validate_atomic_read_write_buffers(
-    read_quantity: u16,
-    write_quantity: u16,
-    write_values: &[u8],
-    out: &[u8],
-) -> Result<(usize, usize), ExceptionCode> {
-    if read_quantity == 0
-        || read_quantity > MAX_RW_READ_REGISTERS
-        || write_quantity == 0
-        || write_quantity > MAX_RW_WRITE_REGISTERS
-    {
-        return Err(ExceptionCode::IllegalDataValue);
-    }
-
-    let read_count = usize::from(read_quantity);
-    let write_count = usize::from(write_quantity);
-    if write_values.len() != write_count * 2 || out.len() < read_count * 2 {
-        return Err(ExceptionCode::IllegalDataValue);
-    }
-    Ok((read_count, write_count))
 }
 
 fn validate_table_size(table: &'static str, count: usize) -> Result<(), StoreError> {
@@ -309,7 +323,7 @@ fn check_setup_file_record(file_number: u16, record_number: u16) -> Result<(), S
             minimum: MIN_FILE_NUMBER,
         });
     }
-    if usize::from(record_number) >= RECORD_COUNT {
+    if record_number > MAX_RECORD_NUMBER {
         return Err(StoreError::FileRecordOutOfRange {
             record_number,
             maximum: MAX_RECORD_NUMBER,
@@ -318,368 +332,132 @@ fn check_setup_file_record(file_number: u16, record_number: u16) -> Result<(), S
     Ok(())
 }
 
+/// Each method takes one lock once, so a request sees no half of another one.
 #[expect(
     clippy::unused_async_trait_impl,
     reason = "each call must run when its future is awaited, not when the future is made"
 )]
-impl DataStore for InMemoryStore {
-    async fn read_coils(
+impl AsyncStore for InMemoryStore {
+    async fn read_bits(
         &self,
+        table: BitTable,
         address: u16,
-        quantity: u16,
-        buf: &mut [bool],
-    ) -> Result<usize, ExceptionCode> {
-        let coils = self.coils.read();
-        coils.read_bits(address, quantity, buf)
-    }
-
-    async fn read_coils_packed(
-        &self,
-        address: u16,
-        quantity: u16,
-        out: &mut [u8],
-    ) -> Result<usize, ExceptionCode> {
-        let coils = self.coils.read();
-        coils.read_packed(address, quantity, out)
-    }
-
-    async fn write_coil(&self, address: u16, value: bool) -> Result<(), ExceptionCode> {
-        let mut coils = self.coils.write();
-        check_range(address, 1, coils.len())?;
-        coils.set(usize::from(address), value);
-        Ok(())
-    }
-
-    async fn write_coils(&self, address: u16, values: &[bool]) -> Result<(), ExceptionCode> {
-        let mut coils = self.coils.write();
-        coils.write_bits(address, values)
-    }
-
-    async fn write_coils_packed(
-        &self,
-        address: u16,
-        quantity: u16,
-        packed_values: &[u8],
+        mut values: BitsMut<'_>,
     ) -> Result<(), ExceptionCode> {
-        let quantity = validate_packed_coils(quantity, packed_values)?;
-        let mut coils = self.coils.write();
-        coils.write_packed(address, quantity, packed_values)
+        let table = match table {
+            BitTable::Coil => &self.coils,
+            BitTable::DiscreteInput => &self.discrete_inputs,
+        };
+        values.copy_from_table(table.read().view(), address)
     }
 
-    async fn read_discrete_inputs(
+    async fn read_registers(
         &self,
+        table: RegisterTable,
         address: u16,
-        quantity: u16,
-        buf: &mut [bool],
-    ) -> Result<usize, ExceptionCode> {
-        let inputs = self.discrete_inputs.read();
-        inputs.read_bits(address, quantity, buf)
-    }
-
-    async fn read_discrete_inputs_packed(
-        &self,
-        address: u16,
-        quantity: u16,
-        out: &mut [u8],
-    ) -> Result<usize, ExceptionCode> {
-        let inputs = self.discrete_inputs.read();
-        inputs.read_packed(address, quantity, out)
-    }
-
-    async fn read_holding_registers(
-        &self,
-        address: u16,
-        quantity: u16,
-        buf: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
-        let regs = self.holding_registers.read();
-        check_range(address, usize::from(quantity), regs.len())?;
-        let start = address as usize;
-        let qty = quantity as usize;
-        buf[..qty].copy_from_slice(&regs[start..start + qty]);
-        Ok(qty)
-    }
-
-    async fn read_holding_registers_be(
-        &self,
-        address: u16,
-        quantity: u16,
-        out: &mut [u8],
-    ) -> Result<usize, ExceptionCode> {
-        let regs = self.holding_registers.read();
-        check_range(address, usize::from(quantity), regs.len())?;
-        let start = address as usize;
-        let qty = quantity as usize;
-        pack_registers_be(&regs[start..start + qty], out)?;
-        Ok(qty)
-    }
-
-    async fn write_register(&self, address: u16, value: u16) -> Result<(), ExceptionCode> {
-        let mut regs = self.holding_registers.write();
-        check_range(address, 1, regs.len())?;
-        regs[address as usize] = value;
-        Ok(())
-    }
-
-    async fn write_registers(&self, address: u16, values: &[u16]) -> Result<(), ExceptionCode> {
-        let mut regs = self.holding_registers.write();
-        check_range(address, values.len(), regs.len())?;
-        let start = address as usize;
-        regs[start..start + values.len()].copy_from_slice(values);
-        Ok(())
-    }
-
-    async fn write_registers_be(
-        &self,
-        address: u16,
-        quantity: u16,
-        value_bytes: &[u8],
+        mut values: RegistersMut<'_>,
     ) -> Result<(), ExceptionCode> {
-        let quantity = validate_register_values_be(quantity, value_bytes)?;
-        let mut regs = self.holding_registers.write();
-        check_range(address, quantity, regs.len())?;
-        let start = address as usize;
-        for (slot, chunk) in regs[start..start + quantity]
-            .iter_mut()
-            .zip(value_bytes.as_chunks::<2>().0)
-        {
-            *slot = u16::from_be_bytes([chunk[0], chunk[1]]);
-        }
-        Ok(())
+        let table = match table {
+            RegisterTable::Holding => &self.holding_registers,
+            RegisterTable::Input => &self.input_registers,
+        };
+        values.copy_from_table(&table.read(), address)
     }
 
-    async fn atomic_mask_write_register(
+    async fn write_bits(&self, address: u16, values: Bits<'_>) -> Result<(), ExceptionCode> {
+        values.copy_to_table(&mut self.coils.write().view_mut(), address)
+    }
+
+    async fn write_registers(
+        &self,
+        address: u16,
+        values: Registers<'_>,
+    ) -> Result<(), ExceptionCode> {
+        values.copy_to_table(&mut self.holding_registers.write(), address)
+    }
+
+    async fn mask_write_register(
         &self,
         address: u16,
         and_mask: u16,
         or_mask: u16,
     ) -> Result<(), ExceptionCode> {
-        let mut regs = self.holding_registers.write();
-        check_range(address, 1, regs.len())?;
-        let current = regs[usize::from(address)];
-        regs[usize::from(address)] = (current & and_mask) | (or_mask & !and_mask);
+        let mut table = self.holding_registers.write();
+        let register = table
+            .get_mut(usize::from(address))
+            .ok_or(ExceptionCode::IllegalDataAddress)?;
+        *register = (*register & and_mask) | (or_mask & !and_mask);
         Ok(())
     }
 
-    async fn atomic_read_write_registers_be(
+    async fn read_write_registers(
         &self,
         read_address: u16,
-        read_quantity: u16,
+        mut read: RegistersMut<'_>,
         write_address: u16,
-        write_quantity: u16,
-        write_values: &[u8],
-        out: &mut [u8],
-    ) -> Result<usize, ExceptionCode> {
-        let (read_count, write_count) =
-            validate_atomic_read_write_buffers(read_quantity, write_quantity, write_values, out)?;
-
-        let mut regs = self.holding_registers.write();
-        check_range(write_address, write_count, regs.len())?;
-        check_range(read_address, read_count, regs.len())?;
-
-        let write_start = usize::from(write_address);
-        for (slot, chunk) in regs[write_start..write_start + write_count]
-            .iter_mut()
-            .zip(write_values.as_chunks::<2>().0)
-        {
-            *slot = u16::from_be_bytes([chunk[0], chunk[1]]);
-        }
-
-        let read_start = usize::from(read_address);
-        pack_registers_be(&regs[read_start..read_start + read_count], out)?;
-        Ok(read_count)
-    }
-
-    async fn read_input_registers(
-        &self,
-        address: u16,
-        quantity: u16,
-        buf: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
-        let regs = self.input_registers.read();
-        check_range(address, usize::from(quantity), regs.len())?;
-        let start = address as usize;
-        let qty = quantity as usize;
-        buf[..qty].copy_from_slice(&regs[start..start + qty]);
-        Ok(qty)
-    }
-
-    async fn read_input_registers_be(
-        &self,
-        address: u16,
-        quantity: u16,
-        out: &mut [u8],
-    ) -> Result<usize, ExceptionCode> {
-        let regs = self.input_registers.read();
-        check_range(address, usize::from(quantity), regs.len())?;
-        let start = address as usize;
-        let qty = quantity as usize;
-        pack_registers_be(&regs[start..start + qty], out)?;
-        Ok(qty)
-    }
-
-    async fn read_file_record(
-        &self,
-        file_number: u16,
-        record_number: u16,
-        record_length: u16,
-        buf: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
-        file_record::validate_range(file_number, record_number, usize::from(record_length))?;
-        let files = self.files.read();
-        let file = files
-            .get(&file_number)
-            .ok_or(ExceptionCode::IllegalDataAddress)?;
-        let start = usize::from(record_number);
-        let len = usize::from(record_length);
-        let end = start
-            .checked_add(len)
-            .ok_or(ExceptionCode::IllegalDataAddress)?;
-        // The record range must exist in the file, and must fit the caller's
-        // scratch buffer (the handler caps a single sub-response at the PDU limit).
-        if end > file.len() || len > buf.len() {
-            return Err(ExceptionCode::IllegalDataAddress);
-        }
-        buf[..len].copy_from_slice(&file[start..end]);
-        Ok(len)
-    }
-
-    async fn read_file_record_be(
-        &self,
-        file_number: u16,
-        record_number: u16,
-        record_length: u16,
-        out: &mut [u8],
-    ) -> Result<usize, ExceptionCode> {
-        let len = usize::from(record_length);
-        file_record::validate_range(file_number, record_number, len)?;
-        if len > MAX_FILE_RECORD_REGISTERS {
-            return Err(ExceptionCode::IllegalDataAddress);
-        }
-        let files = self.files.read();
-        let file = files
-            .get(&file_number)
-            .ok_or(ExceptionCode::IllegalDataAddress)?;
-        let start = usize::from(record_number);
-        let end = start
-            .checked_add(len)
-            .ok_or(ExceptionCode::IllegalDataAddress)?;
-        if end > file.len() {
-            return Err(ExceptionCode::IllegalDataAddress);
-        }
-        pack_registers_be(&file[start..end], out)?;
-        Ok(len)
-    }
-
-    async fn write_file_record(
-        &self,
-        file_number: u16,
-        record_number: u16,
-        values: &[u16],
+        write: Registers<'_>,
     ) -> Result<(), ExceptionCode> {
-        file_record::validate_range(file_number, record_number, values.len())?;
-        let mut files = self.files.write();
-        let file = files.entry(file_number).or_default();
-        let start = usize::from(record_number);
-        let end = start
-            .checked_add(values.len())
-            .ok_or(ExceptionCode::IllegalDataAddress)?;
-        // Scratch-pad semantics: an in-memory store auto-creates and extends
-        // files on write.
-        if end > file.len() {
-            file.resize(end, 0);
+        let mut table = self.holding_registers.write();
+        // The read comes after the write, but its range has to be right before that.
+        if usize::from(read_address) + read.len() > table.len() {
+            return Err(ExceptionCode::IllegalDataAddress);
         }
-        file[start..end].copy_from_slice(values);
-        Ok(())
-    }
-
-    async fn write_file_record_be(
-        &self,
-        file_number: u16,
-        record_number: u16,
-        record_length: u16,
-        value_bytes: &[u8],
-    ) -> Result<(), ExceptionCode> {
-        let len = usize::from(record_length);
-        if value_bytes.len() != len * 2 {
-            return Err(ExceptionCode::IllegalDataValue);
-        }
-        file_record::validate_range(file_number, record_number, len)?;
-        let mut files = self.files.write();
-        let file = files.entry(file_number).or_default();
-        let start = usize::from(record_number);
-        let end = start
-            .checked_add(len)
-            .ok_or(ExceptionCode::IllegalDataAddress)?;
-        if end > file.len() {
-            file.resize(end, 0);
-        }
-        for (slot, chunk) in file[start..end]
-            .iter_mut()
-            .zip(value_bytes.as_chunks::<2>().0)
-        {
-            *slot = u16::from_be_bytes([chunk[0], chunk[1]]);
-        }
-        Ok(())
-    }
-
-    async fn read_fifo_queue(&self, address: u16) -> Result<Vec<u16>, ExceptionCode> {
-        // `.cloned()` honors the non-destructive read contract (§6.18).
-        self.fifo_queues
-            .read()
-            .get(&address)
-            .cloned()
-            .ok_or(ExceptionCode::IllegalDataAddress)
-    }
-
-    async fn read_fifo_queue_be(
-        &self,
-        address: u16,
-        out: &mut [u8],
-    ) -> Result<usize, ExceptionCode> {
-        let queues = self.fifo_queues.read();
-        let values = queues
-            .get(&address)
-            .ok_or(ExceptionCode::IllegalDataAddress)?;
-        if values.len() > usize::from(rusty_modbus_types::MAX_FIFO_VALUES) {
-            return Err(ExceptionCode::IllegalDataValue);
-        }
-        pack_registers_be(values, out)?;
-        Ok(values.len())
+        write.copy_to_table(&mut table, write_address)?;
+        read.copy_from_table(&table, read_address)
     }
 
     async fn read_exception_status(&self) -> Result<u8, ExceptionCode> {
         Ok(*self.exception_status.read())
     }
 
-    async fn report_server_id(&self) -> Result<Vec<u8>, ExceptionCode> {
-        Ok(self.server_id.read().clone())
-    }
-
-    async fn append_server_id(&self, out: &mut Vec<u8>) -> Result<usize, ExceptionCode> {
+    async fn server_id(&self, answer: &mut [u8]) -> Result<usize, ExceptionCode> {
         let server_id = self.server_id.read();
-        if server_id.len() > MAX_SERVER_ID_BYTES {
-            return Err(ExceptionCode::ServerDeviceFailure);
-        }
-        out.extend_from_slice(&server_id);
+        answer
+            .get_mut(..server_id.len())
+            .ok_or(ExceptionCode::ServerDeviceFailure)?
+            .copy_from_slice(&server_id);
         Ok(server_id.len())
     }
 
-    async fn append_diagnostic_response(
+    async fn read_file_record(
         &self,
-        sub_function: DiagnosticSubFunction,
-        data: &[u8],
-        out: &mut Vec<u8>,
-    ) -> Result<Option<usize>, ExceptionCode> {
-        match sub_function {
-            DiagnosticSubFunction::ReturnQueryData => {
-                if data.len() > MAX_DIAGNOSTIC_RESPONSE_DATA_LEN {
-                    return Err(ExceptionCode::ServerDeviceFailure);
-                }
-                out.extend_from_slice(data);
-                Ok(Some(data.len()))
-            }
-            _ => Err(ExceptionCode::IllegalFunction),
+        file: u16,
+        record: u16,
+        mut values: RegistersMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        let files = self.files.read();
+        let file = files.get(&file).ok_or(ExceptionCode::IllegalDataAddress)?;
+        values.copy_from_table(file, record)
+    }
+
+    /// A file is made, or made longer, by the write that needs it.
+    async fn write_file_record(
+        &self,
+        file: u16,
+        record: u16,
+        values: Registers<'_>,
+    ) -> Result<(), ExceptionCode> {
+        let mut files = self.files.write();
+        let file = files.entry(file).or_default();
+        let end = usize::from(record) + values.len();
+        if end > file.len() {
+            file.resize(end, 0);
         }
+        values.copy_to_table(file, record)
+    }
+
+    async fn read_fifo_queue(
+        &self,
+        address: u16,
+        mut values: RegistersMut<'_>,
+    ) -> Result<usize, ExceptionCode> {
+        let queues = self.fifo_queues.read();
+        let queue = queues
+            .get(&address)
+            .ok_or(ExceptionCode::IllegalDataAddress)?;
+        for (index, &value) in queue.iter().enumerate().take(values.len()) {
+            values.set(index, value);
+        }
+        Ok(queue.len())
     }
 }

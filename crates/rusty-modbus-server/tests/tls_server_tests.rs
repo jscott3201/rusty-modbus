@@ -11,13 +11,15 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use rcgen::{CertificateParams, CertifiedIssuer, KeyPair};
+use rusty_modbus_frame::FrameError;
 use rusty_modbus_frame::frame::{Frame, FrameHeader};
 use rusty_modbus_server::{
-    DataStore, IdentityTlsConfigError, InMemoryStore, ShutdownOutcome, StoreConfig,
-    TlsModbusServer, TlsModbusServerConfig, TlsServerStartError,
+    AsyncStore, BitTable, Bits, BitsMut, IdentityTlsConfigError, InMemoryStore, RegisterTable,
+    Registers, RegistersMut, ShutdownOutcome, StoreConfig, TlsModbusServer, TlsModbusServerConfig,
+    TlsServerStartError, Units, UnservedUnit,
 };
 use rusty_modbus_tcp::config::{AccessControl, AccessMode};
-use rusty_modbus_tcp::{TransportSink, TransportStream};
+use rusty_modbus_tcp::{TransportError, TransportSink, TransportStream};
 use rusty_modbus_tls::{TlsClientConfig, TlsRecvStream, TlsServerConfig, TlsSink, TlsTransport};
 use rusty_modbus_types::{ExceptionCode, MbapHeader, UnitId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -105,7 +107,7 @@ async fn wait_until(mut predicate: impl FnMut() -> bool) {
     .await;
 }
 
-async fn connect<S: DataStore + 'static>(
+async fn connect<S: AsyncStore + 'static>(
     server: &TlsModbusServer<S>,
     certs: &Certs,
 ) -> (TlsSink, TlsRecvStream) {
@@ -148,7 +150,7 @@ async fn exchange(
     assert_eq!(response.pdu.as_ref(), expected);
 }
 
-fn assert_idle<S: DataStore + 'static>(server: &TlsModbusServer<S>) {
+fn assert_idle<S: AsyncStore + 'static>(server: &TlsModbusServer<S>) {
     let metrics = server.metrics();
     assert_eq!(metrics.server.active_connections, 0);
     assert_eq!(metrics.server.active_requests, 0);
@@ -192,37 +194,25 @@ impl Drop for Active<'_> {
     }
 }
 
-impl DataStore for ProbeStore {
-    async fn read_coils(
+impl AsyncStore for ProbeStore {
+    async fn read_bits(
         &self,
+        table: BitTable,
         address: u16,
-        quantity: u16,
-        out: &mut [bool],
-    ) -> Result<usize, ExceptionCode> {
-        self.inner.read_coils(address, quantity, out).await
+        values: BitsMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        self.inner.read_bits(table, address, values).await
     }
-    async fn write_coil(&self, address: u16, value: bool) -> Result<(), ExceptionCode> {
-        self.inner.write_coil(address, value).await
-    }
-    async fn write_coils(&self, address: u16, values: &[bool]) -> Result<(), ExceptionCode> {
-        self.inner.write_coils(address, values).await
-    }
-    async fn read_discrete_inputs(
+
+    async fn read_registers(
         &self,
+        table: RegisterTable,
         address: u16,
-        quantity: u16,
-        out: &mut [bool],
-    ) -> Result<usize, ExceptionCode> {
-        self.inner
-            .read_discrete_inputs(address, quantity, out)
-            .await
-    }
-    async fn read_holding_registers(
-        &self,
-        address: u16,
-        quantity: u16,
-        out: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
+        values: RegistersMut<'_>,
+    ) -> Result<(), ExceptionCode> {
+        if table == RegisterTable::Input {
+            return self.inner.read_registers(table, address, values).await;
+        }
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.active.fetch_add(1, Ordering::SeqCst);
         let _guard = Active(&self.active);
@@ -230,29 +220,24 @@ impl DataStore for ProbeStore {
         if self.block && address == 0 {
             self.release.acquire().await.unwrap().forget();
         }
-        self.inner
-            .read_holding_registers(address, quantity, out)
-            .await
+        self.inner.read_registers(table, address, values).await
     }
-    async fn write_register(&self, address: u16, value: u16) -> Result<(), ExceptionCode> {
-        self.inner.write_register(address, value).await
+
+    async fn write_bits(&self, address: u16, values: Bits<'_>) -> Result<(), ExceptionCode> {
+        self.inner.write_bits(address, values).await
     }
-    async fn write_registers(&self, address: u16, values: &[u16]) -> Result<(), ExceptionCode> {
-        self.inner.write_registers(address, values).await
-    }
-    async fn read_input_registers(
+
+    async fn write_registers(
         &self,
         address: u16,
-        quantity: u16,
-        out: &mut [u16],
-    ) -> Result<usize, ExceptionCode> {
-        self.inner
-            .read_input_registers(address, quantity, out)
-            .await
+        values: Registers<'_>,
+    ) -> Result<(), ExceptionCode> {
+        self.inner.write_registers(address, values).await
     }
-    async fn handle_custom_function(
+
+    async fn custom_function(
         &self,
-        _: UnitId,
+        _: u8,
         _: u8,
         data: &[u8],
         out: &mut [u8],
@@ -404,7 +389,8 @@ async fn trusted_null_role_read_write_compound_and_frame_identity() {
         &[3, 2, 0xAB, 0x12],
     )
     .await;
-    sink.send(frame(6, 0, &[6, 0, 0, 0, 7])).await.unwrap();
+    let write = [6, 0, 0, 0, 7];
+    exchange(&mut sink, &mut stream, 6, 0, &write, &write).await; // Unit 0 is this device.
     sink.send(frame(7, 2, &[6, 0, 0, 0, 9])).await.unwrap(); // Wrong unit is ignored.
     exchange(
         &mut sink,
@@ -439,7 +425,8 @@ async fn custom_hook_and_oversize_exception_use_existing_runner() {
     )
     .await;
     exchange(&mut sink, &mut stream, 11, 1, &[0x41, 0xFF], &[0xC1, 4]).await;
-    sink.send(frame(12, 0, &[0x41, 0x99])).await.unwrap();
+    let custom = [0x41, 0x99];
+    exchange(&mut sink, &mut stream, 12, 0, &custom, &custom).await;
     exchange(
         &mut sink,
         &mut stream,
@@ -449,7 +436,7 @@ async fn custom_hook_and_oversize_exception_use_existing_runner() {
         &[3, 2, 0, 0],
     )
     .await;
-    assert_eq!(store.calls.load(Ordering::SeqCst), 3); // No custom broadcast callback.
+    assert_eq!(store.calls.load(Ordering::SeqCst), 4);
     bounded(server.stop()).await;
     assert_idle(&server);
 }
@@ -537,6 +524,135 @@ async fn stop_is_caller_cancellation_safe_and_forces_yielding_handlers() {
         assert!(TcpStream::connect(server.local_addr()).await.is_err());
         TcpListener::bind(server.local_addr()).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn admitted_request_drains_but_buffered_next_frame_is_rejected() {
+    stop_with_a_second_request(false).await;
+}
+
+/// The server has not read the second frame yet when it closes the connection. That must
+/// not reset the connection, because a reset could overtake the answer.
+#[tokio::test]
+async fn admitted_request_drains_but_unread_next_frame_is_rejected() {
+    stop_with_a_second_request(true).await;
+}
+
+/// A client that never stops sending must not hold up the stop until its time limit.
+#[tokio::test]
+async fn a_client_that_keeps_sending_does_not_delay_the_stop() {
+    let certs = certs(false);
+    let mut config = config(&certs);
+    config.shutdown_timeout = Duration::from_secs(5);
+    let server = TlsModbusServer::start(config, Arc::new(ProbeStore::new(false)))
+        .await
+        .unwrap();
+    let (mut sink, mut stream) = connect(&server, &certs).await;
+    let sender =
+        tokio::spawn(
+            async move { while sink.send(frame(1, 1, &[3, 0, 0, 0, 1])).await.is_ok() {} },
+        );
+    let first = bounded(stream.recv()).await;
+    assert!(first.is_ok(), "{first:?}");
+    let receiver = tokio::spawn(async move { while stream.recv().await.is_ok() {} });
+
+    assert_eq!(bounded(server.stop()).await, ShutdownOutcome::Drained);
+    bounded(sender).await.unwrap();
+    bounded(receiver).await.unwrap();
+}
+
+/// Stops a server that has started on one of two requests. If `unread`, the second one
+/// arrives after that.
+async fn stop_with_a_second_request(unread: bool) {
+    let certs = certs(false);
+    let store = Arc::new(ProbeStore::new(true));
+    let server = TlsModbusServer::start(config(&certs), Arc::clone(&store))
+        .await
+        .unwrap();
+    let server = Arc::new(server);
+    let (mut sink, mut stream) = connect(&server, &certs).await;
+    sink.send(frame(1, 1, &[3, 0, 0, 0, 1])).await.unwrap();
+    if unread {
+        bounded(store.entered.notified()).await;
+        sink.send(frame(2, 1, &[3, 0, 1, 0, 1])).await.unwrap();
+    } else {
+        sink.send(frame(2, 1, &[3, 0, 1, 0, 1])).await.unwrap();
+        bounded(store.entered.notified()).await;
+    }
+
+    let stop_server = Arc::clone(&server);
+    let stop = tokio::spawn(async move { stop_server.stop().await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!stop.is_finished());
+
+    store.release.add_permits(1);
+    let response = bounded(stream.recv()).await.unwrap();
+    let FrameHeader::Mbap(header) = response.header else {
+        panic!("expected MBAP");
+    };
+    assert_eq!(header.transaction_id.get(), 1);
+    // The server closes without a close_notify alert, so the client sees an unexpected end.
+    // With requests left unread it would see a reset.
+    match bounded(stream.recv()).await {
+        Err(TransportError::Frame(FrameError::Io(error))) => {
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+        }
+        end => assert!(matches!(end, Err(TransportError::Disconnected)), "{end:?}"),
+    }
+    assert_eq!(bounded(stop).await.unwrap(), ShutdownOutcome::Drained);
+    assert_eq!(store.calls.load(Ordering::SeqCst), 1);
+    assert_idle(&server);
+}
+
+#[tokio::test]
+async fn unit_0_is_the_device_itself() {
+    let certs = certs(false);
+    let store = InMemoryStore::new(StoreConfig::default());
+    store.set_holding_register(0, 0x1234).unwrap();
+    let server = TlsModbusServer::start(config(&certs), Arc::new(store))
+        .await
+        .unwrap();
+    let (mut sink, mut stream) = connect(&server, &certs).await;
+    let read = [3, 0, 0, 0, 1];
+    exchange(&mut sink, &mut stream, 1, 0, &read, &[3, 2, 0x12, 0x34]).await;
+}
+
+#[tokio::test]
+async fn units_behind_one_address_have_their_own_data() {
+    let store = |value| {
+        let store = InMemoryStore::new(StoreConfig::default());
+        store.set_holding_register(0, value).unwrap();
+        Arc::new(store)
+    };
+    let certs = certs(false);
+    let units = Units::device(UnitId(1), store(0x1111))
+        .with(UnitId(2), store(0x2222))
+        .on_unserved(UnservedUnit::PathUnavailable);
+    let server = TlsModbusServer::start(config(&certs), units).await.unwrap();
+    let (mut sink, mut stream) = connect(&server, &certs).await;
+
+    let read = [3, 0, 0, 0, 1];
+    for (unit, answer) in [
+        (1, &[3, 2, 0x11, 0x11][..]),
+        (2, &[3, 2, 0x22, 0x22]),
+        (0, &[3, 2, 0x11, 0x11]),
+        (0xFF, &[3, 2, 0x11, 0x11]),
+        (3, &[0x83, 0x0A]),
+    ] {
+        exchange(&mut sink, &mut stream, 1, unit, &read, answer).await;
+    }
+}
+
+#[tokio::test]
+async fn a_server_without_a_unit_does_not_start() {
+    let certs = certs(false);
+    let result = TlsModbusServer::start(config(&certs), Units::<InMemoryStore>::new()).await;
+    assert!(matches!(
+        result.err(),
+        Some(TlsServerStartError::InvalidConfig(
+            IdentityTlsConfigError::NoUnits
+        ))
+    ));
 }
 
 #[tokio::test]

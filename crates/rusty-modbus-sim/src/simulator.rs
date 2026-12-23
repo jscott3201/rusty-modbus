@@ -3,9 +3,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use rusty_modbus_server::ModbusServer;
-use rusty_modbus_server::config::{DeviceIdentification, ServerConfig};
-use rusty_modbus_server::store::memory::{InMemoryStore, StoreConfig};
+use rusty_modbus_server::{
+    DeviceIdentification, InMemoryStore, ModbusServer, ServerConfig, StoreConfig, Unit, Units,
+};
 use rusty_modbus_types::UnitId;
 
 use crate::config::{CoilBlock, RegisterBlock, RegisterConfig, SimConfig};
@@ -60,17 +60,17 @@ impl ModbusSimulator {
     pub async fn start(&mut self) -> Result<SocketAddr, SimError> {
         let server_config = ServerConfig {
             listen_addr: self.listen_addr,
-            unit_id: UnitId(self.config.device.unit_id),
-            device_id: DeviceIdentification {
-                vendor_name: self.config.device.vendor_name.clone(),
-                product_code: self.config.device.product_code.clone(),
-                major_minor_revision: self.config.device.revision.clone(),
-                ..DeviceIdentification::default()
-            },
             ..ServerConfig::default()
         };
+        let device_id = DeviceIdentification {
+            vendor_name: self.config.device.vendor_name.clone(),
+            product_code: self.config.device.product_code.clone(),
+            major_minor_revision: self.config.device.revision.clone(),
+            ..DeviceIdentification::default()
+        };
+        let unit = Unit::new(Arc::clone(&self.store), device_id);
 
-        let server = ModbusServer::start(server_config, Arc::clone(&self.store))
+        let server = ModbusServer::start(server_config, Units::device(self.unit_id(), unit))
             .await
             .map_err(SimError::Server)?;
 

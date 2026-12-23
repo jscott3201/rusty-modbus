@@ -1333,10 +1333,10 @@ Recorded on 2026-12-22 with Rust 1.100.1, aarch64 and Valgrind 3.19.0:
 
 | Side | Registers | Instructions per read | Allocations per read |
 |---|---:|---:|---:|
-| client | 1 | 17,381 | 3.00 |
-| client | 125 | 17,497 | 3.00 |
-| server | 1 | 6,767 | 1.00 |
-| server | 125 | 6,987 | 1.00 |
+| client | 1 | 17,357 | 3.00 |
+| client | 125 | 17,472 | 3.00 |
+| server | 1 | 6,824 | 0.00 |
+| server | 125 | 6,961 | 0.00 |
 
 - The client is `ModbusClient` and the server is `ModbusServer` with
   `InMemoryStore`. Each runs on a single-threaded runtime with one request in
@@ -1435,12 +1435,10 @@ decode operates over caller-owned `&[u8]`, variable-length response payloads
 borrow from that buffer, and owned response types slice `bytes::Bytes` instead of
 copying payloads.
 
-On the server side, the in-memory store now exposes direct wire-byte hooks for
-FC 0x01/0x02 bit tables, FC 0x03/0x04 register tables, FC 0x14/0x15 file
-records, and FC 0x18 FIFO queues. The handler allocates the final response PDU
-once and lets the store write directly into the wire payload bytes, avoiding the
-previous scratch buffers, queue clone, per-group `Vec<u16>` materialization, and
-second response-encoding pass on common paths.
+On the server side, a store gets views of the wire bytes. A read writes its values straight
+into the buffer that is sent, and a write reads them from the request. That buffer is used
+again for the next answer on the connection, so a register read from the in-memory store
+allocates nothing.
 
 FC 0x2B / MEI 0x0E Read Device Identification now keeps the configured object
 list on the stack, slices basic/regular selections without temporary vectors,
@@ -1532,6 +1530,9 @@ paths to the in-memory store:
 | Max file-record write from wire bytes | 11.2 ns | Direct FC15 path keeps borrowed request bytes through validation and avoids per-group allocation. |
 | Max file-record wire bytes via `Vec<u16>` | 70.9 ns | Approximate old FC15 handler shape; per-group vector materialization dominates. |
 
+After 0.2.0 the store has only the methods on wire bytes. The benchmarks of the other forms
+are gone, and the read of one group of file records has 124 registers in place of 122.
+
 The RTU-over-TCP CRC scan quick smoke was run with
 `scripts/bench-local.sh codec rtu_tcp --quick --noplot` after changing the
 frame-boundary scan to update CRC state incrementally:
@@ -1569,6 +1570,9 @@ TLS, RTU framing, and client-side work:
 | FC11 report server ID | 22.2 ns | Direct server-id append path avoids cloning the store blob before response construction. |
 | FC2B basic device identification | 31.1 ns | Stack-backed object selection removes the previous object/filter/selection vectors. |
 
+After 0.2.0 the same benchmarks run `serve`, which is on the server core. These rows are of
+the old handler.
+
 The pipelined TCP Criterion quick smoke was run with
 `scripts/bench-local.sh tcp-pipelined --quick --noplot`. This benchmark reports
 read-holding-register throughput for repeated batches at each in-flight depth:
@@ -1591,7 +1595,7 @@ parsing:
   temporary vectors or store cloning still dominate more than borrowed decode.
 - Add multi-client stress matrices to separate protocol overhead from Tokio task
   scheduling and connection scaling.
-- Add allocation profiling for server handlers and Python bindings so zero-copy
+- Add allocation profiling for the Python bindings so zero-copy
   decisions target measured heap churn instead of parser aesthetics.
 
 ## Caveats
@@ -1614,7 +1618,5 @@ parsing:
 - Multi-client plus per-client in-flight matrix to separate connection scaling
   from single-connection pipelining.
 - Python binding throughput against a Python baseline.
-- Allocation profiling for server write handlers that currently unpack request
-  payloads into temporary vectors before calling the datastore.
 - Machine-readable benchmark history so future PRs can compare against this
   baseline automatically.

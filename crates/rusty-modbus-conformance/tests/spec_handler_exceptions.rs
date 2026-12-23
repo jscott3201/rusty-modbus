@@ -4,13 +4,15 @@
 //! - Unknown function code → IllegalFunction (0x01)
 //! - Known FC with bad data (truncated, bad quantity, bad coil value) → IllegalDataValue (0x03)
 //!
-//! These tests call the handler's process_request directly with crafted PDUs.
+//! These tests run crafted PDUs without a connection.
+
+mod support;
 
 use rusty_modbus_server::DeviceIdentification;
-use rusty_modbus_server::handler;
 use rusty_modbus_server::store::memory::{InMemoryStore, StoreConfig};
 use rusty_modbus_types::{ExceptionCode, UnitId};
 use std::sync::Arc;
+use support::process_request;
 
 fn store() -> Arc<InMemoryStore> {
     Arc::new(InMemoryStore::new(StoreConfig::default()))
@@ -30,7 +32,7 @@ async fn unknown_fc_returns_illegal_function() {
     let s = store();
     // FC 0x50 is not a public function code
     let pdu = [0x50, 0x00, 0x00, 0x00, 0x01];
-    let resp = handler::process_request(
+    let resp = process_request(
         &pdu,
         UnitId(1),
         s.as_ref(),
@@ -54,7 +56,7 @@ async fn fc01_truncated_returns_illegal_data_value() {
     let s = store();
     // FC 01 (Read Coils) needs 4 data bytes, only sending 2
     let pdu = [0x01, 0x00, 0x13];
-    let resp = handler::process_request(
+    let resp = process_request(
         &pdu,
         UnitId(1),
         s.as_ref(),
@@ -76,7 +78,7 @@ async fn fc03_truncated_returns_illegal_data_value() {
     let s = store();
     // FC 03 needs 4 data bytes, only sending 1
     let pdu = [0x03, 0x00];
-    let resp = handler::process_request(
+    let resp = process_request(
         &pdu,
         UnitId(1),
         s.as_ref(),
@@ -95,7 +97,7 @@ async fn fc01_quantity_zero_returns_illegal_data_value() {
     let s = store();
     // FC 01 with quantity = 0 (invalid per §6.1)
     let pdu = [0x01, 0x00, 0x00, 0x00, 0x00];
-    let resp = handler::process_request(
+    let resp = process_request(
         &pdu,
         UnitId(1),
         s.as_ref(),
@@ -117,7 +119,7 @@ async fn fc01_quantity_above_max_returns_illegal_data_value() {
     let s = store();
     // FC 01 with quantity = 2001 (max is 2000)
     let pdu = [0x01, 0x00, 0x00, 0x07, 0xD1];
-    let resp = handler::process_request(
+    let resp = process_request(
         &pdu,
         UnitId(1),
         s.as_ref(),
@@ -138,7 +140,7 @@ async fn fc03_quantity_above_max_returns_illegal_data_value() {
     let s = store();
     // FC 03 with quantity = 126 (max is 125)
     let pdu = [0x03, 0x00, 0x00, 0x00, 0x7E];
-    let resp = handler::process_request(
+    let resp = process_request(
         &pdu,
         UnitId(1),
         s.as_ref(),
@@ -161,7 +163,7 @@ async fn fc05_invalid_coil_value_returns_illegal_data_value() {
     let s = store();
     // FC 05 with value 0x0001 (only 0x0000 and 0xFF00 are valid per §6.5)
     let pdu = [0x05, 0x00, 0x00, 0x00, 0x01];
-    let resp = handler::process_request(
+    let resp = process_request(
         &pdu,
         UnitId(1),
         s.as_ref(),
@@ -185,7 +187,7 @@ async fn fc0f_byte_count_wire_mismatch_returns_illegal_data_value() {
     let s = store();
     // FC 0F: quantity=8, byte_count=3 but only 2 data bytes follow → ByteCountMismatch
     let pdu = [0x0F, 0x00, 0x00, 0x00, 0x08, 0x03, 0xFF, 0x00];
-    let resp = handler::process_request(
+    let resp = process_request(
         &pdu,
         UnitId(1),
         s.as_ref(),
@@ -208,7 +210,7 @@ async fn fc01_valid_request_succeeds() {
     let s = store();
     // FC 01: read 8 coils at address 0
     let pdu = [0x01, 0x00, 0x00, 0x00, 0x08];
-    let resp = handler::process_request(
+    let resp = process_request(
         &pdu,
         UnitId(1),
         s.as_ref(),
@@ -225,7 +227,7 @@ async fn fc03_valid_request_succeeds() {
     let s = store();
     // FC 03: read 3 registers at address 0
     let pdu = [0x03, 0x00, 0x00, 0x00, 0x03];
-    let resp = handler::process_request(
+    let resp = process_request(
         &pdu,
         UnitId(1),
         s.as_ref(),
@@ -243,7 +245,7 @@ async fn fc03_valid_request_succeeds() {
 async fn broadcast_read_suppressed() {
     let s = store();
     let pdu = [0x01, 0x00, 0x00, 0x00, 0x08];
-    let resp = handler::process_request(
+    let resp = process_request(
         &pdu,
         UnitId(0),
         s.as_ref(),
@@ -258,7 +260,7 @@ async fn broadcast_write_suppressed() {
     let s = store();
     // FC 06: write single register
     let pdu = [0x06, 0x00, 0x00, 0x00, 0x42];
-    let resp = handler::process_request(
+    let resp = process_request(
         &pdu,
         UnitId(0),
         s.as_ref(),

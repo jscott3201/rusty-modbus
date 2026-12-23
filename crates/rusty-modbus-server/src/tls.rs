@@ -1,6 +1,6 @@
 //! Bounded sequential, identity-only mutual-TLS serving.
 //!
-//! Every CA-authenticated peer may access the configured `DataStore`. This is
+//! Every CA-authenticated peer may access all units of the server. This is
 //! not role authorization or a complete Modbus Security serving profile.
 
 use std::net::SocketAddr;
@@ -12,7 +12,6 @@ use rusty_modbus_tcp::TransportError;
 use rusty_modbus_tcp::config::{AccessControl, TcpConfig, TcpServerConfig};
 use rusty_modbus_tcp::listener::{ConnectionGuard, TcpServerListener};
 use rusty_modbus_tls::{TlsError, TlsServerAcceptor, TlsServerConfig};
-use rusty_modbus_types::UnitId;
 use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
@@ -23,7 +22,7 @@ use crate::server::{
     AcceptBackoff, backoff_interrupted, drain_connections, handle_connection,
     report_connection_result,
 };
-use crate::{DataStore, DeviceIdentification, ServerMetrics, ShutdownOutcome};
+use crate::{AsyncStore, ServerMetrics, ShutdownOutcome, Units};
 
 /// Startup restrictions of the new identity-only serving profile.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -43,6 +42,9 @@ pub enum IdentityTlsConfigError {
     /// A capacity exceeds Tokio's representable semaphore bound.
     #[error("{0} exceeds the supported semaphore capacity")]
     CapacityTooLarge(&'static str),
+    /// A server without a unit has nothing to answer with.
+    #[error("the server needs at least one unit")]
+    NoUnits,
 }
 
 /// Actionable startup errors; certificate and transport source errors are retained.
@@ -62,16 +64,14 @@ pub enum TlsServerStartError {
 
 /// Configuration containing only controls enforced by identity-only TLS serving.
 ///
-/// No pipelining/transaction limit, outbound connect timeout, alternate port or
-/// keepalive knob is accepted and ignored. Each connection is sequential.
+/// No outbound connect timeout, alternate port or keepalive knob is accepted and ignored.
+/// Each connection is sequential.
 #[derive(Debug, Clone)]
 pub struct TlsModbusServerConfig {
     /// Explicit certificate configuration. mTLS is mandatory; callbacks are rejected.
     pub tls: TlsServerConfig,
     /// Bind address; constructor default is `0.0.0.0:802`.
     pub listen_addr: SocketAddr,
-    /// Unit ID; default 1. Existing broadcast/direct-device behavior is retained.
-    pub unit_id: UnitId,
     /// Bound on all admitted sockets, including handshakes; default 64.
     /// The effective bound is the minimum of this and `tls.max_connections`.
     pub max_connections: usize,
@@ -89,8 +89,6 @@ pub struct TlsModbusServerConfig {
     pub tcp_nodelay: bool,
     /// IP ACL applied before handshake or framing; default unrestricted.
     pub access_control: Option<AccessControl>,
-    /// Existing device identification responses.
-    pub device_id: DeviceIdentification,
 }
 
 impl TlsModbusServerConfig {
@@ -100,7 +98,6 @@ impl TlsModbusServerConfig {
         Self {
             tls,
             listen_addr: SocketAddr::from(([0, 0, 0, 0], 802)),
-            unit_id: UnitId(1),
             max_connections: 64,
             max_handshakes: 16,
             handshake_timeout: Duration::from_secs(5),
@@ -109,7 +106,6 @@ impl TlsModbusServerConfig {
             write_timeout: Some(Duration::from_secs(30)),
             tcp_nodelay: true,
             access_control: None,
-            device_id: DeviceIdentification::default(),
         }
     }
 
@@ -230,9 +226,9 @@ impl Drop for SessionGuard {
     }
 }
 
-struct Serving<S: DataStore> {
+struct Serving<S: AsyncStore> {
     config: Arc<TlsModbusServerConfig>,
-    store: Arc<S>,
+    units: Arc<Units<S>>,
     lifecycle: Arc<ServerLifecycle>,
     metrics: Arc<TlsCounters>,
     acceptor: TlsServerAcceptor,
@@ -240,22 +236,29 @@ struct Serving<S: DataStore> {
 }
 
 /// Sequential identity-only mTLS server. Every trusted authenticated peer has
-/// `DataStore` access; roles are not consulted for request authorization.
+/// access to all units; roles are not consulted for request authorization.
 ///
 /// Stop uses the existing cancellation-safe coordinator. Drop requests abort
 /// without waiting and does not promise graceful completion or immediate rebind.
-pub struct TlsModbusServer<S: DataStore> {
+pub struct TlsModbusServer<S: AsyncStore> {
     context: Arc<Serving<S>>,
     local_addr: SocketAddr,
 }
 
-impl<S: DataStore + 'static> TlsModbusServer<S> {
+impl<S: AsyncStore + 'static> TlsModbusServer<S> {
     /// Validate profile, load TLS material, bind, then start bounded supervision.
+    ///
+    /// `units` is a [`Units`], or the `Arc` of a store for a server with one unit, as in
+    /// [`ModbusServer::start`](crate::ModbusServer::start).
     pub async fn start(
         config: TlsModbusServerConfig,
-        store: Arc<S>,
+        units: impl Into<Units<S>>,
     ) -> Result<Self, TlsServerStartError> {
+        let units = Arc::new(units.into());
         config.validate()?;
+        if units.is_empty() {
+            return Err(IdentityTlsConfigError::NoUnits.into());
+        }
         let acceptor = TlsServerAcceptor::new(&config.tls)?;
         let connection_limit = config.max_connections.min(config.tls.max_connections);
         let listener = TcpServerListener::bind(
@@ -275,7 +278,7 @@ impl<S: DataStore + 'static> TlsModbusServer<S> {
             lifecycle: ServerLifecycle::new(listener.metrics()),
             handshakes: Arc::new(Semaphore::new(config.max_handshakes.min(connection_limit))),
             config: Arc::new(config),
-            store,
+            units,
             metrics: Arc::new(TlsCounters::default()),
             acceptor,
         });
@@ -303,10 +306,10 @@ impl<S: DataStore + 'static> TlsModbusServer<S> {
         self.local_addr
     }
 
-    /// Configured data store, shared by all authenticated peers.
+    /// The units that the server serves to all authenticated peers.
     #[must_use]
-    pub fn store(&self) -> &S {
-        self.context.store.as_ref()
+    pub fn units(&self) -> &Units<S> {
+        &self.context.units
     }
 
     /// Snapshot counters; fields can change during collection.
@@ -327,13 +330,13 @@ impl<S: DataStore + 'static> TlsModbusServer<S> {
     }
 }
 
-impl<S: DataStore> Drop for TlsModbusServer<S> {
+impl<S: AsyncStore> Drop for TlsModbusServer<S> {
     fn drop(&mut self) {
         self.context.lifecycle.abort_owned_tasks();
     }
 }
 
-async fn supervise<S: DataStore + 'static>(
+async fn supervise<S: AsyncStore + 'static>(
     listener: TcpServerListener,
     context: Arc<Serving<S>>,
 ) -> ShutdownOutcome {
@@ -372,7 +375,7 @@ async fn supervise<S: DataStore + 'static>(
     drain_connections(&mut connections, deadline).await
 }
 
-async fn serve_connection<S: DataStore + 'static>(
+async fn serve_connection<S: AsyncStore + 'static>(
     socket: TcpStream,
     peer: SocketAddr,
     connection: ConnectionGuard,
@@ -409,9 +412,7 @@ async fn serve_connection<S: DataStore + 'static>(
         sink,
         stream,
         peer,
-        context.config.unit_id,
-        Arc::clone(&context.store),
-        context.config.device_id.clone(),
+        Arc::clone(&context.units),
         Arc::clone(&context.lifecycle),
     )
     .await;

@@ -43,7 +43,7 @@ state or imply Modbus Organization conformance testing or certification.
 
 - **Transport components** — Modbus/TCP, a physical serial RTU client, an RTU-over-TCP extension, and TLS 1.3 primitives with mutual authentication enabled by default
 - **Pipelined async client** — 16-slot transaction ring with background reader task
-- **Pluggable server** — async `DataStore` trait for custom register backends
+- **Pluggable server** — async `AsyncStore` trait for your own data, and several units behind one address
 - **TCP-to-RTU-over-TCP gateway** — request routing and frame translation; no physical serial gateway
 - **Connection pooling** — two-pool architecture with idle eviction and reconnect backoff
 - **YAML simulator** — runnable static TCP device maps with fail-loud configuration validation and parseable readiness output
@@ -241,7 +241,7 @@ crates/
   rusty-modbus-tls/         TLS 1.3 transport (rustls + ring)
   rusty-modbus-pool/        Two-pool connection pooling
   rusty-modbus-client/      Pipelined async client
-  rusty-modbus-server/      Pluggable DataStore server
+  rusty-modbus-server/      Server on TCP and TLS, with your own data behind it
   rusty-modbus-gateway/     TCP <-> RTU-over-TCP bridge
   rusty-modbus-sim/         YAML simulator library, executable, and device profiles
   rusty-modbus-cli/         CLI binary (read/write/server/shell/dashboard/discover)
@@ -271,8 +271,8 @@ The `rusty-modbus` facade crate re-exports subcrates behind feature flags:
 ## Function-code capability inventory
 
 The client exposes **14** typed function codes. The server dispatches all 19
-standard codes: the built-in `InMemoryStore` serves **17**, and the `DataStore`
-trait exposes hooks for the remaining two.
+standard codes: the built-in `InMemoryStore` serves **17**, and the `AsyncStore`
+trait has methods for the remaining two.
 
 | Function Code | Name | Client | Server |
 |---------------|------|--------|--------|
@@ -296,11 +296,11 @@ trait exposes hooks for the remaining two.
 | 0x18 | Read FIFO Queue | yes | yes |
 | 0x2B/0x0E | Read Device Identification (MEI) | yes | yes |
 
-† Dispatched to a `DataStore` method; the built-in `InMemoryStore` returns
+† Dispatched to an `AsyncStore` method; the built-in `InMemoryStore` returns
 `IllegalFunction`. Implement the trait method to serve device-specific counters.
 
 The serial-line diagnostics codes (0x07/0x08/0x0B/0x0C/0x11) are accepted over
-Modbus/TCP through `DataStore` methods. Their defaults return `IllegalFunction`;
+Modbus/TCP through `AsyncStore` methods. Their defaults return `IllegalFunction`;
 override them for device-specific behavior. This table is an API inventory, not
 a blanket conformance claim.
 

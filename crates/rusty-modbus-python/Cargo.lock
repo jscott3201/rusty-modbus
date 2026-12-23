@@ -632,7 +632,7 @@ version = "0.2.0"
 dependencies = [
  "bytes",
  "parking_lot",
- "rusty-modbus-codec",
+ "rusty-modbus-core",
  "rusty-modbus-frame",
  "rusty-modbus-tcp",
  "rusty-modbus-types",

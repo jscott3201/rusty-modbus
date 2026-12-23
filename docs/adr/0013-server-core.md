@@ -34,6 +34,7 @@ and the CRC around it. A small chip then needs one buffer for the answer and not
 
 | | Synchronous, in the core | Asynchronous, in `rusty-modbus-server` |
 |---|---|---|
+| Name | `Store` | `AsyncStore` |
 | Called with | `&mut self` | `&self`, so connections run at the same time |
 | For | Firmware, and simple stores | `InMemoryStore`, Python, slow devices |
 
@@ -62,8 +63,8 @@ Both have the same shape:
 - **Device identification** is borrowed text from the host. Without it, 0x2B/0x0E
   answers 01.
 
-A wrapper with one lock lets the Tokio server use a synchronous store. Its requests then
-run one at a time.
+A wrapper with one lock, `Locked`, lets the Tokio server use a synchronous store. Its
+requests then run one at a time.
 
 ## Exception codes
 
@@ -127,5 +128,3 @@ is as today.
 
 - Counters, the event log and listen-only mode of a serial server. They come with the
   hosted RTU server, the first to need them.
-- The names in the asynchronous trait. The pull request that moves the Tokio server onto
-  the core decides them.
