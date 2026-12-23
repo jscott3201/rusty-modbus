@@ -1216,6 +1216,7 @@ fn a_request_that_cannot_be_sent_is_refused() {
         Err(SubmitError::PduTooLong { length: 254 })
     );
     assert_eq!(submit(1, &[0x83, 1]), Err(SubmitError::FunctionCode(0x83)));
+    assert_eq!(submit(1, &[0, 1]), Err(SubmitError::FunctionCode(0)));
     let error = SubmitError::NoBroadcast {
         function_code: 0x64,
     };

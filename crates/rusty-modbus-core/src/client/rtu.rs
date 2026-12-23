@@ -60,7 +60,8 @@
 //!             other => { /* Stop sending, or tell the caller its result. */ }
 //!         }
 //!     }
-//!     // Sleep until a byte comes, or until `next_deadline` of the client or the assembler.
+//!     // Sleep until a byte comes, until the frame has left, or until `next_deadline` of the
+//!     // client or the assembler.
 //! }
 //!
 //! fn pass_on(client: &mut RtuClient, time: Instant, outcome: Outcome<'_>) {
@@ -426,6 +427,9 @@ impl RtuClient {
     }
 
     /// The frame was not sent, or only in part.
+    ///
+    /// Call this when no more of its bytes can leave. The next request can go out after the
+    /// quiet time, and bytes that still wait in the port would then damage it.
     pub fn on_send_failed(&mut self, now: Instant) {
         self.now = self.now.max(now);
         self.stop_sending(Reason::SendFailed);

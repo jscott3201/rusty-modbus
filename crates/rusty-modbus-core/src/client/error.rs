@@ -23,8 +23,8 @@ pub enum SubmitError {
         /// The size of the PDU.
         length: usize,
     },
-    /// The function code has the exception bit set, so no answer can be told from an
-    /// exception.
+    /// The function code is 0, which is not valid (V1.1b3, §4.1), or it has the exception bit
+    /// set, so that no answer can be told from an exception.
     FunctionCode(u8),
     /// The unit is 0, which means all of them, and the function is not one that can be
     /// broadcast. These are 0x05, 0x06, 0x08, 0x0F, 0x10, 0x15 and 0x16.
@@ -52,7 +52,7 @@ impl fmt::Display for SubmitError {
             Self::Closed => f.write_str("the connection is closed"),
             Self::EmptyPdu => f.write_str("PDU is empty"),
             Self::PduTooLong { length } => write!(f, "PDU of {length} bytes is above 253"),
-            Self::FunctionCode(code) => write!(f, "function code {code:#04X} is above 0x7F"),
+            Self::FunctionCode(code) => write!(f, "function code {code:#04X} is not 1 to 0x7F"),
             Self::NoBroadcast { function_code } => {
                 write!(f, "function code {function_code:#04X} cannot be broadcast")
             }
@@ -253,7 +253,7 @@ mod tests {
             ),
             (
                 SubmitError::FunctionCode(0x83),
-                "function code 0x83 is above 0x7F",
+                "function code 0x83 is not 1 to 0x7F",
             ),
             (
                 SubmitError::NoBroadcast { function_code: 3 },

@@ -54,7 +54,7 @@ impl<'a> Request<'a> {
             let length = self.pdu.len();
             return Err(SubmitError::PduTooLong { length });
         }
-        if function_code > 0x7F {
+        if !matches!(function_code, 1..=0x7F) {
             return Err(SubmitError::FunctionCode(function_code));
         }
         if is_broadcast
