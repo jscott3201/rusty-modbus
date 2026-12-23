@@ -9,8 +9,8 @@ use rusty_modbus_core::rtu::AnswerError;
 use rusty_modbus_core::time::{Duration, Instant};
 
 use crate::common::{
-    BUSY, End, Event, FUNCTIONS, READ, READ_TWO, WRITE, exception, failed, fields, ms, repeat,
-    retries, time, value,
+    BUSY, CUSTOM, End, Event, FUNCTIONS, READ, READ_TWO, WRITE, exception,
+    exceptions_of_a_wrong_size, failed, fields, ms, repeat, retries, time, value,
 };
 
 /// Waits 500 ms for a turn, 300 ms for the end of sending, and 1 s for an answer.
@@ -604,6 +604,22 @@ fn an_error_has_the_expected_and_the_received_value() {
         assert_eq!(host.receive(ms(0), transaction_id, unit_id, pdu), None);
         host.assert_done(&[(request, failed(reason, 1))]);
         assert!(host.0.is_open());
+    }
+}
+
+#[test]
+fn an_exception_has_a_code_and_nothing_else() {
+    let functions = FUNCTIONS.iter().map(|(pdu, ..)| *pdu);
+    for pdu in functions.chain(CUSTOM.iter().map(|(pdu, ..)| *pdu)) {
+        for (answer, reason) in exceptions_of_a_wrong_size(pdu) {
+            let mut host = Host::<1>::new(with(config(), |config| {
+                config.retries = retries(5, 0);
+            }));
+            let (request, transaction_id) = host.send(ms(0), pdu);
+            let answered = host.receive(ms(1), transaction_id, 1, &answer);
+            assert_eq!(answered, None, "{answer:02X?}");
+            host.assert_done(&[(request, failed(reason, 1))]);
+        }
     }
 }
 

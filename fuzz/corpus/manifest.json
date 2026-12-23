@@ -404,6 +404,28 @@
     },
     {
       "target": "client_input",
+      "path": "client_input/APP-016__client_input__exception-without-a-code.bin",
+      "requirement_ids": [
+        "APP-016"
+      ],
+      "class": "regression",
+      "source": "An exception to a custom function that has only its function code, on Modbus/TCP.",
+      "contract": "The exception is no answer, and the request fails.",
+      "sha256": "2412718a5f49848401467505b5f7849e74ff3f533253c800f7cdcb775acc7178"
+    },
+    {
+      "target": "client_input",
+      "path": "client_input/APP-016__client_input__timed-exception-with-more-than-a-code.bin",
+      "requirement_ids": [
+        "APP-016"
+      ],
+      "class": "regression",
+      "source": "An exception 0x06 to a custom function with two bytes after the code, from the timed assembler.",
+      "contract": "The frame counts as a wrong answer and not as busy.",
+      "sha256": "69d4301da40adce0fcd5f159d4f5e311a19026a1b9d169795a6cbbfa708f8a30"
+    },
+    {
+      "target": "client_input",
       "path": "client_input/EXT-002__client_input__two-answers.bin",
       "requirement_ids": [
         "EXT-002"

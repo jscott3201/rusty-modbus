@@ -10,8 +10,8 @@ use rusty_modbus_core::rtu::{AnswerError, Frame, LengthError, LengthRule, Timing
 use rusty_modbus_core::time::{Duration, Instant};
 
 use crate::common::{
-    BUSY, End, Event, FUNCTIONS, READ, READ_TWO, WRITE, exception, failed, fields, ms, repeat,
-    retries, time, value,
+    BUSY, CUSTOM, End, Event, FUNCTIONS, READ, READ_TWO, WRITE, exception,
+    exceptions_of_a_wrong_size, failed, fields, ms, repeat, retries, time, value,
 };
 
 pub const SILENCE: u64 = 35;
@@ -1235,6 +1235,28 @@ fn firmware_uses_the_client_with_the_timed_assembler() {
     // The frame ends 160 ms after the request, and t3.5 later the line is free. After the
     // bad one, its time and the quiet time have to pass.
     assert_eq!(sent, [0, 195, 195 + TIMEOUT + QUIET]);
+}
+
+#[test]
+fn an_exception_has_a_code_and_nothing_else() {
+    let functions = FUNCTIONS.iter().map(|(pdu, ..)| (*pdu, None));
+    let custom = CUSTOM.iter().map(|(pdu, rule, _)| (*pdu, Some(*rule)));
+    for (pdu, answer_length) in functions.chain(custom) {
+        let mut request = Request::new(1, pdu);
+        request.answer_length = answer_length;
+        for (answer, reason) in exceptions_of_a_wrong_size(pdu) {
+            let config = with(serial(), |config| config.retries = retries(5, 0));
+            let mut host = Host::new(config);
+            let id = host.send_with(ms(0), &request);
+            let frame = Frame {
+                unit_id: 1,
+                pdu: &answer,
+            };
+            assert_eq!(host.0.on_frame(ms(90), &frame), None, "{answer:02X?}");
+            host.assert_done(&[(id, failed(reason, 1))]);
+            assert_eq!(host.time_to_send(ms(90)), ms(TIMEOUT + QUIET));
+        }
+    }
 }
 
 #[test]

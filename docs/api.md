@@ -250,8 +250,9 @@ of an 8-bit or 16-bit count. Without the request these answers have no length.
 one, and `expects_answer` whether one is due.
 
 `PendingRequest::check_answer` tells whether an answer from the right unit fits the request,
-and returns an `AnswerError` if not. It checks the function with or without the exception
-bit, the count of a read, the fields that a write repeats, the FC 0x08 sub-function and the
+and returns an `AnswerError` if not. An exception has the function of the request with the
+exception bit, and one byte with its code. For any other answer it checks the function, the
+count of a read, the fields that a write repeats, the FC 0x08 sub-function and the
 FC 0x2B type, and that the codec can decode the rest. An answer that only repeats the
 request does not have to decode. When the caller has stated the length of the answer, it
 checks only the function and the FC 0x2B type.

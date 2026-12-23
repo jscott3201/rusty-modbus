@@ -12,8 +12,9 @@ use super::length::{
 impl PendingRequest<'_> {
     /// Checks that `answer`, the PDU of a frame from the unit of this request, answers it.
     ///
-    /// An answer has the function of the request, with or without the exception bit. It
-    /// decodes, and it matches all that the request fixes:
+    /// An answer has the function of the request, with or without the exception bit. An
+    /// exception has one byte more, its code. Any other answer decodes, and it matches all
+    /// that the request fixes:
     ///
     /// - the count of a read, and of each record of a file;
     /// - the fields that a write repeats;
@@ -23,8 +24,8 @@ impl PendingRequest<'_> {
     /// An answer that only repeats the request does not have to decode. The device has
     /// done what it says, also with a value that the codec does not know.
     ///
-    /// If the caller states the length of the answer, only the function is checked, and
-    /// the type of FC 0x2B.
+    /// The answer to a custom function, or to a type of FC 0x2B other than 0x0E, does not have
+    /// to decode. Only the function and the type are checked.
     ///
     /// The answer to a read does not repeat the address. This check therefore cannot tell
     /// the answer to an earlier read of the same size from the right one.
@@ -48,7 +49,8 @@ impl PendingRequest<'_> {
             });
         }
 
-        if answered == function_code {
+        let is_exception = answered != function_code;
+        if !is_exception {
             match function_code {
                 0x01..=0x04 | 0x17 => check_byte_count(self.pdu, data),
                 // The answer to a multiple write leaves out the values.
@@ -72,7 +74,8 @@ impl PendingRequest<'_> {
             }?;
         }
 
-        if !caller_states_length(self.pdu) {
+        // An exception has the same form for every function (V1.1b3, §7).
+        if is_exception || !caller_states_length(self.pdu) {
             decode_response(answer).map_err(AnswerError::Decode)?;
         }
         Ok(())
@@ -303,6 +306,26 @@ mod tests {
             assert_eq!(check(request, answer), Ok(()), "{request:02X?}");
             let exception = [request[0] | EXCEPTION_BIT, 2];
             assert_eq!(check(request, &exception), Ok(()), "{request:02X?}");
+        }
+    }
+
+    #[test]
+    fn an_exception_has_one_byte_of_data_for_every_function() {
+        let custom = [&[0x41, 7][..], &[0x2B, 0x0D, 1], &[0x2B]];
+        for request in EXCHANGES.iter().map(|(request, _)| *request).chain(custom) {
+            for rule in [None, Some(LengthRule::Fixed(0)), Some(LengthRule::Fixed(3))] {
+                let mut pending = PendingRequest::new(1, request);
+                pending.answer_length = rule;
+                let function_code = request[0] | EXCEPTION_BIT;
+                assert_eq!(pending.check_answer(&[function_code, 2]), Ok(()));
+                for answer in [&[function_code][..], &[function_code, 6, 9, 9]] {
+                    let error = pending.check_answer(answer);
+                    assert!(
+                        matches!(error, Err(AnswerError::Decode(_))),
+                        "{answer:02X?}: {error:?}"
+                    );
+                }
+            }
         }
     }
 

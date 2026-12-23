@@ -1,6 +1,8 @@
 //! What the tests of both clients use.
 
+use rusty_modbus_codec::DecodeError;
 use rusty_modbus_core::client::{CloseReason, Error, Reason, Repeat, Request, RequestId, Retries};
+use rusty_modbus_core::rtu::{AnswerError, LengthRule};
 use rusty_modbus_core::time::{Duration, Instant};
 use rusty_modbus_types::ExceptionCode;
 
@@ -53,6 +55,38 @@ pub const FUNCTIONS: &[(&[u8], &[u8], bool)] = &[
         true,
     ),
 ];
+
+/// Requests with answers whose length only the caller knows: the request, the rule for the
+/// length, and an answer.
+pub const CUSTOM: &[(&[u8], LengthRule, &[u8])] = &[
+    (
+        &[0x41, 7],
+        LengthRule::CountU8 { at: 1 },
+        &[0x41, 9, 2, 1, 2],
+    ),
+    (&[0x2B, 0x0D, 1], LengthRule::Fixed(3), &[0x2B, 0x0D, 4, 5]),
+];
+
+/// Exceptions to a request that have no code, or more than a code. Each has the reason with
+/// which it fails the request. The one byte that an exception has to have is for every
+/// function (V1.1b3, §7).
+pub fn exceptions_of_a_wrong_size(pdu: &[u8]) -> [(Vec<u8>, Reason); 2] {
+    let function_code = pdu[0] | 0x80;
+    let wrong = |error| Reason::WrongAnswer(AnswerError::Decode(error));
+    let no_code = DecodeError::Truncated {
+        expected: 1,
+        actual: 0,
+    };
+    let too_long = DecodeError::LengthMismatch {
+        expected: 1,
+        actual: 3,
+    };
+    [
+        (vec![function_code], wrong(no_code)),
+        // With this code alone, the request could be sent again.
+        (vec![function_code, 6, 9, 9], wrong(too_long)),
+    ]
+}
 
 pub const fn ms(ms: u64) -> Instant {
     Instant::from_nanos(ms * 1_000_000)
