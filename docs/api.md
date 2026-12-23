@@ -31,7 +31,7 @@ smaller API when they only need codec, transport, server, or simulator pieces.
 | `rusty-modbus-types` | `no_std` Modbus newtypes, constants, enums, and fixed wire types. |
 | `rusty-modbus-codec` | Sans-IO PDU request/response encode and decode. |
 | `rusty-modbus-registers` | `no_std` typed values from registers and bits, and back. |
-| `rusty-modbus-core` | `no_std` MBAP and RTU framing, CRC-16, RTU timing, the timed RTU assembler and the handling of server requests, without I/O. |
+| `rusty-modbus-core` | `no_std` MBAP and RTU framing, CRC-16, RTU timing, the timed RTU assembler, the handling of server requests and the client core, without I/O. |
 | `rusty-modbus-frame` | Tokio codecs for MBAP, RTU and RTU-over-TCP, and owned `Bytes` response types. |
 | `rusty-modbus-tcp` | TCP transport traits and Modbus/TCP transport implementation. |
 | `rusty-modbus-rtu` | Serial RTU and RTU-over-TCP transports. |
@@ -237,6 +237,9 @@ Its rules are in [ADR 0012](adr/0012-protocol-cores-and-rtu-frame-end.md).
 | `rtu` | `check_frame`, `encode` and `encode_in_place`; `request_length` and `response_length`; `Timing` and `character_time`. |
 | `rtu::assembler` | `Assembler`, which finds the end of a frame by silence. |
 | `server` | `serve`, `accept`, `Request` and `Access`; the trait `Store`; `Registers`, `RegistersMut`, `Bits` and `BitsMut`. |
+| `client` | `Request`, `Retries`, `Error` and what else the two clients share. |
+| `client::tcp` | `TcpClient`, with a fixed number of places for requests. |
+| `client::rtu` | `RtuClient`, for a serial line or RTU over TCP. |
 
 `rtu::response_length` takes the pending request if there is one, and uses it only
 for a frame with its unit and function. The request gives the length of the answer to
@@ -289,6 +292,34 @@ rules, and what will change for the hosted server, are in
 
 `rtu::encode_in_place` writes the unit identifier and the CRC around a PDU that is already in
 the frame, so the answer needs no second buffer.
+
+### Client core
+
+`client::tcp::TcpClient` and `client::rtu::RtuClient` decide when a request is sent, which
+answer belongs to it, when it has failed, and whether it is sent again.
+[ADR 0014](adr/0014-client-core.md) has their rules. `ModbusClient` does not use them yet.
+
+The host calls `submit` with a `Request`, and then `poll_action` until it returns `Idle`. It
+does so again after each call that passes something in:
+
+| Call | When |
+|---|---|
+| `on_sent`, `on_send_failed` | The bytes of `Action::Send` have left, or could not be sent. |
+| `on_bytes` | Bytes arrived. It says how many it used, and lends the answer if they held one. |
+| `on_frame`, `on_discarded`, `on_activity` | Instead of `on_bytes`, on an RTU line with the timed `Assembler`. |
+| `on_deadline` | The time of `next_deadline` has come. |
+| `cancel` | The caller has given up. |
+| `on_closed` | The connection has ended. |
+
+Each accepted request ends with one `Action::Done`. An `Error` has a `Reason` and the number of
+attempts, and `sending_began` tells whether the device can have seen the request.
+
+`TcpClient<N>` has `N` places, up to 65,534, and `RtuClient` has one. A place holds the request
+until its result is known, so that the core can send it again. The core repeats no request
+unless `Config::retries` allows it. It then repeats a read after a lost or damaged answer or
+exception 0x06, and a write only after exception 0x06, with which the device says that it has
+not done it. It repeats nothing after an answer that does not fit. `Repeat::Never` forbids
+repeats for one request, and `Repeat::AsRead` states that a custom function only reads.
 
 ## Rust Client
 
